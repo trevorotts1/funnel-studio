@@ -28,6 +28,18 @@ RUN echo 'import os; os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "/opt/ufa
 # pins, click and requests as Skill 44's setup.py asks.
 RUN python -m pip install --no-cache-dir "pillow==11.3.0" "jsonschema==4.23.0" "click>=8.0.0" "requests>=2.28.0"
 
+# The program Skill 6 reads an installed page back with, at the version its
+# gates.json asks for. The hosts give it no settings, so its command carries them.
+RUN python -c "import hashlib, io, tarfile, urllib.request; \
+data = urllib.request.urlopen('https://registry.npmjs.org/agent-browser/-/agent-browser-0.27.0.tgz').read(); \
+assert hashlib.sha256(data).hexdigest() == '62ef3bc80c75fc68cd70a45ec4ce981a67a4a95737580b67e8a4709afc28d875', 'agent-browser is not the checked file'; \
+open('/opt/ufa/agent-browser', 'wb').write(tarfile.open(fileobj=io.BytesIO(data)).extractfile('package/bin/agent-browser-linux-x64').read())" \
+    && chrome="$(ls /opt/ufa/browsers/chromium-*/chrome-linux*/chrome)" \
+    && test -x "$chrome" \
+    && printf '#!/bin/sh\nexport AGENT_BROWSER_EXECUTABLE_PATH="%s" AGENT_BROWSER_ARGS=--no-sandbox\nexec /opt/ufa/agent-browser "$@"\n' "$chrome" > /usr/local/bin/agent-browser \
+    && chmod 755 /opt/ufa/agent-browser /usr/local/bin/agent-browser \
+    && agent-browser --version | grep -qx 'agent-browser 0.27.0'
+
 # The database driver for the engine's cloud store.
 COPY engine/requirements.txt /opt/ufa/engine/requirements.txt
 RUN python -m pip install --no-cache-dir -r /opt/ufa/engine/requirements.txt
