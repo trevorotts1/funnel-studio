@@ -409,11 +409,12 @@ function harness(options: { deps?: boolean } = {}): Harness {
 function makeRequest(
   method: string,
   path: string,
-  options: { token?: string; cookie?: string; body?: unknown; rawBody?: string } = {},
+  options: { token?: string; cookie?: string; frame?: boolean; body?: unknown; rawBody?: string } = {},
 ): Request {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.token) headers[SESSION_HEADER] = options.token;
   if (options.cookie) headers.cookie = options.cookie;
+  if (options.frame) headers['x-fs-frame'] = '1';
   let body: string | undefined;
   if (options.rawBody !== undefined) {
     headers['content-type'] = 'application/json';
@@ -1096,6 +1097,18 @@ test('F73-A4 every handler refuses a caller who is not signed in', async () => {
   assert.equal(res.status, 503);
   assert.equal((await readJson(res)).refusal, 'chats_unavailable');
   assert.equal(writes(noDeps.db).length, 0);
+});
+
+test('A1: chats routes never read a cookie on a framed request', async () => {
+  const h = harness();
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie({ token: TOKEN_A, refresh_token: null })}`;
+  const framedCookie = await h.handlers.list(makeRequest('GET', '/api/chats', { cookie, frame: true }));
+  assert.equal(framedCookie.status, 401);
+  assert.equal((await readJson(framedCookie)).refusal, 'no_session');
+  assert.equal(writes(h.db).length, 0);
+
+  const framedHeader = await h.handlers.list(makeRequest('GET', '/api/chats', { token: TOKEN_A, frame: true }));
+  assert.equal(framedHeader.status, 200, 'a framed request still signs in with the header');
 });
 
 test('F73-A4 every chats handler refuses a chat id of another company and writes nothing', async () => {

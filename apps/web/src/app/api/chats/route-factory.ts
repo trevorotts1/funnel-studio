@@ -179,7 +179,8 @@ type Authorised =
 // without touching settings or the database; a framed or top-page session is
 // verified by F96's verifier and its claims become the store session.
 async function authorise(request: Request, getDeps: () => ChatsDeps | null): Promise<Authorised> {
-  if (!readSessionHeader(request) && !readSessionCookieToken(request)) {
+  const framed = request.headers.get('x-fs-frame') === '1';
+  if (!readSessionHeader(request) && (framed || !readSessionCookieToken(request))) {
     return {
       ok: false,
       response: jsonResponse({ ok: false, refusal: 'no_session', message: 'A session is needed.' }, 401),
@@ -195,7 +196,7 @@ async function authorise(request: Request, getDeps: () => ChatsDeps | null): Pro
       ),
     };
   }
-  const verified = await requireSession(request, deps.verifier, { allowCookie: true });
+  const verified = await requireSession(request, deps.verifier, { allowCookie: !framed });
   if (!verified.ok) return { ok: false, response: verified.response };
   try {
     const session = validateSession({

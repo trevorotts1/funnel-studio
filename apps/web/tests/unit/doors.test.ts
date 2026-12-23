@@ -1332,6 +1332,21 @@ test('owner_link issues a one-use ten-minute link and the open target trades it 
   assert.equal(orphanOpen.status, 401);
 });
 
+test('S3: the open-link redirect keeps the app base path under a proxy subpath', async () => {
+  for (const appAddress of ['https://app.example.test/base/', 'https://app.example.test/base']) {
+    const h = makeHarness({ appAddress });
+    const call = { version: 1, call: 'owner_link', request_key: 'req_link_base', door: 'chat' };
+    const issued = await callA(h, call);
+    assert.equal(issued.res.status, 200);
+    const link = String(issued.json?.link);
+    assert.ok(link.startsWith('https://app.example.test/base/api/v1/open?link='));
+    const opened = await h.open(new Request(link, { method: 'GET' }));
+    assert.equal(opened.status, 303);
+    assert.equal(opened.headers.get('location'), '/base/');
+    assert.equal(opened.headers.getSetCookie().length, 1, 'the subpath redirect still sets the one cookie');
+  }
+});
+
 test('transfer_campaign exports and imports a company move file with its digest, and never crosses the company wall', async () => {
   const h = makeHarness();
   h.store.seedCampaign(COMPANY_A, campaignRecord(COMPANY_A, 'run_demo_a'));

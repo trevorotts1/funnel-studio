@@ -28,15 +28,16 @@ import {
   type Session,
   type SessionClaims,
 } from '../../src/lib/auth/session';
-import { makeSessionRoute } from '../../src/lib/auth/session-route';
+import { appBasePath, makeSessionRoute } from '../../src/lib/auth/session-route';
 import { frameSessionAnswerSchema, sessionAnswerSchema } from '../../src/lib/auth/session-answer';
 import { MemoryAuthStore } from '../../src/lib/auth/store';
 import { decideRequest, hasSessionTokenFor, isPublicApiMethod, isPublicPagePath, requiresPageSession } from '../../src/lib/auth/route-policy';
 import { parseFrameSession } from '../../src/components/frame/session';
 import { makeChatsHandlers } from '../../src/app/api/chats/route-factory';
+import { makeMessageRoute } from '../../src/app/api/message/route';
 import EmbedPage from '../../src/app/embed/[[...path]]/page';
 import { EmbedFrame } from '../../src/app/embed/embed-frame';
-import { SignInForm } from '../../src/app/sign-in/sign-in-form';
+import { SignInForm, signInLandingPath } from '../../src/app/sign-in/sign-in-form';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -1004,6 +1005,39 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
 });
 
 // ---------------------------------------------------------------------------
+// S3 — post-sign-in redirects keep the app base path when a proxy serves the
+// app under a subpath.
+// ---------------------------------------------------------------------------
+
+test('S3: sign-in redirects keep the app base path under a proxy subpath', async () => {
+  assert.equal(appBasePath('https://app.example.test'), '/');
+  assert.equal(appBasePath('https://app.example.test/base'), '/base/');
+  assert.equal(signInLandingPath('/sign-in'), '/');
+  assert.equal(signInLandingPath('/base/sign-in'), '/base/');
+  assert.equal(signInLandingPath('/a/b/sign-in/'), '/a/b/');
+
+  const h = makeHarness();
+  const { keyA } = seedBoxes(h);
+  const base = 'https://app.example.test/base/';
+  h.deps.appAddress = base;
+  const pass = signPass(passInput({ issued_at: h.clock.now, audience: base }), keyA.privateKey);
+  const body = new URLSearchParams({ pass: JSON.stringify(pass) }).toString();
+  const res = await h.sessionRoute.POST(
+    new Request(`${base}api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', referer: `${CC_A}/funnel-studio` },
+      body,
+    }),
+  );
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('location'), '/base/');
+  assert.equal(res.headers.getSetCookie().length, 1, 'the subpath redirect still sets the one cookie');
+
+  const source = readFileSync(join(appDir, 'sign-in/sign-in-form.tsx'), 'utf8');
+  assert.match(source, /window\.location\.assign\(signInLandingPath\(window\.location\.pathname\)\)/);
+});
+
+// ---------------------------------------------------------------------------
 // F96-A7 — no route in the app answers with company data to a caller with no
 // session (a test walks every route).
 // ---------------------------------------------------------------------------
@@ -1223,6 +1257,39 @@ test('F96-FIX-1b framed GET with only a cookie answers 401 and sets no cookie', 
   assert.equal(res.status, 401);
   assertNoSetCookie(res, 'framed GET ignores cookie');
   assert.equal((await readJson(res))?.refusal, 'no_session');
+});
+
+test('A1: the message route never reads a cookie on a framed request', async () => {
+  const verifier = new StandInVerifier();
+  const session = sessionSchema.parse({
+    session_id: 'sess_msg_frame',
+    company_id: 'company_a',
+    owner_id: 'owner_a',
+    role: 'owner',
+    issued_at: iso(T0),
+    expires_at: iso(T0 + 3_600_000),
+    token: 'msg-frame-token',
+    refresh_token: null,
+  });
+  verifier.register(session);
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie(session)}`;
+  const route = makeMessageRoute(() => ({ verifier, build: () => null }));
+
+  const framed = await route.GET(
+    new Request(`${APP}/api/message`, { method: 'GET', headers: { cookie, 'x-fs-frame': '1' } }),
+  );
+  assert.equal(framed.status, 401);
+  assert.equal((await readJson(framed))?.refusal, 'no_session');
+
+  const top = await route.GET(new Request(`${APP}/api/message`, { method: 'GET', headers: { cookie } }));
+  assert.equal(top.status, 503, 'the top page still sends its cookie to the handler');
+  const header = await route.GET(
+    new Request(`${APP}/api/message`, {
+      method: 'GET',
+      headers: { [SESSION_HEADER]: session.token, 'x-fs-frame': '1' },
+    }),
+  );
+  assert.equal(header.status, 503, 'a framed request still signs in with the header');
 });
 
 test('F96-FIX-2 requireSession answers 404 for an app-off company and the handler never runs', async () => {

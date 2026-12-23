@@ -46,7 +46,7 @@ import {
   type CapabilityReport,
   type NoteView,
 } from '../../src/lib/brain';
-import { SESSION_HEADER, type SessionClaims } from '../../src/lib/auth/session';
+import { SESSION_COOKIE, SESSION_HEADER, encodeSessionCookie, type SessionClaims } from '../../src/lib/auth/session';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { StoreRefusal, type StoreSession } from '../../src/lib/store';
 import {
@@ -222,10 +222,12 @@ function harness(connections: BrainConnectionsInput = {}): Harness {
 function makeRequest(
   method: string,
   path: string,
-  options: { token?: string; body?: unknown; rawBody?: string } = {},
+  options: { token?: string; cookie?: string; frame?: boolean; body?: unknown; rawBody?: string } = {},
 ): Request {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.token) headers[SESSION_HEADER] = options.token;
+  if (options.cookie) headers.cookie = options.cookie;
+  if (options.frame) headers['x-fs-frame'] = '1';
   let body: string | undefined;
   if (options.rawBody !== undefined) {
     headers['content-type'] = 'application/json';
@@ -637,6 +639,15 @@ test('F86-A5: every brain route refuses an anonymous caller before any settings 
   // A session whose claims do not carry a valid company or role is refused.
   const bad = await handlers.snapshot(makeRequest('GET', '/api/brain', { token: TOKEN_BAD_CLAIMS }));
   assert.equal(bad.status, 401);
+});
+
+test('A1: brain routes never read a cookie on a framed request', async () => {
+  const { handlers, db } = harness();
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie({ token: TOKEN_OWNER_A, refresh_token: null })}`;
+  const res = await handlers.snapshot(makeRequest('GET', '/api/brain', { cookie, frame: true }));
+  assert.equal(res.status, 401);
+  assert.equal((await readJson(res)).refusal, 'no_session');
+  assert.equal(db.calls.length, 0, 'no cookie-authenticated read reached the store');
 });
 
 test('F86-A2/A3/A4: brain routes refuse unknown fields and never echo them', async () => {

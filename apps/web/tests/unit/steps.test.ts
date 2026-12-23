@@ -368,11 +368,12 @@ function makeHarness(options: { storeA?: MemoryEventsStore; storeB?: MemoryEvent
 function makeRequest(
   method: string,
   path: string,
-  options: { token?: string; cookie?: string } = {},
+  options: { token?: string; cookie?: string; frame?: boolean } = {},
 ): Request {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.token) headers[SESSION_HEADER] = options.token;
   if (options.cookie) headers.cookie = options.cookie;
+  if (options.frame) headers['x-fs-frame'] = '1';
   return new Request(`${APP}${path}`, { method, headers });
 }
 
@@ -1060,6 +1061,15 @@ test('F76-A5 route: refuses an unsigned caller, an invalid session, and a chat o
   assert.equal(res.headers.get('set-cookie'), null);
   res = await h.handlers.get(makeRequest('GET', eventsPath(CHAT_A), { cookie: `${SESSION_COOKIE}=garbage` }));
   assert.equal(res.status, 401);
+});
+
+test('A1: the events route never reads a cookie on a framed request', async () => {
+  const h = makeHarness();
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie({ token: TOKEN_A, refresh_token: null })}`;
+  const res = await h.handlers.get(makeRequest('GET', eventsPath(CHAT_A), { cookie, frame: true }));
+  assert.equal(res.status, 401);
+  assert.equal((await readJson(res)).refusal, 'no_session');
+  assert.equal(h.storeA.listEventsCalls, 0);
 });
 
 test('F76-A5 route: a store handing back another company chat or event is refused and leaks nothing', async () => {

@@ -149,7 +149,8 @@ type Authorised =
 // The session is checked first. With no session at all this answers 401
 // without touching settings or the database.
 async function authorise(request: Request, getDeps: () => BrainDeps | null): Promise<Authorised> {
-  if (!readSessionHeader(request) && !readSessionCookieToken(request)) {
+  const framed = request.headers.get('x-fs-frame') === '1';
+  if (!readSessionHeader(request) && (framed || !readSessionCookieToken(request))) {
     return {
       ok: false,
       response: jsonResponse({ ok: false, refusal: 'no_session', message: 'A session is needed.' }, 401),
@@ -165,7 +166,7 @@ async function authorise(request: Request, getDeps: () => BrainDeps | null): Pro
       ),
     };
   }
-  const verified = await requireSession(request, deps.verifier, { allowCookie: true });
+  const verified = await requireSession(request, deps.verifier, { allowCookie: !framed });
   if (!verified.ok) return { ok: false, response: verified.response };
   try {
     const session = validateSession({

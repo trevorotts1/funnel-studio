@@ -144,7 +144,9 @@ export function makeMessageRoute(getDeps: () => MessageRouteDeps | null): Messag
     const config = getDeps();
     // The session is always checked first: an anonymous caller gets 401 even
     // before the route knows whether chat storage is configured.
-    const auth = await requireSession(request, config?.verifier ?? anonymousVerifier, { allowCookie: true });
+    const auth = await requireSession(request, config?.verifier ?? anonymousVerifier, {
+      allowCookie: request.headers.get('x-fs-frame') !== '1',
+    });
     if (!auth.ok) return { ok: false, response: auth.response };
     if (!config) return { ok: false, response: unavailable() };
     let built: ThreadDeps | null = null;

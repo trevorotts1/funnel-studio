@@ -6,7 +6,13 @@ import { BrandMark, Button, Card } from '../../components/ui/primitives';
 
 // The direct sign-in top page (F96-A6): email, then a one-time code. On a right
 // code the server sets one first-party cookie and returns the same session
-// shape as the pass; the page then opens the app at /.
+// shape as the pass; the page then opens the app at its base path.
+
+// The base path under which /sign-in is served: '/' at the root, '/base/' under
+// a proxy subpath.
+export function signInLandingPath(pathname: string): string {
+  return `${pathname.replace(/\/sign-in\/?$/, '').replace(/\/+$/, '')}/`;
+}
 
 const formStyle: CSSProperties = {
   display: 'flex',
@@ -77,7 +83,7 @@ export function SignInForm() {
       });
       const data = (await response.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
       if (response.ok && data?.ok) {
-        window.location.assign('/');
+        window.location.assign(signInLandingPath(window.location.pathname));
         return;
       }
       setMessage(data?.message ?? 'That sign-in code is not right.');

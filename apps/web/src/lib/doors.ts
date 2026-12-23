@@ -11,6 +11,7 @@ import { buildSession, serializeSessionCookie } from './auth/session';
 import type { SessionIssuer } from './auth/issuer';
 import type { AuthStore, PairedBoxRow } from './auth/store';
 import { getAuthDeps } from './auth/server';
+import { appBasePath } from './auth/session-route';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
@@ -1561,7 +1562,7 @@ export function makeOpenLinkHandler(getDeps: () => DoorsDeps | null): OpenLinkHa
       return new Response(null, {
         status: 303,
         headers: {
-          location: '/',
+          location: appBasePath(deps.appAddress),
           'cache-control': 'no-store',
           'set-cookie': serializeSessionCookie(built.session, nowMs),
         },
