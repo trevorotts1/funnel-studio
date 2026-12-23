@@ -415,8 +415,9 @@ export function createStore(client: SupabaseClient, session: StoreSession) {
         selectList<NoteRow>(client, 'notes', bound, 'note', 'created_at', false, { scope: 'company' }),
         selectList<NoteRow>(client, 'notes', bound, 'note', 'created_at', false, { scope: 'me', author_id: bound.userId }),
       ]);
-      const notes = [...companyNotes, ...myNotes].map((row) => assertNoteVisible(row, bound, row.id));
-      return notes.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
+      const byId = new Map<string, NoteRow>();
+      for (const row of [...companyNotes, ...myNotes]) byId.set(row.id, assertNoteVisible(row, bound, row.id));
+      return [...byId.values()].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
     },
 
     async getNote(noteId: string): Promise<NoteRow> {
