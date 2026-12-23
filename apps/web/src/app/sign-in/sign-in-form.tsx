@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { useState, type CSSProperties, type FormEvent } from 'react';
 import { BrandMark, Button, Card } from '../../components/ui/primitives';
+import type { SecondStep } from '../../lib/auth/second-step';
 
 // The direct sign-in top page (F96-A6): email, then a one-time code. On a right
 // code the server sets one first-party cookie and returns the same session
@@ -36,10 +37,73 @@ const titleStyle: CSSProperties = {
   fontSize: 'var(--fs-text-title)',
 };
 
+type Answer = { ok?: boolean; message?: string; refusal?: string; second_step?: SecondStep } | null;
+
+// A named support account's second step (F109-A5). The first time it also shows
+// the key to put in the authenticator app.
+export function SecondStepForm({
+  setup,
+  code,
+  busy,
+  onCode,
+  onSubmit,
+}: {
+  setup: SecondStep['setup'];
+  code: string;
+  busy: boolean;
+  onCode: (code: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <form onSubmit={onSubmit} method="post" action="/api/session" style={formStyle}>
+      {setup ? (
+        <>
+          <p style={{ margin: 0 }}>
+            Set up your second sign-in step. Open an authenticator app on your phone, add an account and scan this
+            picture.
+          </p>
+          <img
+            src={setup.qr_code}
+            alt="Picture to scan with your authenticator app. The same key is written below."
+            style={{
+              alignSelf: 'center',
+              width: '100%',
+              maxWidth: 220,
+              // Phone cameras need a light edge around the picture in the dark look too.
+              backgroundColor: 'white',
+              padding: 'var(--fs-space-sm)',
+            }}
+          />
+          <p style={{ margin: 0 }}>
+            Cannot scan it? Type this key into the app: <code style={{ overflowWrap: 'anywhere' }}>{setup.secret}</code>
+          </p>
+        </>
+      ) : null}
+      <label htmlFor="second-step-code" className="fs-label">
+        Code from your authenticator app
+      </label>
+      <input
+        id="second-step-code"
+        name="code"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        required
+        value={code}
+        onChange={(event) => onCode(event.target.value)}
+        style={fieldStyle}
+      />
+      <Button type="submit" variant="primary" disabled={busy}>
+        Continue
+      </Button>
+    </form>
+  );
+}
+
 export function SignInForm() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [step, setStep] = useState<'email' | 'code'>('email');
+  const [second, setSecond] = useState<SecondStep | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -77,14 +141,28 @@ export function SignInForm() {
       const response = await fetch('/api/session', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify(second ? { second_step: second.token, code } : { email, code }),
         credentials: 'same-origin',
         cache: 'no-store',
       });
-      const data = (await response.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
-      if (response.ok && data?.ok) {
-        window.location.assign(signInLandingPath(window.location.pathname));
+      const data = (await response.json().catch(() => null)) as Answer;
+      if (response.ok && data?.second_step) {
+        setSecond(data.second_step);
+        setCode('');
+        setMessage('One more step: the code from your authenticator app.');
         return;
+      }
+      if (response.ok && data?.ok) {
+        if (second) window.location.assign(`${signInLandingPath(window.location.pathname)}admin`);
+        else window.location.assign(signInLandingPath(window.location.pathname));
+        return;
+      }
+      if (second) {
+        setCode('');
+        if (['second_step_expired', 'sign_in_locked', 'not_member'].includes(data?.refusal ?? '')) {
+          setSecond(null);
+          setStep('email');
+        }
       }
       setMessage(data?.message ?? 'That sign-in code is not right.');
     } catch {
@@ -99,7 +177,9 @@ export function SignInForm() {
       <Card className="fs-signin-card" style={{ width: '100%', padding: 'var(--fs-space-xl)' }}>
         <BrandMark size={28} />
         <h1 style={titleStyle}>Sign in to Funnel Studio</h1>
-        {step === 'email' ? (
+        {second ? (
+          <SecondStepForm setup={second.setup} code={code} busy={busy} onCode={setCode} onSubmit={signIn} />
+        ) : step === 'email' ? (
           <form onSubmit={sendCode} method="post" action="/api/session" style={formStyle}>
             <label htmlFor="sign-in-email" className="fs-label">
               Email address

@@ -11,6 +11,7 @@ import type { SessionIssuer } from '../../src/lib/auth/issuer';
 import { makePairRoute } from '../../src/lib/auth/pair-route';
 import { passSigningText } from '../../src/lib/auth/pass';
 import type { Pass } from '../../src/lib/auth/schema';
+import { SESSION_COOKIE, encodeSessionCookie } from '../../src/lib/auth/session';
 import { makeSessionRoute } from '../../src/lib/auth/session-route';
 import { MemoryAuthStore } from '../../src/lib/auth/store';
 import { SupabaseAuthStore } from '../../src/lib/auth/supabase-store';
@@ -74,7 +75,7 @@ function makeWorld() {
     const res = await handler(
       new Request(`${APP}/x`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-ufa-session': 'admin-token' },
+        headers: { 'content-type': 'application/json', cookie: `${SESSION_COOKIE}=${encodeSessionCookie({ token: 'admin-token' })}` },
         body: JSON.stringify(body),
       }),
     );

@@ -23,23 +23,27 @@ export type DirectRefusalReason =
   | 'sign_in_locked'
   | 'sign_in_unavailable'
   | 'not_member'
-  | 'direct_session_refused';
+  | 'direct_session_refused'
+  | 'second_step_required'
+  | 'second_step_expired';
 
 export type DirectRefusal = {
   ok: false;
   refusal: DirectRefusalReason;
   message: string;
   status: number;
+  // Only with second_step_required: the named account's first-step session.
+  firstStepToken?: string;
 };
 
 export type RequestCodeResult = { ok: true; message: string } | DirectRefusal;
 export type VerifyDirectResult = { ok: true; session: Session } | DirectRefusal;
 
-function refusal(refusal: DirectRefusalReason, message: string, status: number): DirectRefusal {
+export function refusal(refusal: DirectRefusalReason, message: string, status: number): DirectRefusal {
   return { ok: false, refusal, message, status };
 }
 
-function pruneGuard(guard: SignInGuard, nowMs: number): SignInGuard {
+export function pruneGuard(guard: SignInGuard, nowMs: number): SignInGuard {
   const cutoff = nowMs - CODE_WINDOW_MS;
   const codes = guard.codes_sent.filter((at) => Date.parse(at) > cutoff);
   let wrong = guard.wrong_codes;
@@ -52,7 +56,7 @@ function pruneGuard(guard: SignInGuard, nowMs: number): SignInGuard {
   return { wrong_codes: wrong, locked_until: locked, codes_sent: codes };
 }
 
-function isLocked(guard: SignInGuard, nowMs: number): boolean {
+export function isLocked(guard: SignInGuard, nowMs: number): boolean {
   return guard.locked_until !== null && nowMs < Date.parse(guard.locked_until);
 }
 
@@ -102,6 +106,7 @@ export async function verifyDirectSignIn(
   issuer: SessionIssuer,
   input: { email: unknown; code: unknown; companyId?: unknown },
   nowMs: number,
+  namedAccounts: readonly string[] = [],
 ): Promise<VerifyDirectResult> {
   const email = typeof input.email === 'string' ? normalizeEmail(input.email) : null;
   if (!email) return refusal('email_invalid', 'Type the email address on file.', 400);
@@ -163,6 +168,13 @@ export async function verifyDirectSignIn(
   }
 
   const ownerId = verified.raw.user.id;
+  if (namedAccounts.includes(ownerId)) {
+    // The wrong-code count is not cleared here: it also guards the second step.
+    return {
+      ...refusal('second_step_required', 'The second sign-in step is needed.', 403),
+      firstStepToken: verified.raw.access_token,
+    };
+  }
   if (!membership || foundUserId !== ownerId) {
     return refusal('not_member', 'This sign-in is not linked to that company.', 403);
   }
