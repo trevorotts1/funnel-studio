@@ -1016,6 +1016,10 @@ async function readEngineEvents(client: SupabaseClient, companyId: string): Prom
       if (raw.kind === 'step_event') event.event_type = 'step';
       else if (raw.kind === 'card_event') event.event_type = 'card';
     }
+    // The engine stores the agent's own messages and questions as named events: the chat's words sit in body.
+    if (isRecord(event.body) && typeof event.body.chat_id === 'string') {
+      event = { ...event, ...event.body, event_id: event.event_id };
+    }
     rows.push({ seq, event });
   }
   return rows.sort((a, b) => a.seq - b.seq);

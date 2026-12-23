@@ -12,7 +12,12 @@ import {
   type ThreadContext,
   type ThreadDeps,
 } from '../../src/lib/thread';
-import { stoppedCardsForEvents, toStoredCardEvents } from '../../src/components/thread/view';
+import {
+  agentParagraphsForTurn,
+  questionIdFromEvents,
+  stoppedCardsForEvents,
+  toStoredCardEvents,
+} from '../../src/components/thread/view';
 import { classifyCard } from '../../src/lib/cards';
 
 const COMPANY_A = '11111111-1111-4111-8111-111111111111';
@@ -802,4 +807,32 @@ test('CHATJOIN: a company with more than 1,000 stored events still sees its newe
   db.seed('events', eventRow(2000, enginePageCard(9, T2, { origin: origin(ORIGIN_A) }), COMPANY_A, 'card_event'));
   const view = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
   assert.equal(view.events.at(-1)?.event_id, 'card:page:9');
+});
+
+test('CHATJOIN: an agent message and question stored as the engine\'s named events are read from their body', async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  const said = { company_id: COMPANY_A, chat_id: CHAT_A, turn_id: 'turn_two', origin: origin(ORIGIN_A), created_at: T2 };
+  const named = (event_id: string, event_type: string, body: Record<string, unknown>) => ({
+    ...ENGINE_SCOPE,
+    event_id,
+    occurred_at: T2,
+    event_type,
+    body: { ...said, ...body },
+  });
+  const message = named('message:1', 'message', { kind: 'message', text: 'Working on the heading.' });
+  const question = named('question:1', 'question', {
+    kind: 'card',
+    event_type: 'card',
+    card_kind: 'question',
+    payload: { question_id: 'q_1', questions: [] },
+  });
+  const elsewhere = named('message:2', 'message', { kind: 'message', text: 'Not this chat', chat_id: CHAT_B });
+  [message, question, elsewhere].forEach((event, index) =>
+    db.seed('events', eventRow(20 + index, event, COMPANY_A, 'named_event')),
+  );
+  const { events } = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  assert.deepEqual(agentParagraphsForTurn(events, ['turn_two']), ['Working on the heading.']);
+  assert.equal(questionIdFromEvents(events), 'q_1');
+  assert.equal(events.at(-1)?.event_id, 'question:1');
 });
