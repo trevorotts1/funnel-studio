@@ -19,6 +19,7 @@ export function makeEditorSlots(): EditorSlots {
         block_map={props.block_map}
         run_command={props.run_command}
         on_revision={props.on_revision}
+        on_select_block={props.on_select_block}
       />
     ),
     'editor-blocks': (props) => (
@@ -29,6 +30,7 @@ export function makeEditorSlots(): EditorSlots {
         selected_block_id={props.selected_block_id}
         run_command={props.run_command}
         on_revision={props.on_revision}
+        on_select_block={props.on_select_block}
       />
     ),
     'editor-page-chooser': (props) => (

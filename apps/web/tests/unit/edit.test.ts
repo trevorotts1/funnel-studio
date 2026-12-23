@@ -834,3 +834,21 @@ test('F81: the editor selection part renders on its own without sending anything
   assert.ok(html.includes('data-channel="fs81:run-a:solo:A:3"'));
   assert.ok(html.includes('aria-live="polite"'));
 });
+
+test('old words of only emoji fit their block: the engine counts each as one character', () => {
+  const words = '\u{1F389}'.repeat(8);
+  const built = wordChangeCommandFor({
+    page_ref: 'run-a:solo:A',
+    revision: 3,
+    block_map: {
+      page: 'run-a:solo:A',
+      revision: 3,
+      blocks: [{ block_id: 'block_heading_1', kind: 'heading', parent_id: null, start: 0, end: 4 + 8 + 5 }],
+    },
+    block_id: 'block_heading_1',
+    offset: 4,
+    old_text: words,
+    new_text: 'Party',
+  });
+  assert.equal(built.ok, true);
+});

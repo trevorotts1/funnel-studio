@@ -9,6 +9,7 @@ import { approvalRequestSchema } from './contract/cloud';
 import { mapSchema, quizStepsSchema } from './contract/cards';
 import { TIME_PATTERN } from './contract/common';
 import type { Block, BlockMap } from './contract/blocks';
+import { charCount, charIndexes } from './select';
 import type { z } from 'zod';
 
 export type QuizSteps = z.infer<typeof quizStepsSchema>;
@@ -530,8 +531,9 @@ function decodeEntities(text: string): string {
 
 // shortcut: reads the first run of words in a text block; F81's selection supplies the run offsets when it is folded in.
 export function blockWords(html: string, block: Block): { display: string; offset: number; old_words: string } | null {
-  const start = Math.max(0, block.start);
-  const end = Math.min(html.length, block.end);
+  const indexes = charIndexes(html);
+  const start = indexes[block.start] ?? html.length;
+  const end = indexes[block.end] ?? html.length;
   if (end <= start) return null;
   const raw = html.slice(start, end);
   let index = raw.indexOf('>');
@@ -553,7 +555,7 @@ export function blockWords(html: string, block: Block): { display: string; offse
       if (trimmed) {
         return {
           display: decodeEntities(trimmed),
-          offset: start + index + leading,
+          offset: block.start + charCount(raw.slice(0, index + leading)),
           old_words: trimmed,
         };
       }

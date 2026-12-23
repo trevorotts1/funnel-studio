@@ -25,6 +25,7 @@ import {
   blockById,
   blockLabel,
   buildPointAndTellChip,
+  annotateHtml,
   buildPreviewCopy,
   chipFromPicked,
   decodeEntities,
@@ -475,4 +476,62 @@ test('F81-A7: each run of a multi-run text block has its own exact offset and ra
     parseCancelWordsMessage({ type: MESSAGE_CANCEL_WORDS, channel, block_id: 'block_heading_1', run_start: runs[1].source_start }, map)?.run_start,
     runs[1].source_start,
   );
+});
+
+// The engine's map counts characters; a JavaScript string counts each emoji as two.
+test('emoji before a section: the marks sit on whole tags and carry the offsets the engine counts', () => {
+  const chars = (text: string) => [...text].length;
+  const head = '<!doctype html><html><body>';
+  const first = '<section><h1>\u{1F389}\u{1F389} Big day \u{1F389}</h1></section>';
+  const second = '<section><h2>Second \u{1F680}</h2></section>';
+  const html = `${head}${first}${second}</body></html>`;
+  const firstAt = chars(head);
+  const secondAt = firstAt + chars(first);
+  const map = blockMapSchema.parse({
+    page: 'run-a:solo:A',
+    revision: 3,
+    blocks: [
+      { block_id: 'block_section_1', kind: 'section', parent_id: null, start: firstAt, end: secondAt },
+      { block_id: 'block_heading_1', kind: 'heading', parent_id: 'block_section_1', start: firstAt + 9, end: secondAt - 10 },
+      { block_id: 'block_section_2', kind: 'section', parent_id: null, start: secondAt, end: secondAt + chars(second) },
+      {
+        block_id: 'block_heading_2',
+        kind: 'heading',
+        parent_id: 'block_section_2',
+        start: secondAt + 9,
+        end: secondAt + chars(second) - 10,
+      },
+    ],
+  });
+
+  const marked = annotateHtml(html, map);
+  assert.equal(
+    marked.replace(/<span data-fs-run-start[^>]*>|<\/span>/g, '').replace(/ data-fs-block-(id|kind)="[^"]*"/g, ''),
+    html,
+    'without the marks the stored HTML is back exactly',
+  );
+  for (const [tag, id] of [['section', 'block_section_1'], ['h1', 'block_heading_1'], ['section', 'block_section_2'], ['h2', 'block_heading_2']]) {
+    assert.ok(marked.includes(`<${tag} data-fs-block-id="${id}"`), `${id} is marked on its own tag`);
+  }
+
+  const wordsAt = secondAt + chars('<section><h2>');
+  const run = /<h2[^>]*><span data-fs-run-start="(\d+)" data-fs-run-end="(\d+)"[^>]*data-fs-run-words="([^"]*)"/.exec(marked);
+  assert.ok(run);
+  assert.deepEqual([Number(run[1]), Number(run[2])], [wordsAt, wordsAt + chars('Second \u{1F680}')]);
+  assert.equal([...html].slice(Number(run[1]), Number(run[2])).join(''), 'Second \u{1F680}');
+
+  // The words the preview reports back are taken, emoji and all.
+  const parsed = parseChangeWordsMessage(
+    {
+      type: MESSAGE_CHANGE_WORDS,
+      channel: selectionChannel(map.page, map.revision),
+      block_id: 'block_heading_2',
+      run_start: Number(run[1]),
+      run_end: Number(run[2]),
+      old_words: run[3],
+      new_words: 'Third',
+    },
+    map,
+  );
+  assert.equal(parsed?.run_start, wordsAt);
 });
