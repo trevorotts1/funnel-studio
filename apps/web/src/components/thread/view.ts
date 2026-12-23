@@ -276,6 +276,7 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
     }
     if (text === null && typeof raw.words === 'string') text = raw.words;
     if (text === null && typeof card === 'string') text = card;
+    if (text === null && isRecord(raw.content) && typeof raw.content.text === 'string') text = raw.content.text;
   }
 
   return {
@@ -288,7 +289,12 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
     card,
     state: optionalText(raw.state, 64),
     updated_at: optionalText(raw.updated_at, 64),
-    created_at: typeof raw.created_at === 'string' ? raw.created_at : null,
+    created_at:
+      typeof raw.created_at === 'string'
+        ? raw.created_at
+        : typeof raw.occurred_at === 'string'
+          ? raw.occurred_at
+          : null,
     seq: typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : null,
   };
 }
@@ -305,6 +311,7 @@ export function toStoredCardEvents(events: readonly ThreadEvent[]): StoredCardEv
       state: event.state ? (event.state as StoredCardEvent['state']) : undefined,
       payload: event.card,
       updated_at: event.updated_at || undefined,
+      ...(event.text ? { text: event.text } : {}),
     });
   }
   return out;

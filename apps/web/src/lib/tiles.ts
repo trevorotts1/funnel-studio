@@ -8,6 +8,7 @@
 // the draft through ADD_TILE_EVENT or the host's on_add callback.
 
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { canonicalJson, idSchema, lineSchema, periodSchema, timeSchema } from './contract/common';
 import {
   groupingSchema,
@@ -371,7 +372,6 @@ export type TileSourceScope = {
   company_id: string;
   owner_id?: string;
   run_id?: string | null;
-  origin?: string;
 };
 
 // The one way Results asks F71's tile.data (through the cloud engine once F95
@@ -844,10 +844,8 @@ function answerError(response: Response, data: ApiAnswer | null, fallback: strin
 function resultsRequest(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  return fetch(path, {
+  return apiFetch(path, {
     method,
-    credentials: 'same-origin',
-    cache: 'no-store',
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });

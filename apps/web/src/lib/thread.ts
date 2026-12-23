@@ -52,6 +52,7 @@ import {
   type Turn,
   type WorkingMode,
 } from '../components/thread/view';
+import { ENGINE_SCHEMA } from './engine-store';
 
 export type { WorkingMode };
 export type JobStateContract = JobState;
@@ -971,18 +972,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 type StoredEngineEvent = { seq: number; event: Record<string, unknown> };
+const EVENT_PAGE = 1000;
 
 // The same stored events read as the events route (components/steps/events-server.ts):
 // one company's rows from the engine's events table, in stored order.
 async function readEngineEvents(client: SupabaseClient, companyId: string): Promise<StoredEngineEvent[]> {
-  const { data, error } = await client
-    .from('events')
-    .select('*')
-    .eq('client_id', companyId)
-    .order('seq', { ascending: true });
-  if (error) throw new Error('events could not be read');
+  // Supabase answers at most 1,000 rows a read, so the newest events need the later pages.
+  const stored: unknown[] = [];
+  for (;;) {
+    const { data, error } = await client
+      .schema(ENGINE_SCHEMA).from('events')
+      .select('*')
+      .eq('client_id', companyId)
+      .order('seq', { ascending: true })
+      .range(stored.length, stored.length + EVENT_PAGE - 1);
+    if (error) throw new Error('events could not be read');
+    const page: unknown[] = Array.isArray(data) ? data : [];
+    stored.push(...page);
+    if (page.length < EVENT_PAGE) break;
+  }
   const rows: StoredEngineEvent[] = [];
-  for (const raw of Array.isArray(data) ? data : []) {
+  for (const raw of stored) {
     if (!isRecord(raw)) throw new Error('event row is malformed');
     const rowCompany = typeof raw.client_id === 'string' ? raw.client_id : raw.company_id;
     if (rowCompany !== companyId) throw new Error('event belongs to another company');
@@ -1005,6 +1015,10 @@ async function readEngineEvents(client: SupabaseClient, companyId: string): Prom
     if (typeof event.event_type !== 'string') {
       if (raw.kind === 'step_event') event.event_type = 'step';
       else if (raw.kind === 'card_event') event.event_type = 'card';
+    }
+    // The engine stores the agent's own messages and questions as named events: the chat's words sit in body.
+    if (isRecord(event.body) && typeof event.body.chat_id === 'string') {
+      event = { ...event, ...event.body, event_id: event.event_id };
     }
     rows.push({ seq, event });
   }
@@ -1029,6 +1043,127 @@ function linkedRunsFor(rows: readonly StoredEngineEvent[], chatId: string, linke
   return runs;
 }
 
+// The engine's own events and records never name a chat turn (its contract allows
+// no extra field), so what it made belongs to the owner turn it was made during.
+// Engine times are whole seconds, so a turn counts from the start of its second.
+function turnIdAt(turns: readonly TurnRecord[], at: unknown): string | null {
+  const ms = typeof at === 'string' ? Date.parse(at) : Number.NaN;
+  if (!Number.isFinite(ms)) return null;
+  let found: TurnRecord | null = null;
+  for (const turn of turns) {
+    if (turn.role !== 'owner' || Math.floor(Date.parse(turn.created_at) / 1000) * 1000 > ms) continue;
+    if (found === null || turn.seq > found.seq) found = turn;
+  }
+  return found?.id ?? null;
+}
+
+function isEngineCard(event: Record<string, unknown>): boolean {
+  return event.event_type === 'card' && typeof event.turn_id !== 'string';
+}
+
+function enginePageOf(event: Record<string, unknown>): { page: string; revision: number } | null {
+  const record = event.event_type === 'card' && isRecord(event.record) ? event.record : null;
+  if (record?.kind !== 'page' || typeof record.id !== 'string' || typeof record.revision !== 'number') return null;
+  return { page: record.id, revision: record.revision };
+}
+
+// Reading a page's block map makes the engine store a page card for the viewed revision, though nothing was made.
+function isBlockMapRead(event: Record<string, unknown>): boolean {
+  return (
+    event.event_type === 'card' &&
+    event.card_kind === 'page' &&
+    typeof event.title === 'string' &&
+    event.title.startsWith('Block map of page ')
+  );
+}
+
+const SCREEN_READ_KINDS: unknown[] = [
+  'block_map', 'history_list', 'versions_list', 'map', 'tile_data', 'tile_request', 'quiz_steps',
+];
+
+// A card the engine stored because a screen outside any chat read something.
+function isScreenRead(event: Record<string, unknown>): boolean {
+  if (isBlockMapRead(event)) return true;
+  return (
+    event.event_type === 'card' &&
+    SCREEN_READ_KINDS.includes(event.card_kind) &&
+    isRecord(event.origin) &&
+    event.origin.door === 'app' &&
+    eventOriginRef(event) === null
+  );
+}
+
+// The look of a stored revision in the words lib/cards.ts reads.
+function lookOf(receipt: unknown): { look: string; look_lines?: string[] } | null {
+  if (!isRecord(receipt) || typeof receipt.status !== 'string') return null;
+  if (receipt.status === 'failed' || receipt.status === 'third_look_needed') {
+    return { look: `round ${receipt.round} of 3`, look_lines: receipt.failing_lines as string[] };
+  }
+  if (receipt.status === 'blocked') return { look: 'blocked', look_lines: receipt.failing_lines as string[] };
+  return { look: receipt.status === 'passed' ? 'passed' : 'not looked at' };
+}
+
+const PAGE_CARD_STATES: Record<string, string> = { live: 'live', waiting_on_owner: 'waiting_for_yes' };
+
+// The engine's page and quiz cards name their stored record; the card on screen
+// needs that record's name, layout and look.
+async function withRecordPayloads(
+  client: SupabaseClient,
+  companyId: string,
+  events: Record<string, unknown>[],
+): Promise<Record<string, unknown>[]> {
+  const recordOf = (event: Record<string, unknown>): { kind: string; id: string; revision: unknown } | null => {
+    if (event.payload !== undefined) return null;
+    const page = event.card_kind === 'page' ? enginePageOf(event) : null;
+    if (page) return { kind: 'page_revision', id: page.page, revision: page.revision };
+    const record = event.card_kind === 'quiz' && isRecord(event.record) ? event.record : null;
+    if (record?.kind !== 'quiz' || typeof record.id !== 'string') return null;
+    return { kind: 'quiz', id: record.id, revision: record.revision ?? 'newest' };
+  };
+  const ids = new Set<string>();
+  for (const event of events) {
+    const record = recordOf(event);
+    if (record) ids.add(record.id);
+  }
+  if (ids.size === 0) return events;
+  const { data, error } = await client
+    .schema(ENGINE_SCHEMA).from('records')
+    .select('client_id, kind, record_id, revision, text')
+    .eq('client_id', companyId)
+    .in('kind', ['page_revision', 'quiz'])
+    .in('record_id', [...ids])
+    .order('revision', { ascending: true });
+  if (error) throw new Error('page and quiz records could not be read');
+  const bodies = new Map<string, Record<string, unknown>>();
+  for (const row of Array.isArray(data) ? data : []) {
+    if (row.client_id !== companyId) throw new Error('page or quiz record belongs to another company');
+    const envelope: unknown = JSON.parse(row.text);
+    if (!isRecord(envelope) || !isRecord(envelope.body)) continue;
+    bodies.set(`${row.kind}|${row.record_id}|${row.revision}`, envelope.body);
+    bodies.set(`${row.kind}|${row.record_id}|newest`, envelope.body);
+  }
+  return events.map((event) => {
+    const record = recordOf(event);
+    if (!record) return event;
+    const body = bodies.get(`${record.kind}|${record.id}|${record.revision}`) ?? {};
+    const isQuiz = record.kind === 'quiz';
+    const holder = isQuiz && isRecord(body.design) ? body.design : body;
+    const design = isRecord(holder.design_record) ? holder.design_record : {};
+    return {
+      ...event,
+      payload: {
+        ...(isQuiz
+          ? { quiz_id: record.id, quiz_name: body.title ?? event.title }
+          : { page_id: record.id, page_name: event.title, campaign_run_id: event.run_id }),
+        state: PAGE_CARD_STATES[String(event.state)] ?? 'draft',
+        layout_name: design.layout ?? null,
+        art_direction: design.direction ?? null,
+        look: lookOf(body.look_receipt),
+      },
+    };
+  });
+}
+
 function makeSupabaseThreadEventSource(client: SupabaseClient, store: ThreadStore): ThreadEventSource {
   return {
     async listEvents(companyId: string, chatId: string, afterEventId?: string | null): Promise<unknown[]> {
@@ -1048,6 +1183,7 @@ function makeSupabaseThreadEventSource(client: SupabaseClient, store: ThreadStor
       const events: Record<string, unknown>[] = [];
       for (const { seq, event } of rows) {
         if (anchorSeq !== undefined && seq <= anchorSeq) continue;
+        if (isScreenRead(event)) continue;
         const originRef = eventOriginRef(event);
         if (originRef !== null && originRef !== originTag) continue;
         const eventChat = typeof event.chat_id === 'string' && event.chat_id.length > 0 ? event.chat_id : null;
@@ -1059,7 +1195,13 @@ function makeSupabaseThreadEventSource(client: SupabaseClient, store: ThreadStor
         const runId = eventRunId(event);
         if ((runId !== null && linkedRuns.has(runId)) || originRef === originTag) events.push(event);
       }
-      return events;
+      if (events.some(isEngineCard)) {
+        const turns = await store.listTurns(chatId, companyId);
+        events.forEach((event, index) => {
+          if (isEngineCard(event)) events[index] = { ...event, turn_id: turnIdAt(turns, event.occurred_at) };
+        });
+      }
+      return withRecordPayloads(client, companyId, events);
     },
   };
 }
@@ -1138,13 +1280,28 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
       );
       if (linkedRuns.size === 0) return [];
       const { data, error } = await client
-        .from('records')
+        .schema(ENGINE_SCHEMA).from('records')
         .select('*')
         .eq('client_id', companyId)
-        .eq('kind', 'page_revision')
+        .in('kind', ['page_revision', 'page_history'])
         .in('run_id', [...linkedRuns])
         .order('seq', { ascending: true });
       if (error) throw new Error('page revisions could not be read');
+      // When and why a revision was made: the engine's page_history note, else its page card.
+      const madeBy = new Map<string, { at: unknown; description: unknown }>();
+      const otherChats = new Set<string>();
+      const originTag = originTagForChat(chatId);
+      for (const { event } of rows) {
+        const made = enginePageOf(event);
+        if (!made || isBlockMapRead(event)) continue;
+        const key = `${made.page}|${made.revision}`;
+        const originRef = eventOriginRef(event);
+        if (originRef !== null && originRef !== originTag) otherChats.add(key);
+        const lines = isRecord(event.content) && Array.isArray(event.content.lines) ? event.content.lines : [];
+        // Later cards of a revision (a check, a publish) are not when it was made.
+        if (!madeBy.has(key)) madeBy.set(key, { at: event.occurred_at, description: lines[0] ?? event.title });
+      }
+      const turns = await store.listTurns(chatId, companyId);
       const revisions = revisionEventsFromRows(rows);
       const eventsByRunRevision = new Map<string, RevisionEvent[]>();
       for (const revision of revisions) {
@@ -1158,9 +1315,18 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
         const key = `${record.page}|${record.revision}`;
         if (!byKey.has(key)) byKey.set(key, record);
       };
-      for (const raw of Array.isArray(data) ? data : []) {
+      const recordRows: unknown[] = Array.isArray(data) ? data : [];
+      for (const raw of recordRows) {
+        if (!isRecord(raw) || raw.client_id !== companyId || raw.kind !== 'page_history') continue;
+        const note: unknown = JSON.parse(String(raw.text));
+        if (!isRecord(note) || !isRecord(note.body)) throw new Error('page history row is malformed');
+        const page = String(raw.record_id).replace(/:r\d+$/, '');
+        madeBy.set(`${page}|${note.body.revision}`, { at: note.body.at, description: note.body.description });
+      }
+      for (const raw of recordRows) {
         if (!isRecord(raw)) throw new Error('page revision row is malformed');
         if (raw.client_id !== companyId) throw new Error('page revision belongs to another company');
+        if (raw.kind === 'page_history') continue;
         let envelope: Record<string, unknown> = {};
         if (typeof raw.text === 'string') {
           const parsed: unknown = JSON.parse(raw.text);
@@ -1179,20 +1345,24 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
         if (page === null || !Number.isInteger(revision) || revision < 1 || runId === null || !linkedRuns.has(runId)) {
           continue;
         }
+        if (otherChats.has(`${page}|${revision}`)) continue;
+        const made = madeBy.get(`${page}|${revision}`);
         const body = isRecord(envelope.body) ? envelope.body : envelope;
         const candidates = eventsByRunRevision.get(`${runId}|${revision}`) ?? [];
         const matched =
           candidates.find((candidate) => candidate.page === page) ??
           (candidates.length === 1 ? candidates[0] : null);
-        const turn = idSchema.safeParse(body.turn_id ?? envelope.turn_id ?? matched?.turnId);
+        const turn = idSchema.safeParse(
+          body.turn_id ?? envelope.turn_id ?? matched?.turnId ?? turnIdAt(turns, made?.at),
+        );
         if (!turn.success) continue;
         const rawDescription =
           typeof body.description === 'string'
             ? body.description
             : typeof envelope.description === 'string'
               ? envelope.description
-              : matched?.description ?? null;
-        const rawTime = [body.created_at, body.at, envelope.created_at, envelope.at, matched?.createdAt].find(
+              : (matched?.description ?? (typeof made?.description === 'string' ? made.description : null));
+        const rawTime = [body.created_at, body.at, envelope.created_at, envelope.at, matched?.createdAt, made?.at].find(
           (value) => typeof value === 'string',
         );
         add({
@@ -1214,9 +1384,6 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
           created_at: revision.createdAt ?? '',
         });
       }
-      // shortcut: joins page_revision records to revision step events on run and
-      // revision (or page when the event names it); add an explicit turn_id on
-      // page_revision records when F92 writes one.
       return [...byKey.values()];
     },
   };
@@ -1226,7 +1393,7 @@ function makeSupabaseCampaignSource(client: SupabaseClient): CampaignSource {
   return {
     async workingModeForRun(companyId: string, runId: string): Promise<unknown> {
       const { data, error } = await client
-        .from('records')
+        .schema(ENGINE_SCHEMA).from('records')
         .select('client_id, text')
         .eq('client_id', companyId)
         .eq('kind', 'campaign')

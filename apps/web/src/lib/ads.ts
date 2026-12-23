@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { idSchema, lineSchema, mediaRefSchema, timeSchema } from './contract/common';
+import { httpsUrlSchema, idSchema, lineSchema, mediaRefSchema, timeSchema } from './contract/common';
+import type { StoreSession } from './store';
 
 // F78 — the ad picker's data. Ads come only from this company's stored
 // records, read through a small source interface; the app never calls an ad
@@ -47,6 +48,7 @@ export const adRecordSchema = z.strictObject({
   campaign_id: idSchema,
   campaign_name: lineSchema,
   media_ref: mediaRefSchema.nullable(),
+  media_url: httpsUrlSchema.nullish(), // the picture's Convert & Flow media address
   numbers: adNumbersSchema.nullable(),
 });
 export type AdRecord = z.infer<typeof adRecordSchema>;
@@ -81,9 +83,9 @@ export function parseAdsApiResponse(raw: unknown): AdListResult | null {
 }
 
 // The one way the app reads a company's stored ads (engine creative records
-// F11 to F17 and F37's reconciled numbers, once the engine connection is wired).
+// F11 to F17). The session is the verified one the company id came from.
 export interface AdsSource {
-  listCompanyAds(companyId: string): Promise<StoredAds>;
+  listCompanyAds(companyId: string, session: StoreSession): Promise<StoredAds>;
 }
 
 let connectedSource: AdsSource | null = null;

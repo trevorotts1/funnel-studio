@@ -61,6 +61,7 @@ export type EditorSelectionProps = {
   palette?: readonly string[];
   on_picked?: (chip: PointAndTellChip) => void;
   on_revision?: (revision: number) => void;
+  on_select_block?: (block_id: string | null) => void;
 };
 
 type FrameMessage = Record<string, unknown>;
@@ -113,6 +114,7 @@ export function EditorSelection({
   palette = [],
   on_picked,
   on_revision,
+  on_select_block,
 }: EditorSelectionProps) {
   const channel = selectionChannel(page_ref, revision);
   const [state, setState] = useState<EditState>(() => initialEditState(revision));
@@ -127,6 +129,7 @@ export function EditorSelection({
   const paletteRef = useRef(palette);
   const onPickedRef = useRef(on_picked);
   const onRevisionRef = useRef(on_revision);
+  const onSelectBlockRef = useRef(on_select_block);
 
   stateRef.current = state;
   mapRef.current = block_map;
@@ -136,6 +139,7 @@ export function EditorSelection({
   paletteRef.current = palette;
   onPickedRef.current = on_picked;
   onRevisionRef.current = on_revision;
+  onSelectBlockRef.current = on_select_block;
 
   useEffect(() => {
     setState(initialEditState(revision));
@@ -237,12 +241,14 @@ export function EditorSelection({
         setHover(report);
         if (report.action === 'select') {
           setState((current) => editReducer(current, { type: 'select', block_id: report.block_id, kind: report.kind }));
+          onSelectBlockRef.current?.(report.block_id);
         }
         return;
       }
       if (message.type === MESSAGE_SELECT_CANCEL) {
         setHover(null);
         setState((current) => editReducer(current, { type: 'clear-selection' }));
+        onSelectBlockRef.current?.(null);
         return;
       }
       if (message.type === MESSAGE_EDIT_START) {

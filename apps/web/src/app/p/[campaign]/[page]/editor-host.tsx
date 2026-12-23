@@ -30,6 +30,7 @@ export function EditorHost({
   const [shownRevision, setShownRevision] = useState(revision);
   const [blockMap, setBlockMap] = useState<BlockMap | null>(null);
   const [blockMapRefresh, setBlockMapRefresh] = useState(0);
+  const [selectedBlock, setSelectedBlock] = useState<string | null>(null);
 
   useEffect(() => {
     setShownRevision(revision);
@@ -61,6 +62,7 @@ export function EditorHost({
     }
     let cancelled = false;
     setBlockMap(null);
+    setSelectedBlock(null); // block ids count places on one revision, so a selection never outlives its map
     void loadEditorBlockMap(runCommand, pageRef, shownRevision).then((map) => {
       if (!cancelled) setBlockMap(map);
     });
@@ -79,6 +81,8 @@ export function EditorHost({
       page={page}
       revision={shownRevision}
       block_map={blockMap}
+      selected_block_id={selectedBlock}
+      on_select_block={setSelectedBlock}
       run_command={runCommand}
       on_revision={handleRevision}
       slots={makeEditorSlots()}

@@ -15,6 +15,7 @@ import { appBasePath } from './auth/session-route';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
+import { ENGINE_SCHEMA } from './engine-store';
 
 // F97 — the secure interface (doors), Design 7, C05.
 //
@@ -746,7 +747,7 @@ export class SupabaseDoorStore implements DoorStore {
 
   async listEvents(companyId: string): Promise<DoorEvent[]> {
     const { data, error } = await this.client
-      .from('events')
+      .schema(ENGINE_SCHEMA).from('events')
       .select('client_id, event_id, run_id, seq, text')
       .eq('client_id', companyId)
       .order('seq', { ascending: true });
@@ -842,7 +843,7 @@ export class SupabaseDoorStore implements DoorStore {
   async importCampaigns(companyId: string, records: ReadonlyArray<DoorCampaign>): Promise<void> {
     if (records.length === 0) return;
     const { data: top, error: topError } = await this.client
-      .from('records')
+      .schema(ENGINE_SCHEMA).from('records')
       .select('seq')
       .eq('client_id', companyId)
       .order('seq', { ascending: false })
@@ -864,7 +865,7 @@ export class SupabaseDoorStore implements DoorStore {
         text: canonicalJson(record),
       };
       const { error } = await this.client
-        .from('records')
+        .schema(ENGINE_SCHEMA).from('records')
         .upsert(row, { onConflict: 'client_id,kind,record_id,revision', ignoreDuplicates: true });
       if (error) throw new Error('campaign could not be stored');
     }
@@ -872,7 +873,7 @@ export class SupabaseDoorStore implements DoorStore {
 
   async exportCampaigns(companyId: string): Promise<DoorCampaign[]> {
     const { data, error } = await this.client
-      .from('records')
+      .schema(ENGINE_SCHEMA).from('records')
       .select('record_id, revision, seq, text')
       .eq('client_id', companyId)
       .eq('kind', 'campaign')
