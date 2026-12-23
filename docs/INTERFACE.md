@@ -143,12 +143,18 @@ A chat id of another company answers `door_chat_not_found` (404).
   "expires_at": "YYYY-MM-DDTHH:MM:SSZ", "one_use": true, "expires_in_seconds": 600 }
 ```
 
-It is **one-use** and good for **ten minutes**. Only a SHA-256 hash of the
-token is stored, in the existing one-time code table under its own hash prefix
-(`ownerLinkHash`, never a pairing code's hash), together with the company, the
-box, the creation time and the expiry. The raw token is never stored. The token
-is derived from the signed request key so a repeat with the same request key
-returns the same link instead of minting a second one.
+It is **one-use** and good for **ten minutes**. The token is an HMAC-SHA256
+keyed hash of `ufa-owner-link-token:1:<company id>:<box id>:<request key>`
+using the server-only random secret `UFA_OWNER_LINK_SECRET` (a setting name; no
+value is stored in this repository). With the same request key and secret a
+repeat returns the same link; changing the secret changes every link. The token
+cannot be worked out from the company id, the box id and the request key alone.
+When `UFA_OWNER_LINK_SECRET` is missing or empty, `owner_link` answers 503
+`door_unavailable` and issues no link; the other five calls do not need it.
+Only a SHA-256 hash of the token is stored, in the existing one-time code table
+under its own hash prefix (`ownerLinkHash`, never a pairing code's hash),
+together with the company, the box, the creation time and the expiry. The raw
+token is never stored.
 
 `GET /api/v1/open?link=<token>` trades the link, once, for one session of the
 company's owner through F96's session issuer, sets the one first-party
@@ -241,15 +247,21 @@ open-link trade's 303.
 | `door_move_file_malformed` | 400 | a campaign record in the move file has no valid `run_id` |
 | `door_link_unknown`, `door_link_used`, `door_link_expired` | 401 | the open link is unknown, used before, or older than ten minutes |
 | `door_link_refused` | 403 | the owner's session could not be built |
-| `door_unavailable` | 503 / 500 | settings or the session issuer are absent, or the app could not answer |
+| `door_unavailable` | 503 / 500 | settings (including `UFA_OWNER_LINK_SECRET` for `owner_link`) or the session issuer are absent, or the app could not answer |
 
-## Rate limit: 60 calls a minute
+## Rate limit: 20 calls a minute per server copy
 
-Per company and per door: **60 calls a minute**, in a sliding 60-second window
-(Design 9: "Per company and per door: DEFAULT 60 calls a minute to the
-interface"). The 61st call from the same company and door inside the minute is
-refused with HTTP `429`, refusal `slow_down`, a `Retry-After` header and the
-plain line:
+The count lives in the memory of one running server copy and is per company
+and per door within that copy; running copies do not share a count. The
+per-copy limit is **20 calls a minute**, in a sliding 60-second window. It is
+lowered from Design 9's 60 calls a minute ("Per company and per door: DEFAULT
+60 calls a minute to the interface") because the count is not shared across
+copies: up to three running copies stay within 60, and with more copies the
+total across them is the number of copies times 20.
+
+A call over the limit from the same company and door inside the minute in one
+copy is refused with HTTP `429`, refusal `slow_down`, a `Retry-After` header and
+the plain line:
 
 > Slow down: too many calls from this door this minute. Nothing was lost; try again shortly.
 
@@ -257,7 +269,8 @@ The limit is checked after the signature and contract checks and before any
 call runs, so an over-limit call reads nothing and writes nothing: no half-made
 chat, turn, job, link or import. The caller may send the same request again
 with the same request key once the minute opens, and it is then handled once;
-nothing is lost. Another door and another company each have their own count.
+nothing is lost. Another door and another company each have their own count
+within a server copy.
 
 ## With the keeper stopped
 
@@ -305,9 +318,10 @@ two minutes is reported stopped.
   clock. No test reaches Vercel, Supabase, Convert & Flow or a browser.
 - The production adapter (`SupabaseDoorStore`, `getDoorsDeps`) uses the
   server-key Supabase client for the company taken from the pairing and scopes
-  every query by that company. Its behaviour against the real database, the
-  real keeper and the real engine's `events` and `records` tables is not proven
-  here; that is Trevor's live testing.
+  every query by that company. Its unit tests run against a recording stand-in
+  client; its behaviour against the real database, the real keeper and the
+  real engine's `events` and `records` tables is not proven here; that is
+  Trevor's live testing.
 - The doors add no table and no migration. They use F64's `chats`, `turns`,
   `chat_campaign_links`, `pairing_codes` (one-time codes, under the owner-link
   hash prefix) and memberships, F98's `jobs`, and the engine store's `events`
