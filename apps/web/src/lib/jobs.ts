@@ -630,9 +630,32 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       utcSeconds(plusSeconds(nowDate, leaseSeconds)),
       job.reason === REASON_PICKED_UP ? REASON_PICKED_UP : null,
     );
-    if (!claimed) continue;
+    if (!claimed) {
+      if (job.kind === 'heavy') {
+        const latest = await store.getJob(job.job_id, job.company_id);
+        // A row another keeper claimed and stepped back for the global cap has
+        // a higher attempt count; keep its free-builder reason.
+        if (latest && latest.state === 'queued' && latest.attempts === job.attempts) {
+          companyHeavy.add(job.company_id);
+          await markWaiting(latest, REASON_FIRST_HEAVY);
+        }
+      }
+      continue;
+    }
 
     if (claimed.kind === 'heavy') {
+      // shortcut: two keepers can both step back in the same instant and the job
+      // waits one more minute; replace with a counted slot table if the cap ever
+      // has to be exact.
+      const nowRunning = (await store.listJobs({ states: ['running'], kind: 'heavy' })).length;
+      if (nowRunning > globalCap) {
+        await store.transition(
+          claimed.job_id,
+          { company_id: claimed.company_id, state: 'running', attempts: claimed.attempts },
+          { state: 'queued', reason: REASON_FREE_BUILDER, lease_expires_at: null, updated_at: now },
+        );
+        continue;
+      }
       companyHeavy.add(claimed.company_id);
       runningHeavy += 1;
     }
@@ -795,6 +818,18 @@ export class InMemoryJobStore implements JobStore {
     if (!row) return null;
     if (row.company_id !== companyId) return null;
     if (row.state !== 'queued' || row.stop_requested || row.attempts !== expectedAttempts) return null;
+    if (row.kind === 'heavy') {
+      for (const other of this.rows.values()) {
+        if (
+          other.job_id !== jobId &&
+          other.company_id === companyId &&
+          other.kind === 'heavy' &&
+          (other.state === 'running' || other.state === 'waiting')
+        ) {
+          return null;
+        }
+      }
+    }
     const next: JobRow = {
       ...cloneJob(row),
       state: 'running',
@@ -1067,7 +1102,10 @@ export class SupabaseJobStore implements JobStore {
       .eq('stop_requested', false)
       .select('*')
       .maybeSingle();
-    if (error) throw new Error(`could not claim the job: ${error.message}`);
+    if (error) {
+      if ((error as { code?: string }).code === '23505') return null;
+      throw new Error(`could not claim the job: ${error.message}`);
+    }
     return data ? mapDbJob(data as unknown as DbJobRow) : null;
   }
 
