@@ -61,8 +61,7 @@ Test and Live. Never send one by chat or email.
 | `UFA_OWNER_LINK_SECRET` | yes | SECRET. Make one up. It signs the "let me drive" links |
 | `FILES_LINK_SECRET` | yes | SECRET. Make one up. It signs links to private files. Left empty, the app signs them with the Supabase server key instead |
 | `UFA_ENGINE_SECRET` | yes | SECRET. Make one up. It lets only the app itself call its engine |
-| `UFA_WORKER_DB_URL` | yes | SECRET. The database address for the user `worker`: Supabase, Connect, Transaction pooler, port 6543, with the user name changed from `postgres.` to `worker.` and the worker's own password (handoff, section 10, step 5) |
-| `UFA_SANDBOX_DB_URL` | yes, before any page is built | SECRET. The database address a page job uses inside its sandbox. The `worker` login can name any company, so Trevor decides first: the same address as the row above, or a login limited to one company. Empty means no page job starts |
+| `UFA_WORKER_DB_URL` | yes | SECRET. The database address for the user `worker`: Supabase, Connect, Transaction pooler, port 6543, with the user name changed from `postgres.` to `worker.` and the worker's own password (handoff, section 10, step 5). It never enters a page job: the app makes each job its own database login, limited to one company, and takes it away when the job ends (`0015_job_logins.sql`). Nobody makes those by hand |
 | `SUPABASE_JWT_SECRET` | yes, before any page is built | SECRET. Supabase's "JWT secret" (Project settings, JWT keys, legacy secret; it must not be revoked). It signs the short pass that lets one page job reach its own company's files. Empty means no page job starts |
 | `UFA_SANDBOX_IMAGE` | yes | the name of the worker image, given by the person who builds it (handoff, section 10, step 6) |
 | `UFA_PACK_SOURCE` | no | leave empty: the app then uses the release named by `engine/pin.json`. Otherwise the address of the pack file |
