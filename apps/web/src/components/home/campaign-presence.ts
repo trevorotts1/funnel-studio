@@ -1,18 +1,19 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PageCaller } from '../more/server';
+import { ENGINE_SCHEMA } from '../../lib/engine-store';
 
 // S3 — whether the signed-in company has a campaign on file (F74-A6). The
 // engine keeps stored campaigns as records rows with kind 'campaign'; the
 // company always comes from the verified session, never from the address.
 
-export type CampaignPresenceClient = Pick<SupabaseClient, 'from'>;
+export type CampaignPresenceClient = Pick<SupabaseClient, 'schema'>;
 
 export async function readCampaignPresence(
   client: CampaignPresenceClient,
   companyId: string,
 ): Promise<boolean> {
   const { data, error } = await client
-    .from('records')
+    .schema(ENGINE_SCHEMA).from('records')
     .select('record_id')
     .eq('client_id', companyId)
     .eq('kind', 'campaign')

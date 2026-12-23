@@ -446,6 +446,13 @@ def _attach_live_events(connection: Any) -> None:
             pass
 
 
+def _apply_session_walls(connection: Any) -> None:
+    """0011's function lets each company's signed-in session read its own engine rows once the tables exist."""
+    row = connection.execute("SELECT to_regprocedure('public.app_engine_walls()')").fetchone()
+    if row and row[0]:
+        connection.execute("SELECT public.app_engine_walls()").fetchall()
+
+
 def install_cloud_dialect(store_module: Any = None, *, attach_live: bool = True) -> Any:
     """Give the pinned engine's `ufa/core/store/dialect.py` its Postgres branch, leaving its constants intact."""
     if store_module is None:
@@ -484,6 +491,7 @@ def install_cloud_dialect(store_module: Any = None, *, attach_live: bool = True)
             connection.execute(statement)
         for table in tables:
             apply_wall_policy(connection, table)
+        _apply_session_walls(connection)
         if attach_live:
             _attach_live_events(connection)
 

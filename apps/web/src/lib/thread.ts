@@ -52,6 +52,7 @@ import {
   type Turn,
   type WorkingMode,
 } from '../components/thread/view';
+import { ENGINE_SCHEMA } from './engine-store';
 
 export type { WorkingMode };
 export type JobStateContract = JobState;
@@ -976,7 +977,7 @@ type StoredEngineEvent = { seq: number; event: Record<string, unknown> };
 // one company's rows from the engine's events table, in stored order.
 async function readEngineEvents(client: SupabaseClient, companyId: string): Promise<StoredEngineEvent[]> {
   const { data, error } = await client
-    .from('events')
+    .schema(ENGINE_SCHEMA).from('events')
     .select('*')
     .eq('client_id', companyId)
     .order('seq', { ascending: true });
@@ -1138,7 +1139,7 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
       );
       if (linkedRuns.size === 0) return [];
       const { data, error } = await client
-        .from('records')
+        .schema(ENGINE_SCHEMA).from('records')
         .select('*')
         .eq('client_id', companyId)
         .eq('kind', 'page_revision')
@@ -1226,7 +1227,7 @@ function makeSupabaseCampaignSource(client: SupabaseClient): CampaignSource {
   return {
     async workingModeForRun(companyId: string, runId: string): Promise<unknown> {
       const { data, error } = await client
-        .from('records')
+        .schema(ENGINE_SCHEMA).from('records')
         .select('client_id, text')
         .eq('client_id', companyId)
         .eq('kind', 'campaign')
