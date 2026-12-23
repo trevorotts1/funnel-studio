@@ -8,6 +8,7 @@ way in and on the way out; nothing is filled in or guessed.
 from __future__ import annotations
 
 import copy
+import json
 import re
 from datetime import datetime, timezone
 
@@ -226,6 +227,16 @@ def check_approval_record(raw) -> dict:
     elif record["publish_detail"] is not None:
         raise ApprovalError("bad_request", 400, "only a publish approval carries publish_detail")
     return copy.deepcopy(record)
+
+
+def same_approval_request(left: dict, right: dict) -> bool:
+    """True when two approval records name the same request and the same stored detail."""
+    def scope(record: dict) -> str:
+        return json.dumps(
+            {key: record[key] for key in ("company_id", "approval_id", "location_id", "run_id", "request", "publish_detail")},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        )
+    return scope(left) == scope(right)
 
 
 def to_engine_approval(record: dict) -> dict:
