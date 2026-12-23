@@ -127,7 +127,18 @@ export const approvalRequestSchema = z.strictObject({
   amount: moneySchema.nullable(),
   expires_at: timeSchema,
   undo: lineSchema,
+  // the owner's two answers for a follow-up; only a plan_build request carries them
+  plan_answers: z
+    .strictObject({ publish: z.literal('DRAFT'), reentry: z.enum(['ONCE', 'ALLOW-MULTIPLE']) })
+    .optional(),
 });
+
+// The follow-up answers in the engine's own words, or null when the request has none.
+export function followUpWords(request: z.infer<typeof approvalRequestSchema>): string | null {
+  if (!request.plan_answers) return null;
+  const times = request.plan_answers.reentry === 'ONCE' ? 'once only' : 'more than once';
+  return `only drafted, not switched on; one person can go through it ${times}.`;
+}
 
 export const approvalVersionSchema = z.strictObject({
   version: z.enum(['A', 'B']),
@@ -183,6 +194,9 @@ export const approvalSchema = z
     }
     if (approval.request.kind !== 'publish' && approval.publish_detail !== null) {
       ctx.addIssue({ code: 'custom', message: 'only a publish approval carries publish_detail' });
+    }
+    if (approval.request.kind !== 'plan_build' && approval.request.plan_answers) {
+      ctx.addIssue({ code: 'custom', message: 'only a plan_build approval carries plan_answers' });
     }
   });
 
