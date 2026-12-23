@@ -78,23 +78,31 @@ That is one top entry, four groups and thirteen entries. The thin rail (44
 pixels) and the wide menu (180 pixels) draw the same list; the choice is
 remembered per person (`screen_prefs.menu_width`), in one first-party cookie as
 a top page and in memory from the session record inside a frame. Bottom: the
-setup pill ("Setup 3 of 8"; the slot `setup-pill` lets F91 supply the real
-checklist later) and the account chip. The chip shows the owner's label, the
-company name and "Back to Command Center" only when the company has a paired
-Command Center (`paired_command_center_url`, from the company's `paired_boxes`
-row).
+setup pill ("Setup 3 of 8") and the account chip. The setup pill is a link to
+the setup screen once the `setup-pill` part is folded in the parts list and a
+plain label with no pointer cursor until then; the slot `setup-pill` lets F91
+supply the real checklist. The account chip is a button that opens the account
+menu, which holds `LookChoice` (dark or light). The chip shows the owner's
+label, the company name and "Back to Command Center" only when the company has
+a paired Command Center (`paired_command_center_url`, from the company's
+`paired_boxes` row).
 
 An entry is a link only when its slot is folded in: `foldedSlots()` reads the
-integrator's parts list. Active entries are matched by `activeEntryForPath`
-(`/c/...` marks Your agent; `/p/...` marks Pages; `/q/...` marks Quizzes).
+integrator's parts list. An entry not folded in is greyed with "coming in this
+build" in its `title` and `aria-description`, not as a second visible line, so
+the wide menu fits an 800-pixel laptop and the phone drawer shows the account
+chip whole. Active entries are matched by `activeEntryForPath` (`/c/...` marks
+Your agent; `/p/...` marks Pages; `/q/...` marks Quizzes).
 
 ## The look (dark default, light choice)
 
-Dark is the default. Light is our addition, chosen in Settings (F91 hosts
-`LookChoice` and writes `screen_prefs.look`); the frame reads the look from the
-session record or the first-party preference and sets `data-look` on the app
-wrapper and on the root element. The shift to light is ours, not something seen
-on the call.
+Dark is the default. Light is our addition, chosen from the account chip's menu
+(`LookChoice`) or in Settings (F91 hosts it there and writes
+`screen_prefs.look`); the frame reads the look from the session record, the
+first-party preference or the address (`?look=light`, `?menu=wide`). An address
+choice applies even in a fresh browser with no cookie, and the cookie is written
+after it. The frame sets `data-look` on the app wrapper and on the root element.
+The shift to light is ours, not something seen on the call.
 
 `apps/web/src/components/ui/tokens.ts` is the only file that writes a colour.
 It holds the dark and light palettes (our deep blue-black background and
@@ -134,7 +142,8 @@ is ignored and a malformed record is treated as signed out.
   `document.cookie`, and a unit test proves it with a cookie getter that throws.
 - **As a top page** the app uses one first-party cookie, `fs_prefs`, holding the
   look and menu width; `/api/session` is called with same-origin credentials.
-  Without a cookie, dark and the rail are used.
+  Without a cookie, dark and the rail are used; an address choice (`?look` or
+  `?menu`) still applies and is saved to the cookie after it.
 - **Phone** — under 768 pixels the layout is the phone form and the app is meant
   as a top page (Command Center sends the owner there, F118). The menu becomes a
   drawer opened by one button at the top left; the columns become tabs (Page and
@@ -203,9 +212,12 @@ and no live service. On every opened screen it checks there is no sideways
 scrolling, that every visible control is reachable by Tab in reading order with
 a visible focus ring, and on the phone width that the menu is a drawer that
 opens, traps Tab, closes on Escape and returns focus. Further checks prove dark
-by default and light on request, that the menu-width choice survives a reload as
-a top page, that a frame reads neither the preference cookie nor sets one, and
-that an off company sees the one screen while other addresses say not found.
+by default and light on request, that light can be chosen from the address in a
+fresh browser, that the menu-width choice survives a reload as a top page, that
+the wide menu fits a 1280 by 800 laptop and the phone drawer shows the account
+chip whole at 390 by 844, that a frame reads neither the preference cookie nor
+sets one, and that an off company sees the one screen while other addresses say
+not found.
 
 The browser test never runs on the build Mac. GitHub runs it at the three marks
 (F110's check file) and, with `BUILD_ON: SECOND MAC`, the second Mac runs it

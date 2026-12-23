@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import Link from 'next/link';
 import { Menu as MenuIcon } from 'lucide-react';
 import { activeEntryForPath } from '../../lib/nav';
-import { PARTS, foldedSlots, type ScreenPart } from '../../lib/parts';
+import { PARTS, foldedSlots, isPartAvailable, type ScreenPart } from '../../lib/parts';
 import { APP_OFF_MESSAGE, frameHref, resolveAppRoute, splitEmbedPath } from './access';
 import { Menu } from './Menu';
 import { NotFoundContent } from './NotFoundContent';
@@ -137,7 +137,12 @@ export function AppFrame({
   useEffect(() => {
     if (frameMode || typeof document === 'undefined') return;
     const fromCookie = cookiePrefs(document.cookie);
-    if (fromCookie) setPrefs(mergePrefs(fromCookie, queryPrefs));
+    const hasAddressChoice = queryPrefs?.look !== undefined || queryPrefs?.menu_width !== undefined;
+    if (!fromCookie && !hasAddressChoice) return;
+    const next = mergePrefs(fromCookie ?? prefs, queryPrefs);
+    setPrefs((current) => mergePrefs(fromCookie ?? current, queryPrefs));
+    // The address choice applies even in a fresh browser with no cookie, and is saved after it.
+    writePrefs(document, false, next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frameMode, queryPrefs?.look, queryPrefs?.menu_width]);
 
@@ -267,6 +272,7 @@ export function AppFrame({
   }
 
   const folded = foldedSlots(parts);
+  const setupPart = parts.find((part) => part.slot === 'setup-pill' && isPartAvailable(part));
   const activeEntryId = activeEntryForPath(pathname);
 
   return (
@@ -318,6 +324,9 @@ export function AppFrame({
             alertsDot={session?.alerts_dot === true}
             setupDone={session?.setup_done ?? 0}
             setupSlot={slots?.['setup-pill']}
+            setupHref={setupPart?.path}
+            look={prefs.look}
+            onLookChange={(look) => changePrefs({ look })}
             drawer={phone}
             drawerOpen={drawerOpen}
             onCloseDrawer={() => closeDrawer(true)}
