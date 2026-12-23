@@ -405,13 +405,15 @@ insert into public.files (id, company_id, storage_path, file_name, mime_type, by
   ('10000015-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111/fixture-a.pdf', 'fixture-a.pdf', 'application/pdf', 1, 'upload'),
   ('10000015-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '22222222-2222-4222-8222-222222222222/fixture-b.pdf', 'fixture-b.pdf', 'application/pdf', 1, 'upload');
 
-insert into public.caf_connections (company_id) values
-  ('11111111-1111-4111-8111-111111111111'),
-  ('22222222-2222-4222-8222-222222222222');
+insert into public.caf_connections (company_id) values ('11111111-1111-4111-8111-111111111111'), ('22222222-2222-4222-8222-222222222222');
 
-insert into public.model_connections (connection_id, company_id, connection_name, kind, address, key_name) values
-  ('model-a', '11111111-1111-4111-8111-111111111111', 'Model A', 'provider_style', 'https://model-a.example.test/v1', 'MODEL_A_KEY'),
-  ('model-b', '22222222-2222-4222-8222-222222222222', 'Model B', 'provider_style', 'https://model-b.example.test/v1', 'MODEL_B_KEY');
+insert into public.model_connections (company_id, connection_id, connection_name, kind, address, key_name) values
+  ('11111111-1111-4111-8111-111111111111', 'model-a', 'Model A', 'provider_style', 'https://model-a.example.test', 'MODEL_KEY_A'),
+  ('22222222-2222-4222-8222-222222222222', 'model-b', 'Model B', 'provider_style', 'https://model-b.example.test', 'MODEL_KEY_B');
+
+insert into public.turn_states (company_id, state_key, state) values
+  ('11111111-1111-4111-8111-111111111111', 'chat-a', '{}'::jsonb),
+  ('22222222-2222-4222-8222-222222222222', 'chat-b', '{}'::jsonb);
 
 insert into public.approvals (id, company_id, approval_id, location_id, run_id, request, status) values
   ('1000000d-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'approval-a-1', 'location-a', 'run-a',
@@ -447,7 +449,8 @@ insert into wall_test.fixtures (table_name, pk_column, a_id, b_id) values
   ('secret_reads', 'id', '10000014-1111-4000-8000-000000000001', '10000014-2222-4000-8000-000000000002'),
   ('files', 'id', '10000015-1111-4000-8000-000000000001', '10000015-2222-4000-8000-000000000002'),
   ('caf_connections', 'company_id', '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'),
-  ('model_connections', 'company_id', '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222');
+  ('model_connections', 'company_id', '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'),
+  ('turn_states', 'company_id', '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222');
 
 -- Every table's cross-company insert attempt, with valid values for the target
 -- company and fresh unique keys where needed.
@@ -479,7 +482,8 @@ language sql immutable as $$
     format($q$insert into public.secret_reads (id, company_id, reader, secret_name) values (gen_random_uuid(), %L::uuid, 'engine', 'fixture_secret')$q$, p_other),
     format($q$insert into public.files (id, company_id, storage_path, file_name, mime_type, bytes, kind) values (gen_random_uuid(), %L::uuid, %L::text || '/cross-probe.pdf', 'cross-probe.pdf', 'application/pdf', 1, 'upload')$q$, p_other, p_other),
     format($q$insert into public.caf_connections (company_id) values (%L::uuid)$q$, p_other),
-    format($q$insert into public.model_connections (connection_id, company_id, connection_name, kind, address, key_name) values ('cross-probe', %L::uuid, 'Cross probe', 'provider_style', 'https://cross.example.test/v1', 'CROSS_KEY')$q$, p_other)
+    format($q$insert into public.model_connections (company_id, connection_id, connection_name, kind, address, key_name) values (%L::uuid, 'cross-probe', 'Cross probe', 'provider_style', 'https://cross.example.test', 'CROSS_PROBE')$q$, p_other),
+    format($q$insert into public.turn_states (company_id, state_key, state) values (%L::uuid, 'cross-probe', '{}'::jsonb)$q$, p_other)
   ];
 $$;
 
@@ -489,7 +493,8 @@ language sql immutable as $$
     'companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes', 'chats', 'turns',
     'chat_campaign_links', 'dashboards', 'notes', 'screen_prefs', 'answer_marks', 'knowledge_files',
     'queued_messages', 'approvals', 'jobs', 'job_heartbeats', 'daily_usage',
-    'support_windows', 'access_log', 'secret_reads', 'files', 'caf_connections', 'model_connections'
+    'support_windows', 'access_log', 'secret_reads', 'files',
+    'caf_connections', 'model_connections', 'turn_states'
   ];
 $$;
 
@@ -589,7 +594,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A1 %s session reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A1 %s session: 24 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
+  perform wall_test.ok(format('F94-A1 %s session: 25 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
 end;
 $$;
 
@@ -697,7 +702,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A2 worker (%s) reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A2 worker (%s): 24 tables and 2 views, own rows written, other company refused', p_label));
+  perform wall_test.ok(format('F94-A2 worker (%s): 25 tables and 2 views, own rows written, other company refused', p_label));
 end;
 $$;
 
@@ -753,7 +758,7 @@ begin
     execute format('select count(*) from public.%I where company_id = %L::uuid', f.table_name, p_other) into v_count;
     perform wall_test.require(v_count = 0, format('F94-A4 chosen company session reads %s row(s) of the other company in %s', v_count, f.table_name));
   end loop;
-  perform wall_test.ok('F94-A4 session sees only its chosen company in 24 tables');
+  perform wall_test.ok('F94-A4 session sees only its chosen company in 25 tables');
 end;
 $$;
 

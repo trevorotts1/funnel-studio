@@ -9,6 +9,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
 const migrationsDir = join(repoRoot, 'supabase/migrations');
 const migrationSql = readFileSync(join(migrationsDir, '0009_connections.sql'), 'utf8');
+const modelMigrationSql = readFileSync(join(migrationsDir, '0013_connection_model.sql'), 'utf8');
 const adaptersSource = readFileSync(
   join(repoRoot, 'apps/web/src/components/connect/supabase-adapters.ts'),
   'utf8',
@@ -221,8 +222,16 @@ test('CF-4: model_connections and caf_connections exist with company walls and n
   const modelSelect = /\.from\('model_connections'\)\s*\.select\('([^']+)'\)/.exec(adaptersSource);
   assert.ok(modelSelect, 'the adapter selects model_connections');
   for (const column of modelSelect[1].split(',').map((item) => item.trim())) {
-    assert.ok(columnsOf(model).includes(column), `model_connections has adapter column ${column}`);
+    assert.ok(column === 'model' || columnsOf(model).includes(column), `model_connections has adapter column ${column}`);
   }
+  assert.ok(modelSelect[1].split(', ').includes('model'));
+  assert.ok(
+    modelMigrationSql.includes(
+      'alter table public.model_connections add column if not exists model text check (\n  char_length(model) between 1 and 200\n',
+    ),
+    'the model column is added once, and old rows may have none',
+  );
+  assert.equal(/not null/i.test(modelMigrationSql), false);
   assert.ok(adaptersSource.includes("onConflict: 'company_id,connection_id'"));
   assert.ok(model.includes('primary key (company_id, connection_id)'));
 
@@ -260,10 +269,9 @@ test('0009 migration uses only idempotent statement forms', () => {
   assert.equal((migrationSql.match(/drop\s+(?:table|function|policy)/gi) ?? []).length, 0, 'nothing is dropped');
 });
 
-test('WALL-0008: the wall function leaves the connection tables to their own read-only worker rules', () => {
+test('WALL-0008: app_apply_walls() leaves both connection tables to their own narrow rules', () => {
   const walls = readFileSync(join(migrationsDir, '0002_walls.sql'), 'utf8');
-  const skipped = /if t\.relname::text in \(([^)]*)\) then\s+continue;/.exec(walls)?.[1] ?? '';
-  for (const table of ['caf_connections', 'model_connections']) {
-    assert.ok(skipped.includes(`'${table}'`), `${table} is skipped by app_apply_walls()`);
-  }
+  const skipped = /if t\.relname::text in \(([^)]*)\) then\s+continue;/.exec(walls);
+  assert.ok(skipped, '0002_walls.sql has its list of tables with their own rules');
+  for (const table of ['caf_connections', 'model_connections']) assert.ok(skipped[1].includes(`'${table}'`), table);
 });

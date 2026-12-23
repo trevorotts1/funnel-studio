@@ -85,6 +85,68 @@ def engine_command(action="approval.ask", request=None, *, request_key="request_
     return command
 
 
+class FakeStudioStore:
+    """The engine store's find, events and emit: an event id is stored once."""
+
+    def __init__(self, stored=()):
+        self.stored, self.emitted = list(stored), []
+
+    def find(self, client_id, kind, *, run_id=None):
+        return [r for r in self.stored if (r["client_id"], r["kind"], r["run_id"]) == (client_id, kind, run_id)]
+
+    def events(self, client_id, run_id, *, after=None):
+        return [e for e in self.emitted if (e["client_id"], e["run_id"]) == (client_id, run_id)]
+
+    def emit(self, event):
+        assert all(known["event_id"] != event["event_id"] for known in self.emitted)
+        self.emitted.append(event)
+        return event
+
+
+def stored_record(kind, version, body, *, location_id=LOCATION, page="solo", suffix=""):
+    return {"client_id": COMPANY_A, "location_id": location_id, "run_id": RUN, "kind": kind,
+            "record_id": f"{RUN}:{page}:{version}{suffix}", "revision": 1,
+            "body": {"page_key": page, "version": version, **body}}
+
+
+def publication_records():
+    """The same stored page as publicationRows() in apps/web/tests/unit/approvals.test.ts."""
+    checks = [{"check_name": "Page checks", "passed": True, "detail": None}]
+    current = {"funnel_name": "Solo owners page", "preview_address": "https://www.example.com/solo", "pictures": []}
+    return [
+        stored_record("page_revision", "A", {
+            "pictures": [{"view": "phone", "media_id": "media_page_a_phone"}, {"view": "desktop", "file": "media_page_a_desktop"}],
+            "look_receipt": {"status": "passed", "round": 1, "failing_lines": [], "automatic_fails": []},
+            "measured_checks": checks,
+        }),
+        stored_record("page_revision", "B", {
+            "pictures": [{"view": "phone", "file": "media_page_b_phone"}, {"view": "desktop", "file": "media_page_b_desktop"}],
+            "look_receipt": {"status": "passed", "round": 2, "automatic_fails": [],
+                             "failing_lines": ["Second look passed after one repair."]},
+            "measured_checks": checks,
+        }),
+        stored_record("skill06_current", "A", current),
+        stored_record("skill06_current", "B", current),
+        stored_record("skill06_current", "A", current, location_id="location_other", page="other"),
+        stored_record("page_revision", "A", {}, page="not_installed"),
+    ]
+
+
+def expected_page():
+    """expectedPublicationPage() in apps/web/tests/unit/approvals.test.ts."""
+    checks = [{"check_name": "Page checks", "passed": True, "detail": None}]
+    return {
+        "page_id": f"{RUN}:solo", "page_name": "Solo owners page", "address": "https://www.example.com/solo", "split": None,
+        "versions": [
+            {"version": "A", "version_name": "Version A", "look": "passed", "look_lines": [],
+             "narrow_picture_ref": "media_page_a_phone", "wide_picture_ref": "media_page_a_desktop", "measured_checks": checks},
+            {"version": "B", "version_name": "Version B", "look": "round 2 of 3",
+             "look_lines": ["Second look passed after one repair."],
+             "narrow_picture_ref": "media_page_b_phone", "wide_picture_ref": "media_page_b_desktop", "measured_checks": checks},
+        ],
+    }
+
+
 class FakeApprovalError(Exception):
     pass
 
@@ -210,6 +272,9 @@ class FakePackApprovals:
         raise AssertionError("the CC-child approvals adapter read an approval in the cloud build")
 
     def read_for_write_gate(self, client_id, run_id, approval_id):
+        raise AssertionError("the CC-child approvals adapter read an approval in the cloud build")
+
+    def copy_for_publish_gate(self, client_id, run_id, approval_id, page_ids):
         return {"delegated": approval_id}
 
 
@@ -307,6 +372,49 @@ class TestEngineApprovalAskCreatesFsRecord(BridgeTestCase):
             self.module.read("", "approval_demo_1")
 
 
+class TestEngineAskWithTheEngineStore(BridgeTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = FakeStudioStore(publication_records())
+        self.module = cloud_approvals_module(self.host, store=lambda: self.store, now=self.clock)
+
+    def test_an_ask_emits_one_approval_event_in_the_chat_it_came_from(self):
+        first = self.module.handle(engine_command())
+        self.clock.moment = T0 + timedelta(minutes=5)
+        again = self.module.handle(engine_command(command_id="command_demo_2"))
+        self.assertEqual(again["details"], first["details"])
+        self.assertEqual(len(self.store.emitted), 1)
+        event = self.store.emitted[0]
+        self.assertEqual(event["event_type"], "approval")
+        self.assertEqual((event["client_id"], event["workspace_id"], event["location_id"], event["run_id"]),
+                         (COMPANY_A, WORKSPACE, LOCATION, RUN))
+        self.assertEqual(event["origin"], {"door": "app", "ref": "studio:chat_demo_1"})
+        self.assertEqual(event["body"]["approval"]["approval_id"], first["details"]["approval_id"])
+        self.assertEqual(event["body"]["approval"]["status"], "pending")
+
+    def test_a_refused_ask_emits_nothing(self):
+        refused = self.module.handle(engine_command(request=plan_request(expires_at="2026-12-23T11:59:59Z")))
+        self.assertEqual(refused["state"], "refused")
+        self.assertEqual(self.store.emitted, [])
+
+    def test_a_publish_ask_shows_the_stored_pages(self):
+        page = {"kind": "page", "id": f"{RUN}:solo:A"}
+        result = self.module.handle(engine_command(request=plan_request(kind="publish", object=page)))
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(json.loads(self.stored_approvals()[0]["publish_detail"]), {"pages": [expected_page()]})
+        self.assertEqual(self.store.emitted[0]["body"]["approval"]["publish_detail"], {"pages": [expected_page()]})
+
+    def test_a_published_address_wins_and_a_page_without_one_is_refused(self):
+        self.store.stored.append(stored_record("skill06_publish", "A", {"address": "https://live.example.com/solo"}, suffix=":r1"))
+        pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
+        self.assertEqual([page["address"] for page in pages], ["https://live.example.com/solo"])
+        self.store.stored = [stored_record("skill06_current", "A", {"funnel_name": "No address"})]
+        page = {"kind": "page", "id": f"{RUN}:solo:A"}
+        refused = self.module.handle(engine_command(request=plan_request(kind="publish", object=page)))
+        self.assertEqual((refused["state"], refused["failure_code"]), ("refused", "missing_prerequisite"))
+        self.assertEqual(self.stored_approvals(), [])
+
+
 class FakeEngineStore:
     def __init__(self, host, now):
         self.host, self.now = host, now
@@ -340,11 +448,16 @@ class TestMakeDispatcherWiring(unittest.TestCase):
         self.assertIs(dispatcher.modules[-1], bridge)
         self.assertIsNot(bridge, outside)
         self.assertIs(bridge.inner, outside)
-        self.assertEqual(bridge.read_for_write_gate(COMPANY_A, RUN, "approval_demo_1"), {"delegated": "approval_demo_1"})
+        self.assertEqual(bridge.copy_for_publish_gate(COMPANY_A, RUN, "approval_demo_1", []), {"delegated": "approval_demo_1"})
         self.assertIs(authority.approvals, bridge)
         self.assertIs(skill06.approvals, bridge)
         self.assertIsInstance(bridge.approvals.store, SupabaseApprovalStore)
         self.assertIs(bridge.approvals.store.host, dispatcher.host)
+        engine_store = mock.Mock(Store=FakeEngineStore)
+        with mock.patch.dict(sys.modules, {"ufa": mock.Mock(), "ufa.core": mock.Mock(), "ufa.core.store": engine_store}):
+            store = bridge.store()
+        self.assertIs(store.host, dispatcher.host)
+        self.assertIs(bridge.approvals.publish_source.store(), store)
 
     def test_make_dispatcher_answers_approval_ask_through_the_bridge_and_never_the_cc_child(self):
         database = FakeApprovalDatabase()
@@ -370,6 +483,55 @@ class TestMakeDispatcherWiring(unittest.TestCase):
                 pack_root_path="/unused", dsn="fake://worker", company_id=COMPANY_A, now=Clock(),
             )
         self.assertIsInstance(dispatcher.module_named("approvals"), CloudApprovalsModule)
+
+
+class TestWriteGateYes(BridgeTestCase):
+    """The pinned engine starts no Convert & Flow write until read_for_write_gate gives the owner's current yes."""
+
+    ANSWERS = {"publish": "DRAFT", "reentry": "ONCE"}
+
+    def ask(self, request):
+        result = self.module.handle(engine_command(request=request))
+        self.assertEqual(result["state"], "done", result)
+        return result["details"]["approval_id"]
+
+    def approve(self, approval_id):
+        self.database.anchor.execute(
+            "UPDATE approvals SET status = 'approved', decided_by = ?, decided_at = ?, decided_in = 'app' "
+            "WHERE approval_id = ?", (json.dumps({"kind": "owner", "id": OWNER}), "2026-12-23T12:01:00Z", approval_id))
+
+    def test_an_owners_yes_is_given_with_its_binding_and_the_follow_up_answers(self):
+        request = plan_request(action="follow_up.draft", plan_answers=self.ANSWERS)
+        approval_id = self.ask(request)
+        self.assertEqual(self.module.read(COMPANY_A, approval_id)["request"], request)
+        self.approve(approval_id)
+        yes = self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
+        self.assertEqual((yes["approval_id"], yes["action"], yes["object_key"], yes["scope"]),
+                         (approval_id, "follow_up.draft", RUN, ["publish:DRAFT", "reentry:ONCE"]))
+        self.assertRegex(yes["plan_sha256"], r"^[0-9a-f]{64}$")
+        self.assertIn("Follow-up: only drafted, not switched on; one person can go through it once only.",
+                      self.module.approvals.display(COMPANY_A, approval_id)["lines"])
+
+    def test_no_yes_an_old_yes_and_another_campaign_are_refused(self):
+        approval_id = self.ask(plan_request())
+        with self.assertRaisesRegex(Exception, "pending"):
+            self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
+        self.approve(approval_id)
+        self.assertEqual(self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)["scope"], [])
+        for run, name in (("run_other", approval_id), (RUN, "apr_unknown")):
+            with self.assertRaisesRegex(Exception, "no such approval"):
+                self.module.read_for_write_gate(COMPANY_A, run, name)
+        self.clock.moment = T0 + timedelta(hours=3)
+        with self.assertRaisesRegex(Exception, "expired"):
+            self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
+
+    def test_follow_up_answers_are_checked_and_belong_only_to_a_plan_build(self):
+        for request in (plan_request(plan_answers={"publish": "LIVE", "reentry": "ONCE"}),
+                        plan_request(plan_answers={"publish": "DRAFT"}), plan_request(plan_answers=None),
+                        plan_request(kind="automation_write", plan_answers=self.ANSWERS)):
+            result = self.module.handle(engine_command(request=request))
+            self.assertEqual((result["state"], result["failure_code"]), ("refused", "invalid_input"))
+        self.assertEqual(self.stored_approvals(), [])
 
 
 class FakeModel:
@@ -467,6 +629,42 @@ class TestConductorStopsOnEngineApproval(BridgeTestCase):
         self.assertEqual(json.loads(rows[0]["request"]), plan_request())
         read = self.module.read(COMPANY_A, approval_id)
         self.assertEqual((read["approval_id"], read["client_id"], read["status"]), (approval_id, COMPANY_A, "pending"))
+
+    def test_a_decided_turn_goes_on_from_its_stored_steps_and_asks_nothing_twice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            instructions = Path(folder) / "86-ultimate-funnel-ai" / "INSTRUCTIONS.md"
+            instructions.parent.mkdir(parents=True)
+            instructions.write_text("# Skill 86 stand-in\n", encoding="utf-8")
+            engine, states, seen = BridgeEngine(self.module), MemoryTurnStateStore(), []
+            ask = {"id": "call_1", "name": "approval.ask", "arguments": {"request": plan_request()}}
+
+            class Model(FakeModel):
+                def turn(self, company_id, role, messages, tools=(), *, max_tokens=4096):
+                    seen.append(json.dumps(messages))
+                    return super().turn(company_id, role, messages, tools, max_tokens=max_tokens)
+
+            model = Model([{"state": "done", "text": "", "tool_calls": [ask]},
+                           {"state": "done", "text": "It is being built.", "tool_calls": []}])
+            conductor = Conductor(model=model, engine=engine, emit=lambda event: event, state_store=states, clock=self.clock)
+            request = {"company_id": COMPANY_A, "chat_id": "chat_demo_1", "turn_id": "turn_bridge_2", "run_id": RUN,
+                       "working_mode": "do_it_for_me", "pack_dir": folder, "owner_message": "Build it.",
+                       "conversation": [], "notes": []}
+            stopped = conductor.run_turn(request)
+            self.assertEqual((stopped["state"], stopped["waiting_on"]), ("waiting", "approval"))
+
+            # What decidedTurnState() in apps/web/src/lib/approvals.ts writes on the owner's yes.
+            key = f"{COMPANY_A}:turn:turn_bridge_2"
+            state = states.load(key)
+            self.assertEqual((state["turn_id"], state["outcome"]["approval_id"]), ("turn_bridge_2", stopped["approval_id"]))
+            result = state["steps"][0]["result"]
+            result["message"] = "The owner said yes to campaign.build. The engine is carrying it out now."
+            result["details"]["status"] = "approved"
+            states.save(key, {**state, "done": False, "outcome": None})
+
+            resumed = conductor.run_turn(request)
+        self.assertEqual((resumed["state"], resumed["final_text"]), ("done", "It is being built."))
+        self.assertIn("The owner said yes to campaign.build.", seen[1])
+        self.assertEqual(len(engine.calls), 1)
 
 
 if __name__ == "__main__":

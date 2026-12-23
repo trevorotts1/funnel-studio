@@ -723,6 +723,7 @@ test('F65-A6: no library is added and every import is already in the scaffold', 
     'node:crypto',
     'node:fs',
     'node:path',
+    'node:stream',
     'node:url',
     'node:crypto',
   ]);

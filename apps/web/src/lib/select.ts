@@ -62,6 +62,25 @@ export function selectionChannel(pageRef: string, revision: number): string {
   return `${CHANNEL_PREFIX}:${pageRef}:${revision}`;
 }
 
+// The engine counts offsets in characters; a JavaScript string counts an emoji as two.
+export function charCount(text: string): number {
+  let count = 0;
+  for (const _char of text) count += 1;
+  return count;
+}
+
+// The string index of every character of the text, and its length last.
+export function charIndexes(text: string): number[] {
+  const indexes: number[] = [];
+  let at = 0;
+  for (const char of text) {
+    indexes.push(at);
+    at += char.length;
+  }
+  indexes.push(at);
+  return indexes;
+}
+
 export type SelectionReport = {
   action: 'hover' | 'select';
   block_id: string;
@@ -166,7 +185,7 @@ export function parseChangeWordsMessage(data: unknown, map: BlockMap): ChangeWor
   if (typeof runEnd !== 'number' || !Number.isInteger(runEnd)) return null;
   if (runStart < block.start || runEnd > block.end || runStart >= runEnd) return null;
   if (typeof data.old_words !== 'string' || data.old_words.length === 0) return null;
-  if (data.old_words.length !== runEnd - runStart) return null;
+  if (charCount(data.old_words) !== runEnd - runStart) return null;
   if (typeof data.new_words !== 'string') return null;
   return {
     block_id: block.block_id,
@@ -266,7 +285,8 @@ function isHiddenAttrs(attrs: Record<string, string>): boolean {
 }
 
 // The runs of one editable block. Text inside a nested block (such as a p
-// inside an li) belongs to that nested block and is skipped here.
+// inside an li) belongs to that nested block and is skipped here. Offsets here,
+// in and out, are string indexes of the HTML.
 export function textRunsForBlock(html: string, block: Block, allBlocks: readonly Block[] = []): TextRun[] {
   if (!isEditableKind(block.kind)) return [];
   if (block.start < 0 || block.end > html.length || block.end <= block.start) return [];
@@ -381,8 +401,10 @@ export function annotateHtml(storedHtml: string, map: BlockMap): string {
   const parsed = blockMapSchema.parse(map);
   type Insertion = { at: number; order: number; text: string };
   const insertions: Insertion[] = [];
-  for (const block of parsed.blocks) {
-    if (block.start < 0 || block.end > storedHtml.length) continue;
+  const indexes = charIndexes(storedHtml);
+  const counted = parsed.blocks.filter((block) => block.end < indexes.length);
+  const blocks = counted.map((block) => ({ ...block, start: indexes[block.start], end: indexes[block.end] }));
+  for (const [position, block] of blocks.entries()) {
     const open = openingTag(storedHtml, block.start, block.end);
     if (open) {
       insertions.push({
@@ -391,12 +413,13 @@ export function annotateHtml(storedHtml: string, map: BlockMap): string {
         text: ` data-fs-block-id="${escapeHtmlAttribute(block.block_id)}" data-fs-block-kind="${block.kind}"`,
       });
     }
-    for (const run of textRunsForBlock(storedHtml, block, parsed.blocks)) {
+    for (const run of textRunsForBlock(storedHtml, block, blocks)) {
+      const runStart = counted[position].start + charCount(storedHtml.slice(block.start, run.source_start));
       insertions.push({
         at: run.source_start,
         order: 1,
         text:
-          `<span data-fs-run-start="${run.source_start}" data-fs-run-end="${run.source_end}"` +
+          `<span data-fs-run-start="${runStart}" data-fs-run-end="${runStart + charCount(run.raw)}"` +
           ` data-fs-run-block="${escapeHtmlAttribute(block.block_id)}"` +
           ` data-fs-run-words="${escapeHtmlAttribute(run.raw)}">`,
       });

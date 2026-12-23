@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { useState } from 'react';
-import { approvalSchema } from '../../lib/contract/cloud';
+import { approvalSchema, followUpWords } from '../../lib/contract/cloud';
 import {
   approvalCanBeDecided,
   approvalDecisionWords,
@@ -68,6 +68,7 @@ export function ApprovalCardView({ approval, viewer, decide, fileHref }: Approva
   const validKind = isValidApprovalKind(record.request.kind);
   const canDecide = validKind && approvalCanBeDecided(record, viewer);
   const detail = record.publish_detail;
+  const followUp = followUpWords(record.request);
 
   async function onDecide(decision: ApprovalDecision) {
     if (busy) return;
@@ -110,6 +111,12 @@ export function ApprovalCardView({ approval, viewer, decide, fileHref }: Approva
             <dd className="m-0 text-[color:var(--fs-ink)]">
               {record.request.amount.amount_minor} {record.request.amount.currency}
             </dd>
+          </>
+        ) : null}
+        {followUp ? (
+          <>
+            <dt className="m-0 text-[color:var(--fs-ink-muted)]">Follow-up</dt>
+            <dd className="m-0 text-[color:var(--fs-ink)]">{followUp}</dd>
           </>
         ) : null}
         <dt className="m-0 text-[color:var(--fs-ink-muted)]">Expires</dt>

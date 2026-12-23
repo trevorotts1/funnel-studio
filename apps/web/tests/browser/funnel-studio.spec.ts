@@ -290,11 +290,24 @@ function standInAnswer(overrides: { app_on?: boolean; frame?: boolean } = {}): S
 }
 
 // The top page needs one session token in the middleware (F65B); a framed page
-// is public (/embed) and carries no session cookie at all.
+// is public (/embed) and carries no session cookie at all. Lax, as the server
+// sets it: Chromium drops a SameSite=None cookie on this plain http address.
 async function seedTopSession(page: Page, base: string) {
   await page.context().addCookies([
-    { name: SESSION_COOKIE, value: 'stand-in-session', url: `${base}/`, sameSite: 'None', secure: true },
+    { name: SESSION_COOKIE, value: 'stand-in-session', url: `${base}/`, sameSite: 'Lax' },
   ]);
+}
+
+// The check has no paired box, so the middleware rightly answers
+// frame-ancestors 'none'. The stand-in outer page plays the paired box; the
+// frame rule itself is proven in the unit tests.
+async function standInPairedBox(page: Page, base: string) {
+  await page.route(`${base}/embed**`, async (route) => {
+    const response = await route.fetch();
+    const headers = response.headers();
+    delete headers['content-security-policy'];
+    await route.fulfill({ response, headers });
+  });
 }
 
 function framePath(path: string): string {
@@ -327,6 +340,7 @@ async function openPart(
   await installStandIn(page);
   const url = withLook(base, mode === 'frame' ? framePath(path) : path, look);
   if (mode === 'frame') {
+    await standInPairedBox(page, base);
     await page.setContent(
       `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${url}" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
     );
@@ -658,6 +672,7 @@ test('F65-A7: inside a frame the prefs cookie is neither read nor set', async ({
   const cookiesBefore = await page.context().cookies();
   expect(cookiesBefore.filter((cookie) => cookie.name === SESSION_COOKIE).length, 'frame run needs no session cookie').toBe(0);
 
+  await standInPairedBox(page, base);
   await page.setContent(
     `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${base}/embed" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
   );

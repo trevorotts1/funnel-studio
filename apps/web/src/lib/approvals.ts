@@ -26,12 +26,15 @@ import { SupabaseAuthStore } from './auth/supabase-store';
 import { canonicalJson, httpsUrlSchema, idSchema, lineSchema, timeSchema } from './contract/common';
 import {
   approvalRequestSchema,
+  followUpWords,
   approvalSchema,
   approvalVersionSchema,
   publishDetailSchema,
 } from './contract/cloud';
 import { StoreRefusal, validateSession, type StoreSession } from './store';
-import { createJob, SupabaseJobStore, type JobStore } from './jobs';
+import { createJob, resumeWaitingJob, SupabaseJobStore, type JobStore } from './jobs';
+import { callEngine } from './engine';
+import { ENGINE_SCHEMA } from './engine-store';
 
 export const APPROVALS_ROUTE = '/api/approvals';
 
@@ -370,10 +373,11 @@ export class SupabasePublishRecordSource implements PublishRecordSource {
 
   async loadPublishPages(companyId: string, locationId: string, runId: string): Promise<StoredPublishPage[]> {
     const { data, error } = await this.client
-      .from('records')
+      .schema(ENGINE_SCHEMA).from('records')
       .select('client_id, kind, record_id, revision, seq, run_id, text')
       .eq('client_id', companyId)
       .eq('run_id', runId)
+      .in('kind', [...PAGE_PUBLICATION_KINDS])
       .order('seq', { ascending: true });
     if (error) {
       throw new ApprovalsError('publish_records_missing', 409, 'The stored page records are not available.');
@@ -394,9 +398,9 @@ export function currentPublishRecordSource(): PublishRecordSource | null {
   return source && typeof source === 'object' ? (source as PublishRecordSource) : null;
 }
 
-// The approved action runs once through this runner. In production it queues
-// one durable F98 job keyed by approval_id; a replayed decision never reaches it.
-export type ApprovedActionRunner = (approval: ApprovalRecord) => Promise<void> | void;
+// Runs once, on the first decision, a no included. Answers false when the
+// decision set nothing going.
+export type ApprovedActionRunner = (approval: ApprovalRecord) => Promise<boolean | void> | boolean | void;
 
 const APPROVED_ACTION_SLOT = Symbol.for('funnel-studio.approvals.action-runner');
 
@@ -409,6 +413,7 @@ export function currentApprovalActionRunner(): ApprovedActionRunner | null {
   return typeof runner === 'function' ? (runner as ApprovedActionRunner) : null;
 }
 
+// The light job lib/job-runner.ts turns into the engine's own approval.act.
 export const APPROVAL_ACTION_JOB_ACTION = 'approval.run';
 
 export function approvalActionRequestKey(approvalId: string): string {
@@ -418,57 +423,106 @@ export function approvalActionRequestKey(approvalId: string): string {
   return `approval_action:${digest.slice(0, 24)}`;
 }
 
-// The durable action runner: one queued job per approval id (the jobs table is
-// unique on company_id and request_key), claimed once by the F98 keeper.
+// The stored state of a turn that stopped on this approval, with the owner's
+// answer in place of "pending" and its ending taken off, so the resumed turn
+// goes on from here (engine/host/conductor/conductor.py).
+export function decidedTurnState(state: Record<string, unknown>, approval: ApprovalRecord): Record<string, unknown> {
+  const answer =
+    approval.status === 'approved'
+      ? `The owner said yes to ${approval.request.action}. The engine is carrying it out now.`
+      : `The owner asked for changes to ${approval.request.action}. It is not approved.`;
+  const steps = (Array.isArray(state.steps) ? state.steps : []).map((step: unknown) => {
+    const result = isObject(step) && isObject(step.result) ? step.result : null;
+    const details = result && isObject(result.details) ? result.details : null;
+    if (!isObject(step) || details?.approval_id !== approval.approval_id) return step;
+    return { ...step, result: { ...result, message: answer, details: { ...details, status: approval.status } } };
+  });
+  return { ...state, steps, done: false, outcome: null };
+}
+
+export interface ApprovalTurnStates {
+  // Gives the decision to every turn that stopped on this approval; answers their turn ids.
+  decided(approval: ApprovalRecord, now: Date): Promise<string[]>;
+}
+
+export class SupabaseApprovalTurnStates implements ApprovalTurnStates {
+  constructor(private readonly client: SupabaseClient) {}
+
+  async decided(approval: ApprovalRecord, now: Date): Promise<string[]> {
+    const { data, error } = await this.client
+      .from('turn_states')
+      .select('state_key, state')
+      .eq('company_id', approval.company_id)
+      .eq('state->outcome->>approval_id', approval.approval_id);
+    if (error) throw new Error('the waiting turn could not be read');
+    const turnIds: string[] = [];
+    for (const row of (data ?? []) as Array<{ state_key: string; state: unknown }>) {
+      if (!isObject(row.state) || typeof row.state.turn_id !== 'string') continue;
+      const saved = await this.client
+        .from('turn_states')
+        .update({ state: decidedTurnState(row.state, approval), updated_at: isoSeconds(now.getTime()) })
+        .eq('company_id', approval.company_id)
+        .eq('state_key', row.state_key);
+      if (saved.error) throw new Error('the waiting turn could not be updated');
+      turnIds.push(row.state.turn_id);
+    }
+    return turnIds;
+  }
+}
+
+// A yes queues one durable job per approval id that carries the action out.
+// Both answers put the turn that asked back in the keeper's queue, so the agent
+// hears them and the chat is not left waiting.
 export function makeApprovalActionRunner(
   jobs: JobStore,
+  turns: ApprovalTurnStates,
   now: () => Date = () => new Date(),
 ): ApprovedActionRunner {
-  return async (approval) => {
-    const parsed = parseApprovalRecord(approval);
-    await createJob(
-      jobs,
-      {
-        company_id: parsed.company_id,
-        kind: 'light',
-        request_key: approvalActionRequestKey(parsed.approval_id),
-        run_id: parsed.run_id,
-        payload: {
-          action: APPROVAL_ACTION_JOB_ACTION,
-          approval_id: parsed.approval_id,
-          approval_kind: parsed.request.kind,
-          approval_action: parsed.request.action,
-          location_id: parsed.location_id,
-          run_id: parsed.run_id,
-          object_kind: parsed.request.object.kind,
-          object_id: parsed.request.object.id,
-          decided_by: parsed.decided_by?.id ?? null,
-          decided_at: parsed.decided_at,
-          decided_in: parsed.decided_in,
+  return async (input) => {
+    const approval = parseApprovalRecord(input);
+    const approved = approval.status === 'approved';
+    const turnIds = await turns.decided(approval, now());
+    if (approved) {
+      await createJob(
+        jobs,
+        {
+          company_id: approval.company_id,
+          kind: 'light',
+          request_key: approvalActionRequestKey(approval.approval_id),
+          run_id: approval.run_id,
+          payload: {
+            action: APPROVAL_ACTION_JOB_ACTION,
+            approval_id: approval.approval_id,
+            approval_kind: approval.request.kind,
+            approval_action: approval.request.action,
+            location_id: approval.location_id,
+            run_id: approval.run_id,
+            object_kind: approval.request.object.kind,
+            object_id: approval.request.object.id,
+            decided_by: approval.decided_by?.id ?? null,
+            decided_at: approval.decided_at,
+            decided_in: approval.decided_in,
+          },
         },
-      },
-      now(),
-    );
+        now(),
+      );
+    }
+    let resumed = false;
+    const waiting = await jobs.listJobs({ company_id: approval.company_id, kind: 'turn', states: ['waiting'] });
+    for (const job of waiting) {
+      if (job.waiting_on !== 'approval' || !turnIds.includes(String(job.payload.turn_id))) continue;
+      const row = await resumeWaitingJob(jobs, job.job_id, approval.company_id, now());
+      if (row?.state === 'queued') resumed = true;
+    }
+    return approved || resumed;
   };
 }
 
-// One approval event on ask and on decide, carried in the engine's events table
-// (event_type "approval") so Command Center's sync can mirror the record.
-export type ApprovalEvent = {
-  schema_version: '1.0';
-  client_id: string;
-  workspace_id: string;
-  location_id: string;
-  run_id: string;
-  event_id: string;
-  occurred_at: string;
-  event_type: 'approval';
-  body: { approval: ApprovalRecord };
-  origin: { door: 'app' };
-};
-
+// One approval event on ask and on decide, stored by the engine itself (the
+// same event sent again is kept once) so it takes its place in the engine's order and in Command Center's sync. Both use
+// event_type "approval"; the record inside says whether it is decided.
 export interface ApprovalEventWriter {
-  emit(approval: ApprovalRecord, options: { occurred_at: string }): Promise<void> | void;
+  emit(approval: ApprovalRecord): Promise<void> | void;
 }
 
 const APPROVAL_EVENT_SLOT = Symbol.for('funnel-studio.approvals.event-writer');
@@ -484,111 +538,25 @@ export function currentApprovalEventWriter(): ApprovalEventWriter | null {
     : null;
 }
 
-export function approvalEventId(approval: ApprovalRecord): string {
-  const digest = createHash('sha256')
-    .update(`ufa-approval-event:1:${approval.company_id}:${approval.approval_id}:${approval.status}`, 'utf8')
-    .digest('hex');
-  return `aevt_${digest.slice(0, 24)}`;
-}
-
-export function buildApprovalEvent(
-  approval: ApprovalRecord,
-  input: { occurred_at: string; workspace_id: string },
-): ApprovalEvent {
-  const workspace = idSchema.safeParse(input.workspace_id);
-  return {
-    schema_version: '1.0',
-    client_id: approval.company_id,
-    workspace_id: workspace.success ? workspace.data : approval.company_id,
-    location_id: approval.location_id,
-    run_id: approval.run_id,
-    event_id: approvalEventId(approval),
-    occurred_at: input.occurred_at,
-    event_type: 'approval',
-    body: { approval: cloneRecord(approval) },
-    origin: { door: 'app' },
-  };
-}
-
-export class SupabaseApprovalEventWriter implements ApprovalEventWriter {
-  constructor(private readonly client: SupabaseClient) {}
-
-  async emit(approval: ApprovalRecord, options: { occurred_at: string }): Promise<void> {
+export class EngineApprovalEventWriter implements ApprovalEventWriter {
+  async emit(approval: ApprovalRecord): Promise<void> {
     const parsed = parseApprovalRecord(approval);
-    const workspace = await this.workspaceFor(parsed);
-    const event = buildApprovalEvent(parsed, { occurred_at: options.occurred_at, workspace_id: workspace });
-    const existing = await this.client
-      .from('events')
-      .select('event_id')
-      .eq('client_id', parsed.company_id)
-      .eq('event_id', event.event_id)
-      .maybeSingle();
-    if (existing.error) throw new Error('the approval event could not be read');
-    if (existing.data) return;
-    const last = await this.client
-      .from('events')
-      .select('seq')
-      .eq('client_id', parsed.company_id)
-      .order('seq', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (last.error) throw new Error('the approval event could not be stored');
-    const lastRow = last.data && typeof last.data === 'object' ? (last.data as { seq?: unknown }).seq : null;
-    const lastSeq = typeof lastRow === 'number' || typeof lastRow === 'string' ? Number(lastRow) : 0;
-    const seq = Number.isFinite(lastSeq) ? lastSeq + 1 : 1;
-    const text = canonicalJson(event);
-    const { error } = await this.client.from('events').insert({
-      client_id: parsed.company_id,
-      event_id: event.event_id,
+    await callEngine('emit', {
+      company_id: parsed.company_id,
       run_id: parsed.run_id,
-      kind: 'named_event',
-      seq,
-      given_text: text,
-      text,
+      event_type: 'approval',
+      body: { approval: parsed },
     });
-    if (error && !isUniqueViolation(error as { code?: unknown; message?: unknown } | null)) {
-      throw new Error('the approval event could not be stored');
-    }
-  }
-
-  // The event's workspace comes from the stored campaign record for the run;
-  // with no campaign record stored, the company id is the safe opaque fallback.
-  private async workspaceFor(approval: ApprovalRecord): Promise<string> {
-    const { data, error } = await this.client
-      .from('records')
-      .select('text')
-      .eq('client_id', approval.company_id)
-      .eq('kind', 'campaign')
-      .eq('record_id', approval.run_id)
-      .order('revision', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (!error && data && typeof data === 'object') {
-      const raw = (data as { text?: unknown }).text;
-      let campaign: Record<string, unknown> | null = null;
-      if (typeof raw === 'string') {
-        try {
-          const parsed = JSON.parse(raw) as unknown;
-          if (isObject(parsed)) campaign = isObject(parsed.body) ? parsed.body : parsed;
-        } catch {
-          campaign = null;
-        }
-      }
-      const workspace = campaign ? storedIdOrNull(campaign.workspace_id) : null;
-      if (workspace) return workspace;
-    }
-    return approval.company_id;
   }
 }
 
 async function recordApprovalEvent(
   writer: ApprovalEventWriter | null,
   approval: ApprovalRecord,
-  nowMs: number,
 ): Promise<void> {
   if (!writer) return;
   try {
-    await writer.emit(approval, { occurred_at: isoSeconds(nowMs) });
+    await writer.emit(approval);
   } catch {
     throw new ApprovalsError('approvals_unavailable', 500, 'The event for this approval could not be recorded.');
   }
@@ -665,6 +633,7 @@ export function approvalDisplay(input: unknown): ApprovalDisplay {
     })),
   }));
 
+  const followUp = followUpWords(request);
   const goesLive: string[] = [];
   for (const page of pages) {
     goesLive.push(
@@ -691,6 +660,7 @@ export function approvalDisplay(input: unknown): ApprovalDisplay {
     `Action: ${request.action}`,
     `Object: ${target}`,
     ...(amount !== null ? [`Amount: ${amount}`] : []),
+    ...(followUp !== null ? [`Follow-up: ${followUp}`] : []),
     `Expires: ${request.expires_at}`,
     `Undo: ${request.undo}`,
     ...goesLive,
@@ -1090,7 +1060,6 @@ export async function askApproval(
   await recordApprovalEvent(
     options.events === undefined ? currentApprovalEventWriter() : options.events,
     stored.record,
-    options.now.getTime(),
   );
   return { approval: stored.record, created: stored.created };
 }
@@ -1122,7 +1091,7 @@ export async function decideApproval(input: {
   const nowMs = input.now.getTime();
   const eventWriter = input.events === undefined ? currentApprovalEventWriter() : input.events;
   if (record.status !== 'pending') {
-    await recordApprovalEvent(eventWriter, record, nowMs);
+    await recordApprovalEvent(eventWriter, record);
     return { approval: record, replayed: true, action_ran: false };
   }
   if (Date.parse(record.request.expires_at) <= nowMs) {
@@ -1149,22 +1118,21 @@ export async function decideApproval(input: {
   if (outcome.updated === null) {
     if (!outcome.existing) throw new ApprovalsError('not_found', 404, 'That approval is not in this company.');
     const winner = parseApprovalRecord(outcome.existing);
-    await recordApprovalEvent(eventWriter, winner, nowMs);
+    await recordApprovalEvent(eventWriter, winner);
     return { approval: winner, replayed: true, action_ran: false };
   }
   const updated = parseApprovalRecord(outcome.updated);
   let actionRan = false;
-  if (input.decision === 'approved' && runner) {
+  if (runner) {
     try {
-      await runner(updated);
+      actionRan = (await runner(updated)) !== false;
     } catch {
       // The decision is stored and only the winning caller reaches the runner;
       // a retry returns the first decision and never runs the action twice.
       throw new ApprovalsError('action_failed', 500, 'The decision was saved, but the action could not run.');
     }
-    actionRan = true;
   }
-  await recordApprovalEvent(eventWriter, updated, nowMs);
+  await recordApprovalEvent(eventWriter, updated);
   return { approval: updated, replayed: false, action_ran: actionRan };
 }
 
@@ -1309,8 +1277,8 @@ export function createApprovalsDeps(input: {
     appAddress: input.appAddress,
     store: new SupabaseApprovalsStore(input.client),
     publishRecords: new SupabasePublishRecordSource(input.client),
-    runApprovedAction: makeApprovalActionRunner(jobs, now ?? (() => new Date())),
-    approvalEvents: new SupabaseApprovalEventWriter(input.client),
+    runApprovedAction: makeApprovalActionRunner(jobs, new SupabaseApprovalTurnStates(input.client), now),
+    approvalEvents: new EngineApprovalEventWriter(),
     now,
   };
 }

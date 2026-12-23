@@ -39,14 +39,10 @@ request branch) in each repository.
 | Approvals, files and service | F107, F108, F109, F110, F111, F112, F113 | Approvals records and the one owner decision, files and the private preview, support access and admin console, environments/checks/releasing, health/limits/runbook, Connections window, board strip. |
 | Integration and handoff | F93 | This integration test, the sign-in wall test, the completed browser test, the screens document and this handoff. |
 
-**Folding state at this revision (be4da29e on `ufa-app/build`):** all accepted
-pieces are folded except F88 (Results, accepted on `F88-1`) and F113 (board
-strip, accepted on `F113-1`); their fold and their parts lines are the
-integrator's next fold-in. F92 is accepted on its own branch (head `a6b095e6`)
-and waits only for the integrator's fold into onboarding. F89's Add tile window
-is in the tree and waits for the host F88 supplies. The menu greys Results
-until F88 is folded; the browser test's screen-coverage check fails while a
-screen S0 to S11 is missing from the parts list, by design (F93-A7).
+**Folding state on 23 December 2026 (`ufa-app/build`):** all 41 pieces are
+folded, F88 (Results) and F113 (board strip) included, and F92 is folded into
+onboarding. The work that joins the pieces is still being folded in; the list
+of what is left before going live is in section 10.
 
 ### Onboarding (12 pieces)
 
@@ -177,6 +173,8 @@ repository or this document.
 9. One Convert & Flow test location for the three proofs.
 10. The decisions in `Review-and-Ratings.md`, "Open decisions".
 
+The order to do it in, step by step, is section 10.
+
 Every secret is typed by Trevor or a person Trevor names straight into Vercel's
 and Supabase's own settings pages. No Vercel, Supabase or operator key is put
 on a client box. A preview build holds no Live key. The release to Live is its
@@ -214,8 +212,9 @@ Every package in `apps/web/package.json` and its licence, as recorded in
 | autoprefixer | ^10.7.1 | MIT | CSS vendor prefixes for Tailwind |
 
 Python: the engine's host, pack fetch and tests use the Python standard library
-only (plus the pinned pack's own files); nothing is installed on a client
-machine. No Docker and no container is used by the build or the tests. The
+only (plus the pinned pack's own files), with one exception: `psycopg` 3
+(LGPL-3.0), the database driver named in `engine/requirements.txt`. Nothing is
+installed on a client machine. No Docker and no container is used by the build or the tests. The
 fallback if the map or grid library failed the production build is a plain row
 of boxes and move up / move down; neither fallback was needed.
 
@@ -284,3 +283,140 @@ sentence or code of another product is in the app's folders.
   The three proofs before the build were reported by separate jobs and were not
   re-run; the nine owner proofs and three measurements wait for Trevor on his
   own company. Until then the app stays switched off for every company.
+
+## 10. Putting it live, step by step
+
+Written for an owner who is not a programmer. Do the steps in order. Do all of
+them for **Test** first; do **Live** only in step 10. "The technical person" is
+whoever Trevor names for the steps that need a terminal. Nobody ever sends a
+password or key by chat or email: it goes straight from one settings page into
+the next.
+
+**Before you start.** All the checks on the pull request in the
+`funnel-studio` repository must be green, and the open points at the end of
+this section must be settled. If one is not, stop there.
+
+1. **Open the accounts (Trevor).** One Vercel team on the Pro plan. One
+   Supabase organization on the Pro plan with two projects, named Test and
+   Live. In both, set a spending limit and choose who gets the alert. In
+   Vercel's member settings, turn off the switch that adds anyone who pushes
+   code as a paid seat.
+2. **Choose two web addresses (Trevor).** One for Test and one for Live, under
+   a domain BlackCEO owns. Use a plain name with nothing after it.
+3. **Connect the code to Vercel (technical person).** Make one Vercel project
+   from the `funnel-studio` repository.
+   - Set Root Directory to `apps/web`. Leave on the choice that includes files
+     outside that folder.
+   - Turn Fluid compute on.
+   - Under Production, turn off "Auto-assign Custom Production Domains". From
+     then on, merged code never reaches the Live address until a person presses
+     Promote.
+   - Give the Live address to Production. Give the Test address to Preview, on
+     the branch being tested.
+   - Under Deployment Protection, turn Vercel Authentication off. Left on,
+     Vercel's own sign-in page stands in front of the Test address, so Command
+     Center cannot show the app and the app cannot call its own engine. The
+     app's own sign-in still protects every page: that is owner proof 1.
+4. **Put the tables in the Test database (technical person).** In GitHub, make
+   the environments `test` and `live`, and make Trevor the required reviewer of
+   `live`. Put the Test database address in `test` as `TEST_SUPABASE_DB_URL`.
+   For the first time, before anything is merged, run
+   `supabase/config/apply-migrations.sh` against Test. After that, GitHub does
+   it by itself each time a change is merged. Running it twice does no harm.
+5. **Finish the Supabase settings (technical person).** In the Test project:
+   - Authentication, Hooks: turn on the Custom Access Token hook and choose
+     `public.custom_access_token_hook`. Without it, nobody belongs to a company.
+   - Data API settings, Exposed schemas: add `ufa`. Without it, the screens stay
+     empty.
+   - Integrations: check that Vault is on. It keeps the owners' keys locked.
+   - Give the database user `worker` a long password of its own with the
+     terminal command `\password worker`, which keeps it out of the logs.
+   - Authentication, Emails: set BlackCEO's own email sender. In the "Magic link
+     or OTP" and "Confirm sign up" emails, put `{{ .Token }}` in place of the
+     link. Without it, owners get a link and never see the code.
+   - Authentication, Users: add each BlackCEO support person. Copy each User
+     UID for step 7.
+6. **Build the worker image (technical person).** This is the small computer
+   that builds pages. First publish the engine pack from the onboarding
+   repository, and check that `engine/pin.json` names that same pack. Then
+   fetch the pack with `engine/fetch_pack.py` and run
+   `engine/image/build.sh` with the pack's folder and an image name. It needs
+   Docker, and never runs on Trevor's main Mac. Write down the image name.
+7. **Type the settings (Trevor or a named person).** The table "Settings" in
+   `docs/RELEASING.md` says what to type for each one. Fill in the Preview side
+   with Test values now. Then redeploy.
+8. **Check that Test is alive (support).** Open the Test address in a private
+   window: you must see the sign-in page and nothing else. Sign in as support
+   and open `/health`: the keeper must show as beating. (See open points 1 and
+   2 below.)
+9. **Switch on Trevor's own company, then do the proofs.**
+   - Support opens `/admin`, makes the company, types the owner's email beside
+     it, and makes a pairing code. The code works once, for ten minutes.
+   - The owner opens Command Center, then Settings, then "Connect Funnel
+     Studio", and pastes the code.
+   - If the company already has campaigns on its box, the technical person
+     moves them into the app once, as section 2 describes: export on the box,
+     import in the app, then mark them moved on the box. Do not switch the app
+     on before that is done. Running the move twice does no harm. (See open
+     point 5 below.)
+   - Support switches the app on for that company. Every other company stays
+     off.
+   - Trevor does the nine owner proofs and the three measurements in section 4
+     and writes the results in the blanks. Part b of proof 1 in section 3, the
+     sign-in window, comes first, because it has never been run for real.
+10. **Go to Live (only on Trevor's word).** Do this only when every proof has
+    passed.
+    - Fill in the Production side of the settings with Live values. Leave
+      `UFA_WORKER_DB_URL`, `BLACKCEO_SUPPORT_ACCOUNTS` and
+      `BLACKCEO_SUPPORT_IDS` for later: they need the Live tables and users.
+    - Merge the pull request of the `funnel-studio` repository into `main` (only
+      on Trevor's word). GitHub then updates the Test database by itself and
+      Vercel makes the Production deployment. The Live address does not change
+      yet.
+    - Put `LIVE_SUPABASE_DB_URL` in GitHub's `live` environment. In GitHub, open
+      Actions, choose Release, choose Run workflow, and choose `live`. Trevor
+      approves it. That puts the tables in the Live database. The Release
+      choice appears only after the merge.
+    - Do step 5 again, this time in the Live project.
+    - Fill in the three settings left for later, on the Production side.
+    - In Vercel, redeploy the Production deployment so the settings count, then
+      press Promote on the new one. The Live address now shows the app.
+    - Switch on one company at a time, and move its campaigns first, as in
+      step 9.
+    - Before the first paying client's data arrives, turn on Supabase's
+      any-minute backup and do the restore drill in `docs/RUNBOOK.md`.
+
+**If something goes wrong.**
+
+- To stop all new work: set `FUNNEL_STUDIO_PAUSED` to `1` in Vercel and
+  redeploy. Nothing is lost.
+- To stop one company: switch it off in `/admin`.
+- To go back to the version before: in Vercel, choose Instant Rollback. This
+  changes the code only, never the database.
+
+### Still open before these steps can be finished
+
+Found by reading the code on 23 December 2026. Cross each one out when it is
+settled.
+
+1. **BlackCEO support cannot sign in yet, so steps 8 and 9 stop.** The app
+   refuses anyone who does not belong to a company
+   (`apps/web/src/lib/auth/direct.ts`), and support people do not. `/admin` also
+   asks for the second sign-in step, and the app has no screen to set that step
+   up or pass it. `/admin` is the only screen that makes a company, so nobody
+   can make the first one.
+2. **On Test, nothing wakes the keeper.** Vercel's every-minute call goes only
+   to the Production deployment. On the Test address a job waits until someone
+   calls `/api/keeper` with the Test `CRON_SECRET`. Choose who or what makes
+   that call before step 8.
+3. **Fetching the pack from a private repository has not been tried.** The
+   download uses the plain release address with `UFA_PACK_TOKEN`. If GitHub
+   refuses it, set `UFA_PACK_SOURCE` to an address that works.
+4. **The pinned pack is old.** `engine/pin.json` still names an onboarding
+   commit from before the engine was finished. It must move first (step 6).
+5. **The campaign move has no ready-made command.** Both halves exist and are
+   tested: the box's side in the onboarding repository
+   (`86-ultimate-funnel-ai/ufa/campaign/move/move.py`) and the app's import door
+   (`docs/INTERFACE.md`, `transfer_campaign`). Nothing yet runs them one after
+   the other, and `/admin` does not check that the move was done. Until that is
+   settled, switch on only a company with no campaigns on its box.

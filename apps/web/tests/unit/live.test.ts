@@ -85,6 +85,11 @@ class FakeSupabase {
     this.rows = rows.map((row) => ({ ...row }));
   }
 
+  schema(name: string) {
+    assert.equal(name, 'ufa', "engine tables are read in the engine's schema");
+    return this;
+  }
+
   from(table: string) {
     return new FakeQuery(this, table);
   }
@@ -617,6 +622,10 @@ test('the default live feed wires the stored events, a private channel and the p
   const table = new FakeSupabase([stepRow(COMPANY_A, 1)]);
   const realtime = new FakeRealtimeClient();
   const client = Object.assign(realtime, {
+    schema(name: string) {
+      assert.equal(name, 'ufa');
+      return this;
+    },
     from(tableName: string) {
       assert.equal(tableName, 'events');
       return table.from(tableName);

@@ -19,6 +19,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 HERE = Path(__file__).resolve().parent
@@ -144,6 +145,50 @@ def _run_engine_wall(schema: str, cloud_fixture) -> None:
     assert not errors, f"concurrent two-company engine calls failed: {errors[0]!r}"
 
 
+def _run_app_join(schema: str, cloud_fixture) -> None:
+    """The pinned engine's app composition stands on this host: its store, its commands and its approvals."""
+    from engine.host.approvals import CloudApprovals, CloudApprovalsModule, MemoryApprovalStore
+    from engine.host.store_conn import CloudStoreConnector, CloudStoreHost
+    from ufa.adapters.approvals.adapter import plan_sha256
+    from ufa.core.contracts import contract_tests, stand_ins
+    from ufa.studio.composition import compose
+
+    company, clock = "company-a", stand_ins.Clock()
+    host = CloudStoreHost(connector=CloudStoreConnector(
+        os.environ.get("UFA_CLOUD_TEST_DSN") or "fake://worker", schema=schema, company_id=company,
+        dynamic_company=False, driver=cloud_fixture._driver(), connect_timeout=10,
+    ), base_host=SimpleNamespace(send_event=lambda event: {"state": "sent", "line": "Stored."}))
+    records_store = MemoryApprovalStore(now=clock)
+    bridge = CloudApprovalsModule(CloudApprovals(records_store, now=clock), now=clock)
+    engine = compose(host, now=clock, approvals=bridge)
+    assert type(engine).__module__ == "ufa.campaign.composition.engine", "the pack has only the small stand-in engine"
+    assert engine.skill44.authority.approvals is bridge, "Skill 44 does not ask the Funnel Studio approval"
+
+    scope = {"client_id": company, "run_id": "run-a"}
+    read = contract_tests.example("command", action="page.block_map", inputs={"page": "run-a:solo"},
+                                  target={"kind": "page", "id": "run-a:solo"}, command_id="join-1",
+                                  request_key="join-1", **scope)
+    answer = engine.dispatcher.submit(read)
+    assert answer["state"] == "refused" and answer["failure_code"] != "unsupported", f"page.block_map answered {answer}"
+
+    request = {
+        "kind": "plan_build", "action": "follow_up.draft", "object": {"kind": "campaign", "id": "run-a"},
+        "plan": "Draft the follow-up.", "audience": "Solo owners", "amount": None, "expires_at": "2099-01-01T00:00:00Z",
+        "undo": "The draft is removed.", "plan_answers": {"publish": "DRAFT", "reentry": "ONCE"},
+    }
+    ask = contract_tests.example("command", action="approval.ask", inputs={"request": request},
+                                 target=request["object"], command_id="join-2", request_key="join-2",
+                                 expected_revision=2, **scope)  # the wall check above left this campaign at revision 2
+    asked = engine.dispatcher.submit(ask)
+    assert asked["state"] == "done", f"approval.ask answered {asked}"
+    approval_id = asked["details"]["approval_id"]
+    records_store.decide(company, approval_id, "approved", {"kind": "owner", "id": "owner-a"},
+                         "2026-01-01T00:00:00Z", "app")
+    yes = bridge.read_for_write_gate(company, "run-a", approval_id)
+    assert yes["plan_sha256"] == plan_sha256(company, ask["location_id"], "run-a", request), "the yes is bound to another plan"
+    assert yes["scope"] == ["publish:DRAFT", "reentry:ONCE"], yes["scope"]
+
+
 def run(pin_path: Path, source: Optional[str], *, fake: bool, dsn: Optional[str], admin_dsn: Optional[str]) -> int:
     os.environ["UFA_STORE_TEST_DB"] = "cloud"
     if fake:
@@ -187,6 +232,8 @@ def run(pin_path: Path, source: Optional[str], *, fake: bool, dsn: Optional[str]
             schema = cloud_fixture.new_path()
             _run_engine_wall(schema, cloud_fixture)
             summary["engine_wall"] = True
+            _run_app_join(schema, cloud_fixture)
+            summary["app_join"] = True
         print(json.dumps(summary, sort_keys=True))
         return 0 if ok else 1
     except Exception as exc:

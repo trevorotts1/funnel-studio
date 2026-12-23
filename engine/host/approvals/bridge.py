@@ -12,12 +12,17 @@ when it is not (the offline tests).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from functools import lru_cache
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from engine.host.store_conn import CloudStoreHost
 
 from .records import (
     ASK_ACTORS,
+    HTTPS_RE,
     ID_RE,
     ApprovalError,
     check_approval_record,
@@ -202,6 +207,93 @@ class SupabaseApprovalStore:
         raise ApprovalError("not_allowed", 403, "Only the signed-in owner can decide an approval; the worker never writes one.")
 
 
+def _line(value: Any) -> Optional[str]:
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return text[:300] or None
+
+
+def _first(values: Any, good: Any) -> Any:
+    return next((value for value in values if good(value)), None)
+
+
+def _look(receipt: Any) -> str:
+    receipt = receipt if isinstance(receipt, dict) else {}
+    status = receipt.get("status")
+    if status == "passed":
+        return "round 2 of 3" if (receipt.get("round") or 1) >= 2 else "passed"
+    return "blocked" if status and status != "no_sight" else "not looked at"
+
+
+def _picture(pictures: List[Any], view: str) -> Optional[str]:
+    refs = (picture.get(key) for picture in pictures if isinstance(picture, dict) and picture.get("view") == view
+            for key in ("media_id", "media_ref", "ref", "file"))
+    return _first(refs, lambda ref: isinstance(ref, str) and ID_RE.match(ref))
+
+
+class StoredPublishPages:
+    """What a publish would put live, read from the engine's own stored records.
+
+    The same records and the same rules as `publishPagesFromStoredRecords` in
+    apps/web/src/lib/approvals.ts, so both doors show the owner the same detail.
+    """
+
+    def __init__(self, store: Callable[[], Any]):
+        self.store = store
+
+    def load_publish_pages(self, company_id: str, location_id: str, run_id: str) -> List[Dict[str, Any]]:
+        pages: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for kind in ("skill06_current", "page_revision", "skill06_publish"):
+            for record in self.store().find(company_id, kind, run_id=run_id):
+                body = record.get("body")
+                if record.get("location_id") != location_id or not isinstance(body, dict):
+                    continue
+                parts = str(record.get("record_id") or "").removeprefix(f"{run_id}:").split(":")
+                version = body.get("version") or (parts[1] if len(parts) > 1 else None)
+                page_key = body.get("page_key") or parts[0]
+                if version in ("A", "B") and isinstance(page_key, str) and ID_RE.match(page_key):
+                    pages.setdefault(page_key, {}).setdefault(version, {})[kind] = body
+        return [page for page in (self._page(run_id, key, pages[key]) for key in sorted(pages)) if page]
+
+    @staticmethod
+    def _page(run_id: str, page_key: str, versions: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        installed = {letter: versions[letter] for letter in ("A", "B") if "skill06_current" in versions.get(letter, {})}
+        if not installed:
+            return None
+        shown = []
+        for letter, bodies in installed.items():
+            current, revision = bodies["skill06_current"], bodies.get("page_revision", {})
+            receipt = revision.get("look_receipt") if isinstance(revision.get("look_receipt"), dict) else {}
+            pictures = [*(revision.get("pictures") or []), *(current.get("pictures") or [])]
+            shown.append({
+                "version": letter,
+                "version_name": _line(current.get("version_name")) or _line(revision.get("version_name"))
+                or f"Version {letter}",
+                "look": _look(receipt),
+                "look_lines": [line for field in ("failing_lines", "automatic_fails")
+                               for line in map(_line, receipt.get(field) or []) if line],
+                "narrow_picture_ref": _picture(pictures, "phone"),
+                "wide_picture_ref": _picture(pictures, "desktop"),
+                "measured_checks": [
+                    {"check_name": _line(check["check_name"]), "passed": check["passed"], "detail": _line(check.get("detail"))}
+                    for check in revision.get("measured_checks") or []
+                    if isinstance(check, dict) and isinstance(check.get("passed"), bool) and _line(check.get("check_name"))
+                ],
+            })
+        bodies = next(iter(installed.values()))
+        current, published = bodies["skill06_current"], bodies.get("skill06_publish", {})
+        seo = current.get("seo") if isinstance(current.get("seo"), dict) else {}
+        return {
+            "page_id": f"{run_id}:{page_key}",
+            "page_name": _first(map(_line, (current.get("page_name"), current.get("title"), current.get("funnel_name"),
+                                            seo.get("title"))), bool) or page_key,
+            "address": _first((published.get("address"), current.get("preview_address"), current.get("address")),
+                              lambda value: isinstance(value, str) and HTTPS_RE.match(value)),
+            "split": _first(map(_line, (current.get("split"), published.get("split"),
+                                        bodies.get("page_revision", {}).get("split"))), bool),
+            "versions": shown,
+        }
+
+
 def _clip(text: Any, limit: int = 300) -> str:
     line = " ".join(str(text or "").split())
     return line if len(line) <= limit else line[:limit - 3].rstrip() + "..."
@@ -243,8 +335,9 @@ class CloudApprovalsModule:
 
     module = APPROVAL_MODULE
 
-    def __init__(self, approvals: CloudApprovals, *, now: Any = None, inner: Any = None):
+    def __init__(self, approvals: CloudApprovals, *, now: Any = None, inner: Any = None, store: Any = None):
         self.approvals = approvals
+        self.store = store
         self.now = now or _utcnow
         self.inner = inner
 
@@ -284,6 +377,7 @@ class CloudApprovalsModule:
                 command, "failed" if exc.status >= 500 else "refused", _clip(exc.message or "The approval could not be asked."),
                 failure_code=failure, retry="never", recovery_action=recovery,
             )
+        self._emit(command, record)
         action, target = record["request"]["action"], record["request"]["object"]["id"]
         if record["status"] == "approved":
             line, status = f"The owner has already said yes to {action} for {target}.", "approved"
@@ -295,10 +389,55 @@ class CloudApprovalsModule:
             object_refs=[{"kind": "approval", "id": record["approval_id"]}],
         )
 
+    def _emit(self, command: Dict[str, Any], record: Dict[str, Any]) -> None:
+        """One `approval` event per ask, in the chat it came from; the app emits the decision's own."""
+        if self.store is None or record["status"] != "pending":
+            return
+        store = self.store()
+        event_id = f"approval:{hashlib.sha256(record['approval_id'].encode('utf-8')).hexdigest()[:32]}"
+        if any(event["event_id"] == event_id for event in store.events(record["company_id"], record["run_id"])):
+            return
+        store.emit({
+            "schema_version": "1.0",
+            "client_id": record["company_id"],
+            "workspace_id": command["workspace_id"],
+            "location_id": record["location_id"],
+            "run_id": record["run_id"],
+            "event_id": event_id,
+            "occurred_at": time_text(self.now()),
+            "event_type": "approval",
+            "body": {"approval": record},
+            **({"origin": command["origin"]} if command.get("origin") else {}),
+        })
+
     def read(self, client_id: str, approval_id: str) -> Optional[Dict[str, Any]]:
         if not isinstance(client_id, str) or not client_id.strip() or not ID_RE.match(client_id):
             raise _engine_exception("NoClient", "no client is named")
         return self.approvals.read(client_id, approval_id)
+
+    def read_for_write_gate(self, client_id: str, run_id: str, approval_id: str) -> Dict[str, Any]:
+        """The owner's current yes as the engine hands it to Skill 44, from the one Funnel Studio record.
+
+        The box's own adapter would look for this approval in Command Center, where a cloud approval never is.
+        """
+        approval = self.read(client_id, approval_id)
+        if approval is None or approval["run_id"] != run_id:
+            raise _engine_exception("NotAuthorized", "there is no such approval for this client and campaign")
+        request = approval["request"]
+        status = approval["status"]
+        if status == "approved" and request["expires_at"] <= time_text(self.now()):
+            status = "expired"
+        if status != "approved":
+            raise _engine_exception("NotAuthorized", f"the approval is {status}; a write needs the owner's current yes")
+        bound = {"client_id": client_id, "location_id": approval["location_id"], "run_id": run_id, "request": request}
+        answers = request.get("plan_answers")
+        return {
+            "approval_id": approval_id,
+            "action": request["action"],
+            "object_key": request["object"]["id"],
+            "plan_sha256": hashlib.sha256(_json_text(bound).encode("utf-8")).hexdigest(),
+            "scope": [f"publish:{answers['publish']}", f"reentry:{answers['reentry']}"] if answers else [],
+        }
 
     def __getattr__(self, name: str) -> Any:
         inner = self.__dict__.get("inner")
@@ -343,9 +482,23 @@ class CloudApprovalsModule:
         }
 
 
-def cloud_approvals_module(host: Any, *, now: Any = None, inner: Any = None) -> Optional[CloudApprovalsModule]:
-    """The engine's approvals module writing one Funnel Studio approval record through `host`'s worker connection."""
+def cloud_approvals_module(host: Any, *, store: Any = None, now: Any = None,
+                           inner: Any = None) -> Optional[CloudApprovalsModule]:
+    """The engine's approvals module writing one Funnel Studio approval record through `host`'s worker connection.
+
+    `store` gives the engine's own store, where a publish ask reads its page records and an ask keeps its event;
+    on the cloud host it is the pinned engine's store over the same connection.
+    """
     if host is None or not callable(getattr(host, "store_connection", None)):
         return None
-    approvals = CloudApprovals(SupabaseApprovalStore(host), now=now)
-    return CloudApprovalsModule(approvals, now=now, inner=inner)
+    if store is None and isinstance(host, CloudStoreHost):
+        store = lru_cache(maxsize=1)(lambda: _pinned_store(host, now or _utcnow))
+    publish_source = StoredPublishPages(store) if store is not None else None
+    approvals = CloudApprovals(SupabaseApprovalStore(host), publish_source=publish_source, now=now)
+    return CloudApprovalsModule(approvals, now=now, inner=inner, store=store)
+
+
+def _pinned_store(host: Any, now: Any) -> Any:
+    from ufa.core.store import Store  # type: ignore
+
+    return Store(host=host, now=now)

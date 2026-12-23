@@ -24,8 +24,18 @@ end
 $$;
 
 -- The engine's worker is a plain database user: it may log in, owns nothing,
--- and can never skip row rules.
-alter role worker login nosuperuser nocreatedb nocreaterole nobypassrls;
+-- and can never skip row rules. Altered only when it differs: Supabase's
+-- postgres user is no superuser and may not even repeat nosuperuser.
+do $$
+begin
+  if exists (
+    select 1 from pg_roles
+    where rolname = 'worker' and (rolsuper or rolcreatedb or rolcreaterole or rolbypassrls or not rolcanlogin)
+  ) then
+    alter role worker login nosuperuser nocreatedb nocreaterole nobypassrls;
+  end if;
+end
+$$;
 grant usage on schema public to worker;
 
 -- The signed-in person's role inside the company named by app_company_id().
@@ -294,7 +304,7 @@ begin
       -- 0007's oversight tables are append only: 0007 gives them their own
       -- read-only rules for authenticated and worker, so a later run of this
       -- function must not add write rules or worker write access to them. The
-      -- same holds for the connection tables of 0008 and 0009: worker reads only.
+      -- two connection tables (0008, 0009) are read-only to the worker too.
       if t.relname::text in ('support_windows', 'access_log', 'secret_reads', 'caf_connections', 'model_connections') then
         continue;
       end if;

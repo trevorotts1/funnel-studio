@@ -27,6 +27,7 @@ import {
   type ChatEvent,
   type StepEvent,
 } from '../../lib/steps';
+import { ENGINE_SCHEMA } from '../../lib/engine-store';
 
 export type StoredEventRow = {
   seq: number;
@@ -129,7 +130,7 @@ export function makeSupabaseEventsStore(client: SupabaseClient, session: StoreSe
       // shortcut: reads this company's events each poll to notice new links by
       // origin; add a filtered read when F105 names its index.
       const { data, error } = await client
-        .from('events')
+        .schema(ENGINE_SCHEMA).from('events')
         .select('*')
         .eq('client_id', bound.companyId)
         .order('seq', { ascending: true });
