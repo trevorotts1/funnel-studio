@@ -42,7 +42,6 @@ import {
   defaultTileDataSource,
   parseTileCommand,
   productionEngineTransport,
-  type EngineCommandContext,
   type EngineCommandTransport,
 } from './engine-command';
 
@@ -390,7 +389,6 @@ export function makeDashboardsHandlers(getDeps: () => DashboardsDeps | null): Da
       const scope = {
         company_id: auth.session.companyId,
         owner_id: auth.session.userId,
-        origin: new URL(request.url).origin,
       };
       const tiles: Array<{ tile_id: string; data: unknown }> = [];
       for (const item of parsed.data.queries) {
@@ -424,10 +422,9 @@ export function makeDashboardsHandlers(getDeps: () => DashboardsDeps | null): Da
       company_id: auth.session.companyId,
       owner_id: auth.session.userId,
     });
-    const context: EngineCommandContext = { origin: new URL(request.url).origin };
     try {
       const transport = auth.deps.engineTransport ?? productionEngineTransport;
-      const result = await transport(command, context);
+      const result = await transport(command);
       return jsonResponse(result, 200);
     } catch {
       return jsonResponse(

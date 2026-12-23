@@ -47,6 +47,7 @@ export type ComposerBoxProps = {
   onValueChange?: (text: string) => void;
   tag?: ComposerTag | null;
   ad_name?: string | null;
+  ad_id?: string | null;
   onRemoveAd?: () => void;
   model_connections?: readonly ModelConnection[];
   linked_tools?: LinkedTools;
@@ -120,6 +121,7 @@ export function ComposerBox({
   onValueChange,
   tag = null,
   ad_name = null,
+  ad_id = null,
   onRemoveAd,
   model_connections = [],
   linked_tools = {},
@@ -157,6 +159,11 @@ export function ComposerBox({
     createdChatRef.current = null;
     requestKeyRef.current = null;
   }, [chat_id]);
+
+  // Another ad is another message, so a retry may not reuse the old key.
+  useEffect(() => {
+    requestKeyRef.current = null;
+  }, [ad_id]);
 
   // The text area grows up to six lines and then scrolls.
   useEffect(() => {
@@ -203,6 +210,7 @@ export function ComposerBox({
           text,
           page_ref,
           request_key: requestKeyRef.current,
+          ad_id,
         },
         deps,
       );

@@ -7,6 +7,9 @@ import { DockedAgent } from '../../components/thread/ConversationScreen';
 import type { ThreadSlots } from '../../components/thread/view';
 import { ThreadSteps } from '../../components/steps/ThreadSteps';
 import { PageChip, ThreadCards } from '../../components/cards';
+import { decideApprovalThroughRoute, loadThreadViewer } from '../../components/approvals/ThreadApprovals';
+import { onMemorySession } from '../../lib/auth/client';
+import type { ApprovalDecider, ApprovalViewer } from '../../lib/cards';
 import { QuestionCard } from '../../components/ask/QuestionCard';
 import { ChangesBar } from '../../components/changes/ChangesBar';
 import { ComposerBox } from '../../components/composer/ComposerBox';
@@ -26,6 +29,31 @@ function pageRefFromPath(pathname: string | null): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+// Who is signed in, so an approval card offers its buttons to the owner only.
+export function useSessionViewer(): ApprovalViewer | null {
+  const [viewer, setViewer] = React.useState<ApprovalViewer | null>(null);
+  React.useEffect(() => {
+    let active = true;
+    const load = () => {
+      void loadThreadViewer()
+        .then((found) => {
+          if (active) setViewer(found);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    // Inside Command Center the sign-in can arrive after the first ask.
+    const unsubscribe = onMemorySession(load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+  return viewer;
+}
+
+export const decideInChat: ApprovalDecider = (request) => decideApprovalThroughRoute(request);
+
 export function makeThreadSlots(): ThreadSlots {
   return {
     composer: (props) => (
@@ -34,9 +62,7 @@ export function makeThreadSlots(): ThreadSlots {
     steps: (props) => (
       <ThreadSteps chat_id={props.chat_id} origin_tag={props.origin_tag} turn_id={props.turn_id} />
     ),
-    cards: (props) => (
-      <ThreadCards chat_id={props.chat_id} turn_id={props.turn_id} open_page_ref={props.open_page_ref} />
-    ),
+    cards: (props) => <ThreadCards {...props} />,
     questionCard: (props) => <QuestionCard chat_id={props.chat_id} question_id={props.question_id} />,
     changesBar: (props) => <ChangesBar chat_id={props.chat_id} page_ref={props.page_ref} />,
     pageChip: (props) => <PageChip page_ref={props.page_ref} />,
@@ -50,11 +76,14 @@ export function ChatListSlot() {
 
 export function DockedAgentSlot() {
   const pathname = usePathname();
+  const viewer = useSessionViewer();
   return (
     <DockedAgent
       chatId={chatIdFromPath(pathname)}
       pageRef={pageRefFromPath(pathname)}
       slots={makeThreadSlots()}
+      viewer={viewer}
+      on_decide={decideInChat}
     />
   );
 }

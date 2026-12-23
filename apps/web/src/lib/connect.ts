@@ -148,12 +148,13 @@ export function isVaultKeyName(value: string): boolean {
 }
 
 const ADDRESS_PATTERN = /^https?:\/\/[^\s@]+$/;
-const ADD_MODEL_FIELDS = ['connection_name', 'kind', 'address', 'key'] as const;
+const ADD_MODEL_FIELDS = ['connection_name', 'kind', 'address', 'model', 'key'] as const;
 
 export type AddModelConnectionInput = {
   connection_name: string;
   kind: ModelConnectionKind;
   address: string;
+  model: string;
   key: string;
 };
 
@@ -201,6 +202,10 @@ export function parseAddModelConnection(raw: unknown): ParsedAddModelConnection 
       message: 'The address must be an http or https address with no spaces or sign-in.',
     };
   }
+  const model = typeof fields.model === 'string' ? fields.model.trim() : '';
+  if (model.length < 1 || model.length > 200 || /[\r\n]/.test(model)) {
+    return { ok: false, refusal: 'bad_request', message: 'The model needs 1 to 200 characters on one line.' };
+  }
   if (typeof fields.key !== 'string') {
     return { ok: false, refusal: 'bad_request', message: 'A key is needed.' };
   }
@@ -210,7 +215,7 @@ export function parseAddModelConnection(raw: unknown): ParsedAddModelConnection 
   if (/[\r\n]/.test(key)) {
     return { ok: false, refusal: 'bad_request', message: 'The key must be a single line.' };
   }
-  return { ok: true, value: { connection_name: connectionName, kind, address, key } };
+  return { ok: true, value: { connection_name: connectionName, kind, address, model, key } };
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +231,8 @@ export type ModelConnectionRecord = {
   connection_name: string;
   kind: ModelConnectionKind;
   address: string;
+  // null only on a connection added before the model was asked for
+  model: string | null;
   key_name: string;
   chosen: boolean;
   healthy: boolean;
@@ -418,6 +425,7 @@ export function createConnectService(options: ConnectServiceOptions): ConnectSer
         connection_name: value.connection_name,
         kind: value.kind,
         address: value.address,
+        model: value.model,
         key_name: keyName,
         chosen: false,
         healthy: false,
@@ -674,6 +682,7 @@ export async function addModelConnection(
     connection_name: input.connection_name,
     kind: input.kind,
     address: input.address,
+    model: input.model,
     key: input.key,
   });
   const data = await readAnswer(response);

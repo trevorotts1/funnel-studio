@@ -114,6 +114,7 @@ export type AddModelFormValues = {
   connection_name: string;
   kind: ModelConnectionKind;
   address: string;
+  model: string;
   key: string;
 };
 
@@ -138,6 +139,7 @@ export function AddModelConnectionForm({
   const nameId = `${base}-name`;
   const kindId = `${base}-kind`;
   const addressId = `${base}-address`;
+  const modelId = `${base}-model`;
   const keyId = `${base}-key`;
   return (
     <form
@@ -193,6 +195,21 @@ export function AddModelConnectionForm({
           spellCheck={false}
           placeholder="https://"
           onChange={(event) => onChange({ address: event.target.value })}
+        />
+      </div>
+      <div className="fs-connect-field fs-connect-field-wide">
+        <label htmlFor={modelId}>Model</label>
+        <input
+          id={modelId}
+          name="model"
+          type="text"
+          value={values.model}
+          maxLength={200}
+          required
+          disabled={busy}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => onChange({ model: event.target.value })}
         />
       </div>
       <div className="fs-connect-field fs-connect-field-wide">
@@ -267,6 +284,7 @@ export function ConnectionsWindow({ open, focus, onClose, report, actions }: Con
     connection_name: '',
     kind: 'provider_style',
     address: '',
+    model: '',
     key: '',
   }));
   const [formError, setFormError] = useState('');
@@ -409,6 +427,7 @@ export function ConnectionsWindow({ open, focus, onClose, report, actions }: Con
       connection_name: form.connection_name,
       kind: form.kind,
       address: form.address,
+      model: form.model,
       key: form.key,
     });
     if (!parsed.ok) {
@@ -421,7 +440,7 @@ export function ConnectionsWindow({ open, focus, onClose, report, actions }: Con
     try {
       const result = await act.addModelConnection(parsed.value);
       setLoadedReport(result.report);
-      setForm({ connection_name: '', kind, address: '', key: '' });
+      setForm({ connection_name: '', kind, address: '', model: '', key: '' });
       setAddOpen(false);
       setNotice('Added.');
     } catch (error) {

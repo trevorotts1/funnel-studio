@@ -10,6 +10,7 @@
 // Nothing here sends a message on its own: choosing a starter or a way only
 // fills the box, and the send button is the one path that starts a chat.
 
+import { messageWithAdReferences } from './ads';
 import { ID_PATTERN } from './contract/common';
 import { PARTS, foldedSlots, type ScreenPart } from './parts';
 
@@ -620,6 +621,7 @@ export type HomeState = {
   selected_starter_id: string | null;
   selected_way_id: string | null;
   ad_name: string | null;
+  ad_id: string | null;
   ad_picker_open: boolean;
   page: number;
   strip_dismissed: boolean;
@@ -635,7 +637,7 @@ export type HomeAction =
   | { type: 'prev_page' }
   | { type: 'dismiss_strip' }
   | { type: 'close_ad_picker' }
-  | { type: 'pick_ad'; name: string }
+  | { type: 'pick_ad'; name: string; ad_id?: string }
   | { type: 'remove_ad' };
 
 export function initialHomeState(initial: Partial<HomeState> = {}): HomeState {
@@ -645,6 +647,7 @@ export function initialHomeState(initial: Partial<HomeState> = {}): HomeState {
     selected_starter_id: null,
     selected_way_id: null,
     ad_name: null,
+    ad_id: null,
     ad_picker_open: false,
     page: 0,
     strip_dismissed: false,
@@ -662,6 +665,7 @@ function clearSelection(state: HomeState): HomeState {
     selected_starter_id: null,
     selected_way_id: null,
     ad_name: null,
+    ad_id: null,
     ad_picker_open: false,
   };
 }
@@ -683,6 +687,7 @@ export function homeReducer(state: HomeState, action: HomeAction): HomeState {
         selected_starter_id: starter.id,
         selected_way_id: null,
         ad_name: null,
+        ad_id: null,
         ad_picker_open: false,
       };
     }
@@ -696,6 +701,7 @@ export function homeReducer(state: HomeState, action: HomeAction): HomeState {
         ready_applied: true,
         selected_way_id: way.id,
         ad_name: null,
+        ad_id: null,
         ad_picker_open: way.opens_ad_picker === true,
       };
     }
@@ -721,6 +727,7 @@ export function homeReducer(state: HomeState, action: HomeAction): HomeState {
         text: adSentence(way, name),
         ready_applied: true,
         ad_name: name,
+        ad_id: action.ad_id ?? null,
         ad_picker_open: false,
       };
     }
@@ -731,6 +738,7 @@ export function homeReducer(state: HomeState, action: HomeAction): HomeState {
         ...state,
         text: way && state.ready_applied ? way.ready_sentence : state.text,
         ad_name: null,
+        ad_id: null,
       };
     }
     default:
@@ -868,6 +876,7 @@ export type SendMessageInput = {
   text: string;
   page_ref?: string | null;
   request_key: string;
+  ad_id?: string | null;
 };
 
 export type SendOutcome =
@@ -966,7 +975,7 @@ export async function sendHomeMessage(
     }
     await deps.sendMessage({
       chat_id: chatId,
-      text,
+      text: input.ad_id ? messageWithAdReferences(text, [{ ad_id: input.ad_id }]) : text,
       page_ref: input.page_ref ?? null,
       request_key: input.request_key,
     });
