@@ -1,4 +1,11 @@
 """F107 approvals: the records and one decision (the cloud side of the engine's approval interface)."""
+from .bridge import (
+    APPROVAL_MODULE,
+    ASK_ACTION,
+    CloudApprovalsModule,
+    SupabaseApprovalStore,
+    cloud_approvals_module,
+)
 from .records import (
     ACTOR_KINDS,
     APPROVAL_KINDS,
@@ -15,6 +22,7 @@ from .records import (
     check_approval_request,
     check_publish_detail,
     check_publish_page,
+    same_approval_request,
     time_text,
     to_engine_approval,
 )
@@ -29,10 +37,13 @@ from .service import (
 __all__ = [
     "ACTOR_KINDS",
     "APPROVAL_KINDS",
+    "APPROVAL_MODULE",
     "APPROVAL_STATUSES",
     "ASK_ACTORS",
+    "ASK_ACTION",
     "ApprovalError",
     "CloudApprovals",
+    "CloudApprovalsModule",
     "DECIDED_IN",
     "DECISION_STATUS",
     "DecisionResult",
@@ -41,12 +52,15 @@ __all__ = [
     "MemoryPassVerifier",
     "MemoryPublishSource",
     "SPEND_KINDS",
+    "SupabaseApprovalStore",
     "approval_display",
     "build_publish_detail_from_stored",
     "check_approval_record",
     "check_approval_request",
     "check_publish_detail",
     "check_publish_page",
+    "cloud_approvals_module",
+    "same_approval_request",
     "time_text",
     "to_engine_approval",
 ]

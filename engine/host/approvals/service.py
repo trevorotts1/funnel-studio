@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import threading
 import uuid
 from dataclasses import dataclass
@@ -34,6 +33,7 @@ from .records import (
     build_publish_detail_from_stored,
     check_approval_record,
     check_approval_request,
+    same_approval_request,
     time_text,
     to_engine_approval,
 )
@@ -48,15 +48,6 @@ def _utcnow() -> datetime:
 
 def _is_id(value: Any) -> bool:
     return isinstance(value, str) and bool(ID_RE.match(value))
-
-
-def _same_request(left: Record, right: Record) -> bool:
-    def scope(record: Record) -> str:
-        return json.dumps(
-            {key: record[key] for key in ("company_id", "approval_id", "location_id", "run_id", "request", "publish_detail")},
-            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-        )
-    return scope(left) == scope(right)
 
 
 class MemoryApprovalStore:
@@ -78,7 +69,7 @@ class MemoryApprovalStore:
         with self._lock:
             existing = self._rows.get(key)
             if existing is not None:
-                if _same_request(existing, checked):
+                if same_approval_request(existing, checked):
                     return copy.deepcopy(existing), False
                 raise ApprovalError("conflict", 409, "This approval id already belongs to another request.")
             self._rows[key] = copy.deepcopy(checked)

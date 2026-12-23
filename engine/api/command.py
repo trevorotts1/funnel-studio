@@ -21,6 +21,7 @@ if (_REPO_ROOT / "engine").is_dir() and str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from engine import fetch_pack  # noqa: E402
+from engine.host.approvals import cloud_approvals_module  # noqa: E402
 from engine.host.store_conn import CloudStoreHost  # noqa: E402
 
 PACK_DIR_ENV = "UFA_PACK_ROOT"
@@ -76,7 +77,20 @@ def make_dispatcher(*, pack_root_path: Optional[os.PathLike | str] = None, dsn: 
     if host is None:
         host = CloudStoreHost(dsn=dsn if dsn is not None else os.environ.get(DSN_ENV), company_id=company_id)
     store = Store(host=host, now=clock)
-    return Dispatcher(store, clock, host=host, modules=list(modules), **dict(dispatcher_kwargs or {}))
+    settings = dict(dispatcher_kwargs or {})
+    module_list = list(modules)
+    # The app-on cloud host answers approvals with the one Funnel Studio record, replacing the box's CC child.
+    inner = next((module for module in module_list if getattr(module, "module", None) == "approvals"), None)
+    bridge = cloud_approvals_module(host, now=clock, inner=inner)
+    if bridge is not None:
+        module_list = [module for module in module_list if module is not inner] + [bridge]
+        for module in module_list:
+            if getattr(getattr(module, "approvals", None), "module", None) == "approvals":
+                module.approvals = bridge
+        authority = settings.get("authority")
+        if authority is not None and hasattr(authority, "approvals"):
+            authority.approvals = bridge
+    return Dispatcher(store, clock, host=host, modules=module_list, **settings)
 
 
 def handle_command(payload: Any, *, dispatcher_factory: Optional[Callable[[], Any]] = None,
