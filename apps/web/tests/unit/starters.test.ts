@@ -51,6 +51,7 @@ import {
 } from '../../src/lib/starters';
 import { HomeScreen, HOME_CSS, type AdPickerProps } from '../../src/components/home/HomeScreen';
 import { ComposerBox, COMPOSER_CSS } from '../../src/components/composer/ComposerBox';
+import { apiFetch, setMemorySession } from '../../src/lib/auth/client';
 import HomePage from '../../src/app/page';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -243,6 +244,39 @@ test('F74-A1: an existing chat sends straight through the message route; failure
   assert.match(newRequestKey(), /^home_[A-Za-z0-9_-]+$/);
 });
 
+test('F74-A1: the home send client uses apiFetch, carrying the memory session inside a frame and the cookie on a top page', async () => {
+  const originalFetch = globalThis.fetch;
+  const seen: { url: string; init: RequestInit | undefined }[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seen.push({ url: String(input), init });
+    return jsonResponse({ ok: true, chat: { chat_id: 'chat_first' } }, 201);
+  }) as typeof fetch;
+  try {
+    setMemorySession({ token: 'mem_session_token' });
+    const client = makeHomeSendClient(apiFetch);
+    const created = await client.createChat({ first_message: 'Hello from the frame.' });
+    assert.deepEqual(created, { chat_id: 'chat_first' });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].url, CHATS_ROUTE);
+    const framedHeaders = new Headers(seen[0].init?.headers);
+    assert.equal(framedHeaders.get('x-ufa-session'), 'mem_session_token');
+    assert.equal(framedHeaders.get('x-fs-frame'), '1');
+    assert.equal(seen[0].init?.credentials, 'omit');
+    assert.deepEqual(JSON.parse(String(seen[0].init?.body)), { first_message: 'Hello from the frame.' });
+
+    setMemorySession(null);
+    await client.createChat({ first_message: 'Hello from the top page.' });
+    assert.equal(seen.length, 2);
+    const topHeaders = new Headers(seen[1].init?.headers);
+    assert.equal(topHeaders.get('x-ufa-session'), null);
+    assert.equal(topHeaders.get('x-fs-frame'), '0');
+    assert.equal(seen[1].init?.credentials, 'same-origin');
+  } finally {
+    setMemorySession(null);
+    globalThis.fetch = originalFetch;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // F74-A2 — a starter shows its ways, a back arrow, a ready sentence and a
 // removable tag; back or remove tag clears only the ready sentence.
@@ -387,6 +421,7 @@ test('F74-A2: the ad picker slot opens from the ad way, a picked ad fills the se
 // ---------------------------------------------------------------------------
 
 test('F74-A3: every starter and way names a phase one command that exists', () => {
+  // shortcut: checked against a hand list; read the pinned pack once F95 lands.
   const known = new Set<string>(PHASE_ONE_COMMANDS);
   assert.equal(known.size, PHASE_ONE_COMMANDS.length, 'the phase one command list has no duplicates');
   for (const name of ['campaign.set_mode', 'page.build', 'page.change_by_asking', 'page.change_text', 'approval.ask']) {

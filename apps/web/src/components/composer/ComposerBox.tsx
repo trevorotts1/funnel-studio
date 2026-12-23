@@ -29,6 +29,7 @@ import {
   type PhaseOneCommand,
   type WorkingMode,
 } from '../../lib/starters';
+import { apiFetch } from '../../lib/auth/client';
 import { ToolIcon } from './ToolIcon';
 
 export type ComposerTag = { label: string; onRemove: () => void };
@@ -177,7 +178,7 @@ export function ComposerBox({
     if (!requestKeyRef.current) {
       requestKeyRef.current = (request_key ?? newRequestKey)();
     }
-    const client = makeHomeSendClient((input, init) => fetch(input, init));
+    const client = makeHomeSendClient(apiFetch);
     const deps: HomeSendDeps = {
       createChat: send_deps?.createChat ?? client.createChat,
       sendMessage: send_deps?.sendMessage ?? client.sendMessage,
