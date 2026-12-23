@@ -1192,16 +1192,27 @@ test('thumbs store one mark per turn and person; editing keeps the old turn', as
   const h = makeHarness();
   const sent = await sendViaRoute(h.route, TOKEN_OWNER_A, { text: 'Original words.', request_key: 'req_mark_1' });
   const chatId = sent.json.chat.chat_id as string;
-  const turnId = sent.json.turn.turn_id as string;
-  const up = await post(h.route, TOKEN_OWNER_A, { action: 'mark', chat_id: chatId, turn_id: turnId, mark: 'up' });
+  const ownerTurnId = sent.json.turn.turn_id as string;
+  const answerId = (await h.store.insertTurn({
+    company_id: COMPANY_A,
+    chat_id: chatId,
+    role: 'agent',
+    text: 'Here is the answer.',
+    page_ref: null,
+    request_key: null,
+    edited_from_id: null,
+    origin_tag: `studio:${chatId}`,
+    created_at: '2026-12-23T08:00:04Z',
+  })).turn.id;
+  const up = await post(h.route, TOKEN_OWNER_A, { action: 'mark', chat_id: chatId, turn_id: answerId, mark: 'up' });
   assert.equal(up.status, 200);
   assert.equal(up.json.mark, 'up');
-  const down = await post(h.route, TOKEN_OWNER_A, { action: 'mark', chat_id: chatId, turn_id: turnId, mark: 'down' });
+  const down = await post(h.route, TOKEN_OWNER_A, { action: 'mark', chat_id: chatId, turn_id: answerId, mark: 'down' });
   assert.equal(down.status, 200);
   assert.equal(h.store.marks.length, 1, 'one mark per turn and person');
   assert.equal(h.store.marks[0].mark, 'down');
   const view = (await get(h.route, TOKEN_OWNER_A, { chat_id: chatId })).json.view as ThreadView;
-  assert.deepEqual(view.marks, [{ turn_id: turnId, mark: 'down' }]);
+  assert.deepEqual(view.marks, [{ turn_id: answerId, mark: 'down' }]);
   const html = renderPanel(view);
   assert.match(html, /aria-label="Thumbs down"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*aria-label="Thumbs down"/);
 
@@ -1213,12 +1224,12 @@ test('thumbs store one mark per turn and person; editing keeps the old turn', as
     chat_id: chatId,
     text: 'Edited words.',
     request_key: 'req_mark_2',
-    edited_from_id: turnId,
+    edited_from_id: ownerTurnId,
   });
   assert.equal(edited.status, 201);
-  assert.equal(edited.json.turn.edited_from_id, turnId);
+  assert.equal(edited.json.turn.edited_from_id, ownerTurnId);
   const turns = await h.store.listTurns(chatId, COMPANY_A);
-  assert.deepEqual(turns.map((turn) => turn.text), ['Original words.', 'Edited words.']);
+  assert.deepEqual(turns.map((turn) => turn.text), ['Original words.', 'Here is the answer.', 'Edited words.']);
 });
 
 test('source and contract checks: thread pieces use F64 shapes and leave integrator files alone', () => {

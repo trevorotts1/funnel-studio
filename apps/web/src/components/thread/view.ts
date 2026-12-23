@@ -125,7 +125,7 @@ export type SendResult = {
 export type StopResult = {
   stopped: boolean;
   already: boolean;
-  job: JobState | null;
+  job: (JobState & { stop_requested?: boolean }) | null;
 };
 
 export type UndoPreviewResult = { revisions: UndoRevisionView[] };
@@ -443,7 +443,7 @@ export function buildFetchTransport(options: {
       return {
         stopped: Boolean(data.stopped),
         already: Boolean(data.already),
-        job: (data.job as JobState | null) ?? null,
+        job: (data.job as StopResult['job']) ?? null,
       };
     },
     async previewUndo(chatId, turnId) {

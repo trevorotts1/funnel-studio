@@ -1378,7 +1378,7 @@ export async function promoteQueuedAfterTurn(
 export type StopTurnResult = {
   stopped: boolean;
   already: boolean;
-  job: JobStateContract | null;
+  job: (JobStateContract & { stop_requested: boolean }) | null;
 };
 
 export async function stopTurn(
@@ -1395,11 +1395,11 @@ export async function stopTurn(
   const active = activeTurnJob(jobs);
   if (!active) return { stopped: false, already: false, job: null };
   if (active.stop_requested) {
-    return { stopped: true, already: true, job: toJobState(active) };
+    return { stopped: true, already: true, job: { ...toJobState(active), stop_requested: true } };
   }
   const updated = await requestJobStop(deps.jobs, active.job_id, companyId, clockOf(deps)());
   if (!updated) throw new ThreadRefusal('job_not_found', 'That job could not be stopped.', 404);
-  return { stopped: true, already: false, job: toJobState(updated) };
+  return { stopped: true, already: false, job: { ...toJobState(updated), stop_requested: updated.stop_requested } };
 }
 
 // ---------------------------------------------------------------------------
