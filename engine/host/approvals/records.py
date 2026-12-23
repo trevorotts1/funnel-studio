@@ -90,6 +90,7 @@ def _require(obj, keys: tuple[str, ...], label: str) -> dict:
 
 
 REQUEST_KEYS = ("kind", "action", "object", "plan", "audience", "amount", "expires_at", "undo")
+PLAN_ANSWERS_REENTRY = ("ONCE", "ALLOW-MULTIPLE")
 APPROVAL_KEYS = (
     "approval_id", "company_id", "location_id", "run_id", "request", "status",
     "decided_by", "decided_at", "decided_in", "publish_detail",
@@ -97,7 +98,8 @@ APPROVAL_KEYS = (
 
 
 def check_approval_request(raw) -> dict:
-    request = _require(raw, REQUEST_KEYS, "request")
+    carried = isinstance(raw, dict) and "plan_answers" in raw
+    request = _require(raw, REQUEST_KEYS + (("plan_answers",) if carried else ()), "request")
     if request["kind"] not in APPROVAL_KINDS:
         raise ApprovalError("bad_request", 400, "request.kind is not one of the seven approval kinds")
     if not isinstance(request["action"], str) or not ACTION_RE.match(request["action"]):
@@ -129,6 +131,12 @@ def check_approval_request(raw) -> dict:
             or not CURRENCY_RE.match(amount_obj["currency"])
         ):
             raise ApprovalError("bad_request", 400, "request.amount is not a valid amount")
+    if carried:
+        answers = _require(request["plan_answers"], ("publish", "reentry"), "request.plan_answers")
+        if answers["publish"] != "DRAFT" or answers["reentry"] not in PLAN_ANSWERS_REENTRY:
+            raise ApprovalError("bad_request", 400, "request.plan_answers is not one of the two follow-up answers")
+        if request["kind"] != "plan_build":
+            raise ApprovalError("bad_request", 400, "plan_answers belongs only to a plan_build approval")
     return copy.deepcopy(request)
 
 
@@ -293,6 +301,9 @@ def approval_display(record: dict) -> dict:
     ]
     if amount is not None:
         lines.append(f"Amount: {amount}")
+    if "plan_answers" in request:
+        times = "once only" if request["plan_answers"]["reentry"] == "ONCE" else "more than once"
+        lines.append(f"Follow-up: only drafted, not switched on; one person can go through it {times}.")
     lines.extend([f"Expires: {request['expires_at']}", f"Undo: {request['undo']}", *goes_live])
     return {
         "approval_id": checked["approval_id"],

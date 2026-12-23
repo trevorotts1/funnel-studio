@@ -885,6 +885,10 @@ test('cloud shapes: six interface calls, a pass good for 60 seconds, a verifiabl
   parseFails(contract.approvalSchema, { ...approval, status: 'approved', decided_by: { kind: 'member', id: 'user-1' }, decided_at: '2026-12-22T14:30:00Z', decided_in: 'app' }, 'member cannot decide');
   parseOk(contract.approvalSchema, { ...approval, status: 'approved', decided_by: { kind: 'owner', id: 'owner_demo' }, decided_at: '2026-12-22T14:30:00Z', decided_in: 'app' });
   parseFails(contract.approvalSchema, { ...approval, publish_detail: null }, 'publish without detail');
+  const followUp = { ...(approval.request as Record<string, unknown>), kind: 'plan_build', plan_answers: { publish: 'DRAFT', reentry: 'ONCE' } };
+  parseOk(contract.approvalSchema, { ...approval, publish_detail: null, request: followUp });
+  parseFails(contract.approvalSchema, { ...approval, request: { ...followUp, kind: 'publish' } }, 'follow-up answers on another kind');
+  parseFails(contract.approvalSchema, { ...approval, publish_detail: null, request: { ...followUp, plan_answers: { publish: 'LIVE', reentry: 'ONCE' } } }, 'a follow-up that is not a draft');
   parseFails(contract.approvalSchema, { ...approval, request: { ...(approval.request as Record<string, unknown>), kind: 'plan_build' } }, 'non-publish with publish detail');
 
   parseFails(contract.turnSchema, { ...(readFixture('turn') as Record<string, unknown>), origin_tag: 'studio:another_chat' }, 'turn origin tag');
