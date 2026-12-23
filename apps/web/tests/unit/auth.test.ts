@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -239,8 +240,8 @@ function makeHarness() {
 function seedBoxes(h: ReturnType<typeof makeHarness>) {
   const keyA = newKeyPair();
   const keyB = newKeyPair();
-  h.store.addBox({ id: 'box_a', company_id: 'company_a', public_key: keyA.publicKeyPem, box_address: CC_A });
-  h.store.addBox({ id: 'box_b', company_id: 'company_b', public_key: keyB.publicKeyPem, box_address: CC_B });
+  h.store.addBox({ id: 'box_a', company_id: 'company_a', public_key: keyA.publicKeyPem, box_address: CC_A, owner_user_id: 'owner_a' });
+  h.store.addBox({ id: 'box_b', company_id: 'company_b', public_key: keyB.publicKeyPem, box_address: CC_B, owner_user_id: 'owner_b' });
   h.store.addCompany({ company_id: 'company_a', company_name: 'Company A', app_on: true });
   h.store.addCompany({ company_id: 'company_b', company_name: 'Company B', app_on: true });
   h.store.addMembership('company_a', 'owner_a', 'owner');
@@ -443,7 +444,8 @@ test('F96-A2: a pass from box A never produces a session for company B, whatever
   assert.equal(r.res.status, 403);
   assert.equal(r.json?.refusal, 'pass_wrong_company');
 
-  // Box A naming its own company but a person who is not a member of it.
+  // Box A paired to a person who is not a member of its company.
+  h.store.boxes[0].owner_user_id = 'owner_b';
   const foreignOwner = signPass(
     passInput({ issued_at: h.clock.now, box_id: 'box_a', company_id: 'company_a', owner_id: 'owner_b' }),
     keyA.privateKey,
@@ -454,6 +456,7 @@ test('F96-A2: a pass from box A never produces a session for company B, whatever
 
   // A member seat cannot get a session from a pass: a pass is the owner's.
   h.store.addMembership('company_a', 'member_a', 'member');
+  h.store.boxes[0].owner_user_id = 'member_a';
   const memberPass = signPass(
     passInput({ issued_at: h.clock.now, box_id: 'box_a', company_id: 'company_a', owner_id: 'member_a' }),
     keyA.privateKey,
@@ -463,6 +466,7 @@ test('F96-A2: a pass from box A never produces a session for company B, whatever
   assert.equal(r.json?.refusal, 'pass_owner_not_owner');
 
   // Even if the auth service stamps a session for company B, the trade refuses it.
+  h.store.boxes[0].owner_user_id = 'owner_a';
   h.issuer.forceCompany = 'company_b';
   const goodPass = signPass(passInput({ issued_at: h.clock.now }), keyA.privateKey);
   r = await postJson(h.sessionRoute.POST, '/api/session', { pass: goodPass });
@@ -686,7 +690,7 @@ test('F96-A5: a pairing code works once, for ten minutes, for one company', asyn
   const h = makeHarness();
   const boxKey = newKeyPair();
 
-  const issued = await issuePairingCode(h.store, { companyId: 'company_a', createdBy: 'support_1', nowMs: T0 });
+  const issued = await issuePairingCode(h.store, { companyId: 'company_a', createdBy: 'support_1', ownerUserId: 'owner_a', nowMs: T0 });
   assert.equal(h.store.codes.length, 1);
   assert.notEqual(h.store.codes[0].code_hash, issued.code, 'only the code hash is stored');
   assert.equal(h.store.codes[0].code_hash.length, 64);
@@ -721,7 +725,7 @@ test('F96-A5: a pairing code works once, for ten minutes, for one company', asyn
   assert.equal(h.store.boxes.length, 1);
 
   // Expired: ten minutes after issue.
-  const forExpiry = await issuePairingCode(h.store, { companyId: 'company_a', createdBy: 'support_1', nowMs: T0 });
+  const forExpiry = await issuePairingCode(h.store, { companyId: 'company_a', createdBy: 'support_1', ownerUserId: 'owner_a', nowMs: T0 });
   h.clock.now = T0 + 10 * 60_000;
   const expired = await postJson(h.pairRoute.POST, '/api/pair', {
     code: forExpiry.code,
@@ -734,7 +738,7 @@ test('F96-A5: a pairing code works once, for ten minutes, for one company', asyn
   assert.equal(h.store.boxes.length, 1);
 
   // Just inside ten minutes works, and a different company's code pairs to that company.
-  const forB = await issuePairingCode(h.store, { companyId: 'company_b', createdBy: 'support_1', nowMs: T0 });
+  const forB = await issuePairingCode(h.store, { companyId: 'company_b', createdBy: 'support_1', ownerUserId: 'owner_a', nowMs: T0 });
   h.clock.now = T0 + 10 * 60_000 - 1_000;
   const scopeB = await postJson(h.pairRoute.POST, '/api/pair', {
     code: forB.code,
@@ -746,7 +750,7 @@ test('F96-A5: a pairing code works once, for ten minutes, for one company', asyn
   assert.equal(h.store.boxes.length, 2);
 
   // A bad key or address is refused before the code is consumed.
-  const forBad = await issuePairingCode(h.store, { companyId: 'company_a', createdBy: 'support_1', nowMs: h.clock.now });
+  const forBad = await issuePairingCode(h.store, { companyId: 'company_a', createdBy: 'support_1', ownerUserId: 'owner_a', nowMs: h.clock.now });
   let r = await postJson(h.pairRoute.POST, '/api/pair', { code: forBad.code, public_key: 'not-a-key', box_address: CC_A });
   assert.equal(r.res.status, 400);
   assert.equal(r.json?.refusal, 'pairing_public_key_invalid');
@@ -1353,6 +1357,7 @@ test('F96-FIX-4/5/6 two memberships: company_role claim, pass A/B and direct sig
   if (built.ok) assert.equal(built.session.role, 'owner', 'company_role claim is used');
 
   // Pass from box A makes a session for company A; pass from box B for company B.
+  for (const box of h.store.boxes) box.owner_user_id = 'owner_both';
   const passA = signPass(passInput({ issued_at: h.clock.now, box_id: 'box_a', company_id: 'company_a', owner_id: 'owner_both' }), keyA.privateKey);
   let r = await postJson(h.sessionRoute.POST, '/api/session', { pass: passA });
   assert.equal(r.res.status, 200);

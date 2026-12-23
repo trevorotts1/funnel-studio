@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
@@ -653,7 +654,8 @@ test('F109-A4: freezing a company destroys its stored secrets, stops its jobs an
   const switchOn = await callAdmin(h.adminRoute, 'POST', `companies/${COMPANY_A}/app`, { token: TOKEN_ADMIN, body: { app_on: true } });
   assert.equal(switchOn.status, 409);
   assert.equal(switchOn.json?.refusal, 'company_frozen');
-  const pair = await callAdmin(h.adminRoute, 'POST', 'pairing-codes', { token: TOKEN_ADMIN, body: { company_id: COMPANY_A } });
+  const pair = await callAdmin(h.adminRoute, 'POST', 'pairing-codes', { token: TOKEN_ADMIN, body: { company_id: COMPANY_A, owner_email: 'owner_a@example.test' } });
+  assert.equal(h.authStore.memberships.length, 0, 'a frozen company gets no owner seat');
   assert.equal(pair.status, 409);
   assert.equal(pair.json?.refusal, 'company_frozen');
   await assert.rejects(
@@ -723,7 +725,7 @@ test('F109-A5: the admin console is reachable only by named BlackCEO accounts wi
     { method: 'GET', path: 'log' },
     { method: 'GET', path: 'windows' },
     { method: 'POST', path: 'companies', body: { company_name: 'Probe Co' } },
-    { method: 'POST', path: 'pairing-codes', body: { company_id: COMPANY_A } },
+    { method: 'POST', path: 'pairing-codes', body: { company_id: COMPANY_A, owner_email: 'owner_a@example.test' } },
     { method: 'POST', path: `companies/${COMPANY_A}/app`, body: { app_on: false } },
     { method: 'POST', path: `companies/${COMPANY_A}/freeze`, body: {} },
     { method: 'POST', path: `companies/${COMPANY_A}/caps`, body: { jobs: 1 } },
@@ -814,7 +816,7 @@ test('admin console: make a company, make a pairing code, switch the app, set ca
   // Make a pairing code: the code is shown once, only its hash is kept.
   const pair = await callAdmin(h.adminRoute, 'POST', 'pairing-codes', {
     token: TOKEN_ADMIN,
-    body: { company_id: company.company_id },
+    body: { company_id: company.company_id, owner_email: 'owner_a@example.test' },
   });
   assert.equal(pair.status, 201);
   const code = String(pair.json?.code);
@@ -827,6 +829,7 @@ test('admin console: make a company, make a pairing code, switch the app, set ca
   assert.notEqual(h.authStore.codes[0].code_hash, code);
   assert.equal(h.authStore.codes[0].expires_at, isoSeconds(T0 + 10 * 60 * 1000));
   assert.equal((await h.store.listLog()).some((row) => row.action === 'pairing_code_made'), true);
+  assert.equal(JSON.stringify(await h.store.listLog()).includes('owner_a@example.test'), false, 'the owner email is never written to the log');
   assert.equal(JSON.stringify(await h.store.listLog()).includes(code), false, 'the code is never written to the log');
 
   // Switch the app on and off; a bad value or unknown company is refused.
@@ -889,7 +892,7 @@ test('admin console: make a company, make a pairing code, switch the app, set ca
     (error: unknown) => error instanceof SupportRefusal && error.refusal === 'not_named_account',
   );
   await assert.rejects(
-    createPairingCode(h.deps, { actor: { account_id: SUPPORT_A, aal: 'aal1' } as unknown as typeof ACTOR_A, company_id: company.company_id }, T0),
+    createPairingCode(h.deps, { actor: { account_id: SUPPORT_A, aal: 'aal1' } as unknown as typeof ACTOR_A, company_id: company.company_id, owner_email: 'owner_a@example.test' }, T0),
     (error: unknown) => error instanceof SupportRefusal && error.refusal === 'second_step_required',
   );
 });

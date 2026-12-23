@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -708,7 +709,7 @@ test('F65-A6: no library is added and every import is already in the scaffold', 
     'typescript',
   ]);
   assert.equal(pkg.scripts.build, 'next build');
-  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --import ./tests/setup/safe-assert.ts --test --test-timeout=120000 tests/unit/*.test.ts');
+  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --test --test-timeout=120000 tests/unit/*.test.ts');
 
   const allowed = new Set([
     'react',

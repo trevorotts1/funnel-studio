@@ -32,6 +32,7 @@ function toPairingCodeRow(row: Record<string, unknown>): PairingCodeRow {
     expires_at: String(row.expires_at),
     used_at: row.used_at === null || row.used_at === undefined ? null : String(row.used_at),
     used_by_box_id: row.used_by_box_id === null || row.used_by_box_id === undefined ? null : String(row.used_by_box_id),
+    owner_user_id: row.owner_user_id === null || row.owner_user_id === undefined ? null : String(row.owner_user_id),
   };
 }
 
@@ -43,11 +44,12 @@ function toPairedBoxRow(row: Record<string, unknown>): PairedBoxRow {
     box_address: String(row.box_address),
     paired_at: String(row.paired_at),
     revoked_at: row.revoked_at === null || row.revoked_at === undefined ? null : String(row.revoked_at),
+    owner_user_id: row.owner_user_id === null || row.owner_user_id === undefined ? null : String(row.owner_user_id),
   };
 }
 
-const PAIRING_COLUMNS = 'company_id, code_hash, created_by, created_at, expires_at, used_at, used_by_box_id';
-const BOX_COLUMNS = 'id, company_id, public_key, box_address, paired_at, revoked_at';
+const PAIRING_COLUMNS = 'company_id, code_hash, created_by, created_at, expires_at, used_at, used_by_box_id, owner_user_id';
+const BOX_COLUMNS = 'id, company_id, public_key, box_address, paired_at, revoked_at, owner_user_id';
 
 export class SupabaseAuthStore implements AuthStore {
   constructor(private readonly client: SupabaseClient) {}
@@ -99,6 +101,7 @@ export class SupabaseAuthStore implements AuthStore {
     public_key: string;
     box_address: string;
     paired_at: string;
+    owner_user_id: string | null;
   }): Promise<PairedBoxRow> {
     const { data, error } = await this.client.from('paired_boxes').insert(row).select(BOX_COLUMNS).single();
     if (error || !data) throw new Error('paired box could not be stored');
@@ -181,6 +184,21 @@ export class SupabaseAuthStore implements AuthStore {
   async findUserId(email: string): Promise<string | null> {
     const user = await this.findUserByEmail(email);
     return user?.id ?? null;
+  }
+
+  async ensureCompanyOwner(companyId: string, email: string): Promise<string> {
+    let userId = await this.findUserId(email);
+    if (!userId) {
+      const { data } = await this.client.auth.admin.createUser({ email, email_confirm: true });
+      // No user back can mean another request made the same person first.
+      userId = data?.user?.id ?? (await this.findUserId(email));
+      if (!userId) throw new Error('owner account could not be made');
+    }
+    const { error } = await this.client
+      .from('memberships')
+      .upsert({ company_id: companyId, user_id: userId, role: 'owner' }, { onConflict: 'company_id,user_id' });
+    if (error) throw new Error('owner membership could not be stored');
+    return userId;
   }
 
   // shortcut: finds a user by paging auth.users; add an email lookup if the

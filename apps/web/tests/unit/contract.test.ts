@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -654,7 +655,7 @@ test('F64-A6: the scaffold installs with exactly the listed libraries and every 
   }
   assert.equal(Object.keys(lock.packages).some((key) => key.includes('vitest')), false, 'no vitest anywhere');
   assert.equal(JSON.stringify(pkg).includes('vitest'), false, 'no vitest in package.json');
-  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --import ./tests/setup/safe-assert.ts --test --test-timeout=120000 tests/unit/*.test.ts');
+  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --test --test-timeout=120000 tests/unit/*.test.ts');
   assert.ok(pkg.scripts.build, 'build script present');
 });
 
