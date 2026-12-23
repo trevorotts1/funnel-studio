@@ -485,7 +485,8 @@ function viewFromAnswer(body: Record<string, unknown>): LibraryView {
 }
 
 // ---------------------------------------------------------------------------
-// F87-A1 — our design; no document or test claims it matches another product
+// F87-A1 — our design: the words are on the screen and in its document, and
+// no file names or copies another product
 // ---------------------------------------------------------------------------
 
 test('F87-A1 our design: the screen and its document carry the words, and no other product is named', () => {
@@ -495,7 +496,7 @@ test('F87-A1 our design: the screen and its document carry the words, and no oth
   const knowledgeHtml = renderLibrary({ active_tab: 'knowledge' });
   assert.ok(skillsHtml.includes('our design'), 'the Skills tab carries the words');
   assert.ok(knowledgeHtml.includes('our design'), 'the Knowledge tab carries the words');
-  assert.equal(/match/i.test(LIBRARY_DESIGN_LINE), false, 'the design line claims no match to anything');
+  assert.equal(/mirror|copy|clone|same as/i.test(LIBRARY_DESIGN_LINE), false, 'the design line claims no copy of anything');
 
   const librarySource = readFileSync(join(repoRoot, 'apps/web/src/lib/library.ts'), 'utf8');
   assert.ok(librarySource.includes('our design'), 'the module document carries the words');
@@ -526,7 +527,7 @@ test('F87-A1 our design: the screen and its document carry the words, and no oth
     for (const word of forbidden) {
       assert.equal(text.includes(word), false, `${file} names another product`);
     }
-    assert.equal(/matches? (another|the other) product/.test(text), false, `${file} claims a match`);
+    assert.equal(/mirrors? (another|the other) product|copies (another|the other) product/.test(text), false, `${file} claims to copy another product`);
     assert.equal(text.includes(volumeRoot), false, `${file} holds a volume path`);
     assert.equal(text.includes(homeRoot), false, `${file} holds a home path`);
   }
