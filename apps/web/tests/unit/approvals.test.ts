@@ -221,8 +221,8 @@ function makeWorld(options: { withStoredPages?: boolean } = {}) {
   const keyA = newKeyPair();
   const keyB = newKeyPair();
   const authStore = new MemoryAuthStore();
-  authStore.addBox({ id: 'box_a', company_id: COMPANY_A, public_key: keyA.publicKeyPem, box_address: BOX_A });
-  authStore.addBox({ id: 'box_b', company_id: COMPANY_B, public_key: keyB.publicKeyPem, box_address: BOX_B });
+  authStore.addBox({ id: 'box_a', company_id: COMPANY_A, public_key: keyA.publicKeyPem, box_address: BOX_A, owner_user_id: OWNER_A });
+  authStore.addBox({ id: 'box_b', company_id: COMPANY_B, public_key: keyB.publicKeyPem, box_address: BOX_B, owner_user_id: OWNER_B });
   authStore.addMembership(COMPANY_A, OWNER_A, 'owner');
   authStore.addMembership(COMPANY_A, MEMBER_A, 'member');
   authStore.addMembership(COMPANY_B, OWNER_B, 'owner');
@@ -481,7 +481,8 @@ test('F107-A2: mirror then app: the app gets the mirror decision back and the ac
   const world = makeWorld();
   assert.equal((await askViaRoute(world, { approval_id: 'approval_mirror_first', request: planRequest() })).res.status, 201);
 
-  const pass = signPass({ owner_id: OWNER_A, pass_id: 'pass_mirror_2', issued_at: T0 }, world.keyA.privateKey);
+  // Command Center signs its own hashed owner id; the decision names the app's owner.
+  const pass = signPass({ owner_id: `owner_${'ab'.repeat(16)}`, pass_id: 'pass_mirror_2', issued_at: T0 }, world.keyA.privateKey);
   const mirror = await decideViaRoute(
     world,
     'approval_mirror_first',
@@ -590,7 +591,8 @@ test('F107-A3: member, support, agent and worker are refused; only the owner dec
   assert.equal((await world.store.get(COMPANY_A, 'approval_demo_1'))?.status, 'pending');
   assert.equal((await world.store.listWaiting(COMPANY_A)).length, 1);
 
-  // A pass for a member is not accepted for a decision.
+  // A pass from a box paired to a member is not accepted for a decision.
+  world.authStore.boxes[0].owner_user_id = MEMBER_A;
   const memberPass = signPass({ owner_id: MEMBER_A, pass_id: 'pass_member' }, world.keyA.privateKey);
   const memberMirror = await decideViaRoute(
     world,
@@ -601,6 +603,7 @@ test('F107-A3: member, support, agent and worker are refused; only the owner dec
   assert.equal(memberMirror.res.status, 403);
   assert.equal(memberMirror.json.refusal, 'pass_owner_not_owner');
   assert.equal(world.authStore.usedPasses.length, 0, 'a refused member pass is not used');
+  world.authStore.boxes[0].owner_user_id = OWNER_A;
 
   // Late, changed and wrong-box passes are refused; nothing is decided.
   const latePass = signPass({ owner_id: OWNER_A, pass_id: 'pass_late', issued_at: T0 - 61_000 }, world.keyA.privateKey);

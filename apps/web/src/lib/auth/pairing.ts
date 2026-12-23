@@ -18,7 +18,7 @@ export type PairingRefusal =
   | 'pairing_address_invalid';
 
 export type PairResult =
-  | { ok: true; box: Omit<PairedBoxRow, 'revoked_at'> }
+  | { ok: true; box: Omit<PairedBoxRow, 'revoked_at' | 'owner_user_id'> }
   | { ok: false; refusal: PairingRefusal; message: string };
 
 function isoSeconds(ms: number): string {
@@ -26,13 +26,15 @@ function isoSeconds(ms: number): string {
 }
 
 // Called by the admin (F109) to make a one-time code for one company. Only the
-// hash is stored; the code itself is returned once to the admin.
+// hash is stored; the code itself is returned once to the admin. ownerUserId is
+// the auth user the paired box will sign in.
 export async function issuePairingCode(
   store: AuthStore,
-  input: { companyId: string; createdBy: string; nowMs: number },
+  input: { companyId: string; createdBy: string; ownerUserId: string; nowMs: number },
 ): Promise<{ code: string; expiresAt: string }> {
   const companyId = idSchema.parse(input.companyId);
   const createdBy = idSchema.parse(input.createdBy);
+  const ownerUserId = idSchema.parse(input.ownerUserId);
   const code = newPairingCode();
   const createdAt = isoSeconds(input.nowMs);
   const expiresAt = isoSeconds(input.nowMs + PAIRING_CODE_MINUTES * 60_000);
@@ -44,6 +46,7 @@ export async function issuePairingCode(
     expires_at: expiresAt,
     used_at: null,
     used_by_box_id: null,
+    owner_user_id: ownerUserId,
   });
   return { code, expiresAt };
 }
@@ -80,13 +83,14 @@ export async function pairBox(
     return { ok: false, refusal: 'pairing_code_unknown', message: 'This pairing code is not known.' };
   }
 
-  // The company comes from the code row, never from the request body.
+  // The company and the owner come from the code row, never from the request body.
   const box = await store.createPairedBox({
     id: randomUUID(),
     company_id: claimed.row.company_id,
     public_key: publicKeyText,
     box_address: addressText,
     paired_at: nowIso,
+    owner_user_id: claimed.row.owner_user_id,
   });
   await store.attachPairingCode(claimed.row.code_hash, box.id);
   return {
