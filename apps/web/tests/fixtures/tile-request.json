@@ -1,0 +1,7 @@
+{
+  "title": "Sign-ups by audience, last 7 days",
+  "measure": "sign_ups",
+  "grouping": "audience",
+  "period": { "kind": "days", "days": 7 },
+  "filters": { "campaign_id": null, "source": null, "ad_network": null }
+}

@@ -1,0 +1,8 @@
+{
+  "page": "run-a:solo:A",
+  "entries": [
+    { "revision": 3, "at": "2026-12-22T14:30:00Z", "by": "owner_app", "description": "Moved the pictures section up" },
+    { "revision": 2, "at": "2026-12-22T14:20:00Z", "by": "agent", "description": "Changed the headline" },
+    { "revision": 1, "at": "2026-12-22T14:10:00Z", "by": "owner_chat", "description": "Started the page" }
+  ]
+}

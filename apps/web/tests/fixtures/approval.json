@@ -1,0 +1,55 @@
+{
+  "approval_id": "approval_demo_1",
+  "company_id": "company_demo",
+  "location_id": "location_demo",
+  "run_id": "run_demo_1",
+  "request": {
+    "kind": "publish",
+    "action": "page.publish",
+    "object": { "kind": "page", "id": "run_demo_1:solo:A", "revision": 3 },
+    "plan": "Publish the page for solo owners, both versions, with an even split.",
+    "audience": "Solo owners who clicked the ad",
+    "amount": null,
+    "expires_at": "2026-12-23T14:30:00Z",
+    "undo": "The page goes back to a draft and the live page is restored."
+  },
+  "status": "pending",
+  "decided_by": null,
+  "decided_at": null,
+  "decided_in": null,
+  "publish_detail": {
+    "pages": [
+      {
+        "page_id": "run_demo_1:solo",
+        "page_name": "Solo owners page",
+        "address": "https://www.example.com/solo",
+        "split": "Even split, 50 percent each",
+        "versions": [
+          {
+            "version": "A",
+            "version_name": "Version A",
+            "look": "passed",
+            "look_lines": [],
+            "narrow_picture_ref": "media_page_a_phone",
+            "wide_picture_ref": "media_page_a_desktop",
+            "measured_checks": [
+              { "check_name": "Page checks", "passed": true, "detail": null },
+              { "check_name": "Contrast", "passed": true, "detail": null }
+            ]
+          },
+          {
+            "version": "B",
+            "version_name": "Version B",
+            "look": "round 2 of 3",
+            "look_lines": ["Second look passed after one repair."],
+            "narrow_picture_ref": "media_page_b_phone",
+            "wide_picture_ref": "media_page_b_desktop",
+            "measured_checks": [
+              { "check_name": "Page checks", "passed": true, "detail": null }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

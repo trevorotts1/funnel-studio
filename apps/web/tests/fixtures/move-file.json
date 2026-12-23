@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "from": "box",
+  "to": "app",
+  "company_id": "client-a",
+  "exported_at": "2026-12-22T14:30:00Z",
+  "campaigns": [
+    {
+      "schema_version": "1.0",
+      "client_id": "client-a",
+      "workspace_id": "workspace-a",
+      "location_id": "location-a",
+      "run_id": "run-a",
+      "revision": 1,
+      "offer_revision": 1,
+      "build_state": "draft",
+      "provider_delivery_state": "absent",
+      "experiment_state": "none",
+      "working_mode": "do_it_for_me"
+    }
+  ],
+  "digest": "e104b095609b4ebbdec205a7c392dea89efdbc3ce6eb46ba24eebe4e0fb7391f"
+}

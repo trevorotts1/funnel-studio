@@ -1,0 +1,8 @@
+{
+  "page": "run-a:solo:A",
+  "versions": [
+    { "version_id": "version_a", "version_name": "Version A", "tag": "original", "revision": 3, "live": true },
+    { "version_id": "version_b", "version_name": "Version B", "tag": "test", "revision": 1, "live": false },
+    { "version_id": "version_c", "version_name": "Draft for solo owners", "tag": "waiting_for_yes", "revision": 4, "live": false }
+  ]
+}

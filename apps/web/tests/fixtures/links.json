@@ -1,0 +1,9 @@
+{
+  "lines": [
+    {
+      "ad_set_id": "ad_set_1",
+      "audience_tag": "solo",
+      "link": "https://www.example.com/solo?aud=solo"
+    }
+  ]
+}

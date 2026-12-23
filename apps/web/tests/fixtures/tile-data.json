@@ -1,0 +1,17 @@
+{
+  "request": {
+    "measure": "sign_ups",
+    "grouping": "audience",
+    "period": { "kind": "days", "days": 7 },
+    "filters": { "campaign_id": null, "source": null, "ad_network": null }
+  },
+  "comparison_period": { "kind": "days", "days": 7 },
+  "rows": [
+    { "row_key": "audience_solo", "row_label": "Solo owners", "value": 42, "comparison": 30 },
+    { "row_key": "audience_creators", "row_label": "Creators", "value": "not counted", "comparison": null }
+  ],
+  "source": "Outcome ledger (F36)",
+  "last_reconciled_at": "2026-12-22T14:30:00Z",
+  "partial": false,
+  "no_data_reason": null
+}

@@ -1,0 +1,17 @@
+{
+  "campaign_run_id": "run-a",
+  "picture_ref": "media_design_frame",
+  "width": 1440,
+  "height": 900,
+  "text_layers": [
+    { "text": "Outline your book in one evening.", "font_size": 48, "font_weight": 700 },
+    { "text": "Free class on Thursday.", "font_size": 20, "font_weight": 400 }
+  ],
+  "colours": ["#112233", "#F5F5F5"],
+  "font_families": ["Example Sans", "Example Serif"],
+  "picture_refs": ["media_design_1"],
+  "file_key": "demoFileKey",
+  "frame_id": "1:2",
+  "file_version": "1234567890",
+  "not_brought": ["working_layout", "font_files", "components", "prototype_links", "effects", "hidden_layers"]
+}
