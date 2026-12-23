@@ -328,7 +328,10 @@ address only), `box_id` (the paired box whose public key checks the signature)
 and `signature`. The signature is made by the box's private key over the UTF-8
 canonical JSON of the pass without `signature` (sorted keys, no spaces, the
 same canonical rule as the engine's `records.canonical`). A pass is one use:
-its `pass_id` is recorded once in `used_passes`.
+its `pass_id` is recorded once in `used_passes`. `owner_id` is Command Center's
+own id for its owner; it is signed but is never a database key here. The person
+signed in is the box's `owner_user_id`, set from the owner email typed when the
+pairing code was made.
 
 **`move-file`** (`move-file.json`): `version: 1`, `from` and `to` (the two
 different sides, `box` and `app`), `company_id`, `exported_at`, `campaigns`
@@ -362,8 +365,8 @@ a column for a secret value, a person's name or a contact detail.
 | --- | --- |
 | `companies` | one row per company: `company_name`, `app_on` (false for every company until Trevor switches it on) |
 | `memberships` | `company_id`, `user_id`, `role` (`owner` or `member`) |
-| `paired_boxes` | a paired Command Center box: `public_key`, `box_address`, times; never a private key |
-| `pairing_codes` | `code_hash` (the code itself is never stored), `expires_at` (ten minutes at most), `used_at` |
+| `paired_boxes` | a paired Command Center box: `public_key`, `box_address`, `owner_user_id` (the person its passes sign in), times; never a private key |
+| `pairing_codes` | `code_hash` (the code itself is never stored), `expires_at` (ten minutes at most), `used_at`, `owner_user_id` (copied to the box it pairs) |
 | `used_passes` | `pass_id` (unique, so a pass trades once), `box_id`, `owner_id`, times |
 | `chats` | `title`, `state`, `last_activity_at`, `hidden` |
 | `turns` | `chat_id`, `seq`, `role`, `text`, `page_ref`, `request_key`, `edited_from_id`, `origin_tag` |

@@ -113,35 +113,25 @@ export async function verifyPass(
 
 export type TradeResult = { ok: true; session: Session } | PassRefusal;
 
-// JOINCCMEM F5 OWNER-MEMBERSHIP: Command Center signs passes with its own
-// registered owner id, which the app may not have a membership row for yet.
-// The pass is already verified when this runs; seed the owner seat once in the
-// same store the pass check reads.
-type OwnerSeedStore = {
-  insertMembership?(row: MembershipRow): Promise<unknown>;
-  addMembership?(companyId: string, userId: string, role: 'owner' | 'member'): unknown;
-  client?: {
-    from(table: string): {
-      insert(row: Record<string, unknown>): PromiseLike<{ error: { code?: string; message?: string } | null }>;
-    };
-  };
-};
-
-async function seedOwnerMembership(store: AuthStore, companyId: string, userId: string): Promise<MembershipRow | null> {
-  const writer = store as unknown as OwnerSeedStore;
-  if (typeof writer.insertMembership === 'function') {
-    await writer.insertMembership({ company_id: companyId, user_id: userId, role: 'owner' });
-  } else if (typeof writer.addMembership === 'function') {
-    writer.addMembership(companyId, userId, 'owner');
-  } else if (writer.client) {
-    const { error } = await writer.client.from('memberships').insert({ company_id: companyId, user_id: userId, role: 'owner' });
-    if (error && error.code !== '23505' && !/duplicate key/i.test(error.message ?? '')) {
-      throw new Error('owner membership could not be stored');
-    }
-  } else {
-    return null;
+// The person a box's pass signs in. pass.owner_id is Command Center's own id for
+// its owner (often owner_<hash>), so it is signed and checked but never used as
+// a database key; the seat comes from the owner named when the box was paired.
+export async function ownerSeatOfBox(
+  store: AuthStore,
+  box: PairedBoxRow,
+): Promise<{ ok: true; seat: MembershipRow } | PassRefusal> {
+  const seat = box.owner_user_id ? await store.getMembership(box.company_id, box.owner_user_id) : null;
+  if (!seat) {
+    return refusal(
+      'pass_owner_not_member',
+      'This box is not paired to an owner who is a member of that company. Pair it again with a new code.',
+      403,
+    );
   }
-  return store.getMembership(companyId, userId);
+  if (seat.role !== 'owner') {
+    return refusal('pass_owner_not_owner', 'This box is paired to a person who is not an owner of that company.', 403);
+  }
+  return { ok: true, seat };
 }
 
 export async function tradePass(
@@ -171,19 +161,10 @@ export async function tradePass(
     }
   }
 
-  // The owner must belong to the box's company. For a pass, that seat is the owner's.
-  // A brand-new CC owner id gets that seat seeded; a person already seated in
-  // another company is still refused rather than widened.
-  let membership = await store.getMembership(box.company_id, pass.owner_id);
-  if (!membership && (await store.getMembershipsForUser(pass.owner_id)).length === 0) {
-    membership = await seedOwnerMembership(store, box.company_id, pass.owner_id);
-  }
-  if (!membership) {
-    return refusal('pass_owner_not_member', 'The pass names a person who is not a member of that company.', 403);
-  }
-  if (membership.role !== 'owner') {
-    return refusal('pass_owner_not_owner', 'The pass names a person who is not an owner of that company.', 403);
-  }
+  // The owner must belong to the box's company, and the seat is the owner's.
+  const owner = await ownerSeatOfBox(store, box);
+  if (!owner.ok) return owner;
+  const { seat } = owner;
 
   // One use: the unique pass_id row is claimed before a session is made.
   const nowIso = new Date(Math.floor(nowMs / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -191,7 +172,7 @@ export async function tradePass(
     company_id: box.company_id,
     pass_id: pass.pass_id,
     box_id: box.id,
-    owner_id: pass.owner_id,
+    owner_id: seat.user_id,
     issued_at: pass.issued_at,
     expires_at: pass.expires_at,
     used_at: nowIso,
@@ -202,7 +183,7 @@ export async function tradePass(
 
   let issued;
   try {
-    issued = await issuer.issueForOwner(pass.owner_id, box.company_id);
+    issued = await issuer.issueForOwner(seat.user_id, box.company_id);
   } catch {
     return refusal('pass_unavailable', 'The sign-in service is not available right now.', 503);
   }
@@ -210,7 +191,7 @@ export async function tradePass(
     return refusal(
       'pass_unavailable',
       issued.reason === 'unknown_owner'
-        ? 'The pass names a person who cannot be signed in.'
+        ? 'The owner of this box cannot be signed in.'
         : 'The sign-in service is not available right now.',
       issued.reason === 'unknown_owner' ? 403 : 503,
     );
@@ -219,8 +200,8 @@ export async function tradePass(
   const built = buildSession({
     raw: issued.raw,
     companyId: box.company_id,
-    ownerId: pass.owner_id,
-    fallbackRole: membership.role,
+    ownerId: seat.user_id,
+    fallbackRole: seat.role,
     nowMs,
   });
   if (!built.ok) {

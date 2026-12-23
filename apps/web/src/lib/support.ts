@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { authenticateRequest, jsonResponse } from './auth/http';
 import type { SessionVerifier } from './auth/issuer';
+import { normalizeEmail } from './auth/keys';
 import { issuePairingCode } from './auth/pairing';
 import {
   decodeSessionCookie,
@@ -965,7 +966,7 @@ export async function setCompanyCaps(
 
 export async function createPairingCode(
   deps: Pick<SupportDeps, 'store' | 'authStore' | 'namedAccounts'>,
-  input: { actor: AdminActor; company_id: unknown },
+  input: { actor: AdminActor; company_id: unknown; owner_email: unknown },
   nowMs: number,
 ): Promise<{ code: string; expires_at: string }> {
   const actor = assertAdminActorFor(input.actor, deps);
@@ -974,9 +975,13 @@ export async function createPairingCode(
   if (company.frozen_at !== null) {
     throw new SupportRefusal('company_frozen', 'This company is frozen. A frozen company cannot be paired.', 409);
   }
+  const ownerEmail = typeof input.owner_email === 'string' ? normalizeEmail(input.owner_email) : null;
+  if (!ownerEmail) throw new SupportRefusal('bad_request', "Type the owner's email address.", 400);
+  const ownerUserId = await deps.authStore.ensureCompanyOwner(companyId, ownerEmail);
   const issued = await issuePairingCode(deps.authStore, {
     companyId,
     createdBy: actor.account_id,
+    ownerUserId,
     nowMs,
   });
   await deps.store.appendLog({
@@ -987,7 +992,7 @@ export async function createPairingCode(
     action: 'pairing_code_made',
     window_id: null,
     screen: null,
-    detail: { expires_at: issued.expiresAt },
+    detail: { expires_at: issued.expiresAt, owner_user_id: ownerUserId },
   });
   return { code: issued.code, expires_at: issued.expiresAt };
 }
@@ -1175,7 +1180,11 @@ export function makeAdminRoute(getDeps: () => SupportDeps | null): AdminHandlers
         return jsonResponse({ ok: true, company }, 201);
       }
       if (action.length === 1 && action[0] === 'pairing-codes') {
-        const made = await createPairingCode(deps, { actor, company_id: body.company_id }, nowMs);
+        const made = await createPairingCode(
+          deps,
+          { actor, company_id: body.company_id, owner_email: body.owner_email },
+          nowMs,
+        );
         return jsonResponse({ ok: true, code: made.code, expires_at: made.expires_at }, 201);
       }
       if (action.length === 1 && action[0] === 'windows') {
