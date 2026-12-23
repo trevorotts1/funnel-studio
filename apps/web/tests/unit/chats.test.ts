@@ -1570,7 +1570,10 @@ test('F73 fold-in: the layout passes a chat-list part and ChatList opens the cha
   assert.ok(slots, 'the root layout passes slots to the frame');
   const part = slots['chat-list'] as ReactElement | undefined;
   assert.ok(part, 'the root layout passes a chat-list part');
-  assert.equal(part.type, ChatList, 'the chat-list part is the real ChatList');
+  assert.ok(
+    part.type === ChatList || (typeof part.type === 'function' && part.type.name === 'ChatListSlot'),
+    'the chat-list part is the real ChatList or the ChatListSlot that renders it',
+  );
 
   for (const path of [`/c/${CHAT_TODAY_NEW}`, `/embed/c/${CHAT_TODAY_NEW}`]) {
     const html = renderToStaticMarkup(

@@ -2,7 +2,8 @@ import { test, expect, type Frame, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
-import { PARTS, isPartAvailable } from '../../src/lib/parts';
+import { NAV_ENTRIES, isEntryFolded } from '../../src/lib/nav';
+import { PARTS, foldedSlots, isPartAvailable } from '../../src/lib/parts';
 
 // The phase's one browser test, first version (F65; completed by F93).
 // It reads apps/web/src/lib/parts.ts, so every screen folded in later is opened
@@ -300,6 +301,52 @@ for (const part of PARTS.filter(isPartAvailable)) {
     }
   }
 }
+
+test('INTEG-D1: every folded menu entry is a live link and opens without Not found', async ({ page, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installStandIn(page);
+  await seedTopSession(page, base);
+
+  const folded = foldedSlots(PARTS);
+  const foldedEntries = NAV_ENTRIES.filter((entry) => isEntryFolded(entry, folded));
+  const greyedEntries = NAV_ENTRIES.filter((entry) => !isEntryFolded(entry, folded));
+  expect(foldedEntries.length, 'at least one folded menu entry').toBeGreaterThan(0);
+
+  await page.goto(`${base}/?look=dark`, { waitUntil: 'domcontentloaded' });
+  await waitReady(page.mainFrame(), 1280, 'dark', 'top');
+
+  for (const entry of foldedEntries) {
+    expect(
+      await page.locator(`nav[aria-label="Main menu"] a[href="${entry.href}"]`).count(),
+      `${entry.label} is a live link, not greyed`,
+    ).toBeGreaterThan(0);
+  }
+  for (const entry of greyedEntries) {
+    expect(
+      await page.locator(`nav[aria-label="Main menu"] a[href="${entry.href}"]`).count(),
+      `${entry.label} is greyed while its part is not folded`,
+    ).toBe(0);
+  }
+
+  const badResponses: string[] = [];
+  page.on('response', (response) => {
+    const url = new URL(response.url());
+    if (response.status() >= 400 && foldedEntries.some((entry) => url.pathname === entry.href)) {
+      badResponses.push(`${url.pathname} ${response.status()}`);
+    }
+  });
+
+  for (const entry of foldedEntries) {
+    await page.locator(`nav[aria-label="Main menu"] a[href="${entry.href}"]`).first().click();
+    await page.waitForURL((url) => url.pathname === entry.href, { timeout: 30_000 });
+    await page.waitForSelector('.fs-app[data-gate="ok"]', { timeout: 30_000 });
+    await expect(page.locator('.fs-notfound'), `${entry.label} is not a Not found panel`).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Not found' }), `${entry.label} has no Not found heading`).toHaveCount(0);
+    expect(page.url().includes('/sign-in'), `${entry.label} stays signed in`).toBe(false);
+  }
+  expect(badResponses, 'every folded menu page answers without an error').toEqual([]);
+});
 
 test('F65-A2/A3: dark is the default, light can be chosen, and menu width survives a reload', async ({
   page,

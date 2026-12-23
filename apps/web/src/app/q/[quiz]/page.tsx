@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { QuizStepView } from '../../../components/quiz/QuizStepView';
+import { QuizStepViewHost } from './quiz-host';
 
 // S9 — the quiz step view at /q/:quiz (frame slot screen:quiz). F84 hosts
 // F80's editor frame (slot editor-frame) and F85's map (slot map-view); the
@@ -10,5 +10,5 @@ export default async function QuizPage({
   params: Promise<{ quiz: string }>;
 }) {
   const { quiz } = await params;
-  return <QuizStepView quiz_id={quiz} />;
+  return <QuizStepViewHost quiz_id={quiz} />;
 }

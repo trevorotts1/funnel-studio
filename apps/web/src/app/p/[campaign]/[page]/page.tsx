@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import * as React from 'react';
-import { EditorFrame } from '../../../../components/editor/EditorFrame';
 import { parseRevisionParam } from '../../../../lib/preview';
+import { EditorHost } from './editor-host';
 
 // S6 — the page editor at /p/:campaign/:page. F65's frame mounts it through
 // the screen:editor slot; the page is addressed by campaign, page and the
@@ -23,5 +23,5 @@ export default async function PageEditorRoute({
   const query = (await searchParams) ?? {};
   const rawRevision = Array.isArray(query.revision) ? query.revision[0] : query.revision;
   const revision = parseRevisionParam(rawRevision);
-  return <EditorFrame campaign={campaign} page={page} revision={revision} />;
+  return <EditorHost campaign={campaign} page={page} revision={revision} />;
 }
