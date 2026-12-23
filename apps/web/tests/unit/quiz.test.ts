@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement, type ReactNode } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createRoot } from 'react-dom/client';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,7 @@ import {
   NO_HISTORY,
   NO_PICTURE_LABEL,
   NO_PREVIEW_WORDS,
+  OPENING_QUIZ_LABEL,
   OPEN_CAMPAIGN_LABEL,
   OPEN_CONVERT_FLOW_LABEL,
   PLACEHOLDER_MARK,
@@ -79,6 +81,21 @@ import {
   type MapViewSlotProps,
 } from '../../src/components/quiz/QuizStepView';
 import QuizPage from '../../src/app/q/[quiz]/page';
+import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
+import {
+  draftFromDraft,
+  previewsFromDraft,
+  quizMapFromDraft,
+  quizStepsFromDraft,
+  readStoredQuiz,
+  storedQuizFromRows,
+  storedQuizMapFromEvents,
+  storedQuizStepsFromEvents,
+  type QuizDbClient,
+} from '../../src/app/q/[quiz]/quiz-data';
+import { makeQuizHandlers, type QuizRouteDeps } from '../../src/app/q/[quiz]/quiz-server';
+import { encodeSessionCookie } from '../../src/lib/auth/session';
+import { SESSION_COOKIE, SESSION_HEADER } from '../../src/lib/auth/session-constants';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
@@ -1143,4 +1160,843 @@ test('F84 lane hygiene: owned paths exist, slots are stand-ins, no absolute path
   assert.equal(previewIsEnd(fixtureSteps(), fixtureMap(), 'box_step_1'), false);
   assert.equal(previewIsEnd(fixtureSteps(), fixtureMap(), 'box_end'), true);
   assert.equal(previewEndName(fixtureSteps(), fixtureMap(), 'box_step_1'), '');
+});
+
+// ---------------------------------------------------------------------------
+// ICC-4 — the /q host loads the stored steps and map instead of staying on the
+// loading card.
+// ---------------------------------------------------------------------------
+
+function storedDraftBody(): Record<string, unknown> {
+  return {
+    title: 'Frame',
+    intro: 'A short quiz.',
+    skip_label: 'Skip this question',
+    offered: true,
+    questions: [
+      { id: 'step_1', question: 'Question one', required: true, options: [{ id: 'yes', label: 'Yes' }] },
+      {
+        id: 'step_2',
+        question: 'Question two',
+        required: true,
+        options: [
+          { id: 'always', label: 'Always' },
+          { id: 'notyet', label: 'Not yet' },
+        ],
+      },
+    ],
+    audiences: [{ tag: 'solo', name: 'solo owners', page_key: 'solo' }],
+    default: { page_key: 'main' },
+    default_key: 'default',
+    answer_paths: [
+      { answers: ['yes', 'always'], result: 'solo' },
+      { answers: ['yes', 'notyet'], result: 'default' },
+    ],
+    previews: {
+      frame: { preview_page: 'quiz_demo_1:frame', html: '<h1>Frame</h1>' },
+      steps: [
+        { preview_page: 'quiz_demo_1:step_1', html: '<h2>Question one</h2>' },
+        { preview_page: 'quiz_demo_1:step_2', html: '<h2>Question two</h2>' },
+      ],
+    },
+    placeholder_words: [],
+    publish_blocked: false,
+  };
+}
+
+function quizRecordRow(companyId = 'company-a', revision = 2): Record<string, unknown> {
+  return {
+    client_id: companyId,
+    record_id: 'quiz_demo_1',
+    revision,
+    run_id: 'run_demo_1',
+    seq: 4,
+    text: JSON.stringify({
+      schema_version: '1.0',
+      client_id: companyId,
+      run_id: 'run_demo_1',
+      kind: 'quiz',
+      record_id: 'quiz_demo_1',
+      revision,
+      body: storedDraftBody(),
+    }),
+  };
+}
+
+function cardEventRow(seq: number, content: unknown, companyId = 'company-a'): Record<string, unknown> {
+  return {
+    client_id: companyId,
+    event_id: `evt_${seq}`,
+    seq,
+    run_id: 'run_demo_1',
+    kind: 'card_event',
+    text: JSON.stringify({
+      schema_version: '1.0',
+      client_id: companyId,
+      run_id: 'run_demo_1',
+      event_id: `evt_${seq}`,
+      kind: 'card_event',
+      event_type: 'card',
+      occurred_at: NOW_TIME,
+      content,
+    }),
+  };
+}
+
+function fakeQuizDb(tables: Record<string, Record<string, unknown>[]>, ignoreFilters = false): QuizDbClient {
+  return {
+    from(table: string) {
+      const rows = [...(tables[table] ?? [])];
+      const filters: Array<[string, unknown]> = [];
+      let orderColumn: string | null = null;
+      let ascending = true;
+      let limit: number | null = null;
+      const query = {
+        select() {
+          return query;
+        },
+        eq(column: string, value: unknown) {
+          filters.push([column, value]);
+          return query;
+        },
+        order(column: string, options?: { ascending?: boolean }) {
+          orderColumn = column;
+          ascending = options?.ascending !== false;
+          return query;
+        },
+        limit(count: number) {
+          limit = count;
+          return query;
+        },
+        then<TResult1 = { data?: unknown; error?: unknown }, TResult2 = never>(
+          onfulfilled?: ((value: { data?: unknown; error?: unknown }) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+        ) {
+          let out = [...rows];
+          if (!ignoreFilters) {
+            for (const [column, value] of filters) out = out.filter((row) => row[column] === value);
+            if (orderColumn) {
+              const column = orderColumn;
+              out.sort((left, right) => {
+                const a = left[column];
+                const b = right[column];
+                if (a === b) return 0;
+                return (Number(a) < Number(b) ? -1 : 1) * (ascending ? 1 : -1);
+              });
+            }
+            if (limit !== null) out = out.slice(0, limit);
+          }
+          return Promise.resolve({ data: out, error: null }).then(onfulfilled, onrejected);
+        },
+      };
+      return query;
+    },
+  };
+}
+
+function storedFixtureData() {
+  return storedQuizFromRows({
+    quizId: 'quiz_demo_1',
+    recordRows: [quizRecordRow()],
+    eventRows: [cardEventRow(5, fixtureSteps()), cardEventRow(6, fixtureMap())],
+    companyId: 'company-a',
+  });
+}
+
+test('ICC-4: the stored quiz record builds the steps column and a walkable map when no card event is stored', () => {
+  const steps = quizStepsFromDraft(storedDraftBody(), 'quiz_demo_1', 2);
+  assert.ok(steps);
+  assert.deepEqual(quizStepsSchema.parse(steps), steps);
+  assert.equal(steps?.revision, 2);
+  assert.equal(steps?.frame.frame_page, 'quiz_demo_1:frame');
+  assert.deepEqual(steps?.steps.map((step) => step.step_id), ['step_1', 'step_2']);
+  assert.deepEqual(steps?.steps.map((step) => step.step_name), ['Question one', 'Question two']);
+  assert.equal(steps?.steps[0].preview_page, 'quiz_demo_1:step_1');
+
+  const map = quizMapFromDraft(storedDraftBody(), 'quiz_demo_1');
+  assert.ok(map);
+  assert.deepEqual(mapSchema.parse(map), map);
+  assert.deepEqual(map?.boxes.map((box) => box.box_name), [
+    'Question one',
+    'Question two',
+    'Audience page: solo owners',
+    'Default page: main',
+  ]);
+  assert.deepEqual(map?.connections.map((connection) => connection.label), [
+    'Always',
+    'Answer: Always',
+    'Answer: Not yet',
+  ]);
+
+  const paths = walkAllPaths(steps, map);
+  assert.equal(paths.length, 2, 'every derived answer path can be walked');
+  assert.deepEqual(paths.map((path) => path.end_name).sort(), ['Audience page: solo owners', 'Default page: main']);
+  assert.equal(previewStartBox(steps, map), 'step:step_1');
+  assert.equal(previewIsEnd(steps, map, 'audience:solo'), true);
+  assert.equal(previewEndName(steps, map, 'audience:solo'), 'Audience page: solo owners');
+  assert.equal(previewIsEnd(steps, map, 'step:step_2'), false);
+
+  const previews = previewsFromDraft(storedDraftBody());
+  assert.equal(previews?.['quiz_demo_1:frame'], '<h1>Frame</h1>');
+  assert.equal(previews?.['quiz_demo_1:step_1'], '<h2>Question one</h2>');
+  assert.equal(previewsFromDraft({ previews: { frame: { preview_page: 'quiz_demo_1:frame', file: 'quiz-view/q/frame/r2.html' } } }), null);
+
+  assert.deepEqual(draftFromDraft(storedDraftBody()), { offered: true });
+  const blocked = draftFromDraft({
+    ...storedDraftBody(),
+    publish_blocked: true,
+    placeholder_words: [{ step_id: 'step_1', field: 'question 1', words: 'to be written' }],
+  });
+  assert.equal(blocked.offered, false);
+  assert.ok((blocked.placeholder_words ?? []).some((line) => line.includes('question 1') && line.includes(PLACEHOLDER_MARK)));
+});
+
+test('ICC-4: stored quiz_steps and map card events win and rows of another company are refused', () => {
+  const steps = fixtureSteps();
+  const map = fixtureMap();
+  const events = [cardEventRow(5, steps), cardEventRow(6, map)];
+  assert.deepEqual(storedQuizStepsFromEvents(events, 'quiz_demo_1', 'company-a'), steps);
+  assert.deepEqual(storedQuizMapFromEvents(events, 'quiz_demo_1', 'company-a'), map);
+  assert.equal(storedQuizStepsFromEvents(events, 'quiz_demo_1', 'company-b'), null);
+  assert.equal(storedQuizMapFromEvents(events, 'quiz_demo_1', 'company-b'), null);
+
+  const data = storedFixtureData();
+  assert.ok(data);
+  assert.deepEqual(data?.initial_steps, steps);
+  assert.deepEqual(data?.initial_map, map);
+  assert.equal(data?.previews?.['quiz_demo_1:step_1'], '<h2>Question one</h2>');
+  assert.equal(data?.campaign_run_id, 'run_demo_1');
+
+  const fallback = storedQuizFromRows({
+    quizId: 'quiz_demo_1',
+    recordRows: [quizRecordRow()],
+    eventRows: [],
+    companyId: 'company-a',
+  });
+  assert.ok(fallback?.initial_steps);
+  assert.ok(fallback?.initial_map);
+  assert.equal(fallback?.initial_steps?.steps.length, 2);
+
+  assert.equal(
+    storedQuizFromRows({ quizId: 'quiz_demo_1', recordRows: [quizRecordRow('company-b')], eventRows: [], companyId: 'company-a' }),
+    null,
+  );
+});
+
+test('ICC-4: readStoredQuiz reads the latest quiz record and its events for the company only', async () => {
+  const client = fakeQuizDb(
+    {
+      records: [quizRecordRow('company-a', 2), quizRecordRow('company-b', 5)],
+      events: [cardEventRow(9, fixtureSteps(), 'company-b'), cardEventRow(6, fixtureMap()), cardEventRow(5, fixtureSteps())],
+    },
+    true,
+  );
+  const data = await readStoredQuiz(client, 'company-a', 'quiz_demo_1');
+  assert.ok(data);
+  assert.deepEqual(data?.initial_steps, fixtureSteps());
+  assert.deepEqual(data?.initial_map, fixtureMap());
+  assert.equal(await readStoredQuiz(client, 'company-c', 'quiz_demo_1'), null);
+  assert.equal(await readStoredQuiz(client, 'company-a', 'bad/id'), null);
+
+  const failing: QuizDbClient = {
+    from() {
+      const query = {
+        select: () => query,
+        eq: () => query,
+        order: () => query,
+        limit: () => query,
+        then<TResult1 = { data?: unknown; error?: unknown }, TResult2 = never>(
+          onfulfilled?: ((value: { data?: unknown; error?: unknown }) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+        ) {
+          return Promise.resolve({ data: null, error: { message: 'refused' } }).then(onfulfilled, onrejected);
+        },
+      };
+      return query;
+    },
+  };
+  assert.equal(await readStoredQuiz(failing, 'company-a', 'quiz_demo_1'), null);
+});
+
+test('ICC-4: GET /q/:quiz/steps returns stored steps and map; POST handles read commands and refuses changes', async () => {
+  const data = storedFixtureData();
+  assert.ok(data);
+  const claims = {
+    company_id: 'company-a',
+    owner_id: 'company-a',
+    role: 'owner' as const,
+    expires_at: '2026-12-24T00:00:00Z',
+    app_on: true,
+  };
+  const calls: string[] = [];
+  const deps: QuizRouteDeps = {
+    verifier: {
+      verify: async (token) =>
+        token === 'good-token' ? { ok: true, claims } : { ok: false },
+    },
+    readQuiz: async (companyId, quizId) => {
+      calls.push(`${companyId}:${quizId}`);
+      return companyId === 'company-a' && quizId === 'quiz_demo_1' ? data : null;
+    },
+    now: () => new Date(NOW_MS),
+  };
+  const handlers = makeQuizHandlers(() => deps);
+  const context = { params: Promise.resolve({ quiz: 'quiz_demo_1' }) };
+  const url = 'https://app.invalid/q/quiz_demo_1/steps';
+  const authHeaders = { [SESSION_HEADER]: 'good-token' };
+
+  const noSession = await handlers.get(new Request(url), context);
+  assert.equal(noSession.status, 401);
+  const badSession = await handlers.get(new Request(url, { headers: { [SESSION_HEADER]: 'bad-token' } }), context);
+  assert.equal(badSession.status, 401);
+
+  const answer = await handlers.get(new Request(url, { headers: authHeaders }), context);
+  assert.equal(answer.status, 200);
+  const body = (await answer.json()) as { ok: boolean; data: { initial_steps: unknown; initial_map: unknown } };
+  assert.equal(body.ok, true);
+  assert.deepEqual(body.data.initial_steps, fixtureSteps());
+  assert.deepEqual(body.data.initial_map, fixtureMap());
+  assert.ok(calls.includes('company-a:quiz_demo_1'));
+
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie({ token: 'good-token' })}`;
+  const cookieAnswer = await handlers.get(new Request(url, { headers: { cookie } }), context);
+  assert.equal(cookieAnswer.status, 200);
+
+  const unknownQuiz = await handlers.get(
+    new Request('https://app.invalid/q/quiz_other/steps', { headers: authHeaders }),
+    { params: Promise.resolve({ quiz: 'quiz_other' }) },
+  );
+  assert.equal(unknownQuiz.status, 404);
+  const badId = await handlers.get(
+    new Request('https://app.invalid/q/bad%2Fid/steps', { headers: authHeaders }),
+    { params: Promise.resolve({ quiz: 'bad/id' }) },
+  );
+  assert.equal(badId.status, 400);
+
+  const unavailableAnswer = await makeQuizHandlers(() => null).get(
+    new Request(url, { headers: authHeaders }),
+    context,
+  );
+  assert.equal(unavailableAnswer.status, 503);
+
+  const offHandlers = makeQuizHandlers(() => ({
+    ...deps,
+    verifier: { verify: async () => ({ ok: true, claims: { ...claims, app_on: false } }) },
+  }));
+  const offAnswer = await offHandlers.get(new Request(url, { headers: authHeaders }), context);
+  assert.equal(offAnswer.status, 404);
+  assert.equal(((await offAnswer.json()) as { refusal: string }).refusal, 'not_found');
+
+  const post = (payload: unknown) =>
+    handlers.post(
+      new Request(url, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+      context,
+    );
+
+  const mapAnswer = await post({
+    command: { action: 'map.read', inputs: { target: { target_kind: 'quiz', target_id: 'quiz_demo_1' } } },
+  });
+  const mapJson = (await mapAnswer.json()) as { state: string; details: unknown; observed_at: string };
+  assert.equal(mapAnswer.status, 200);
+  assert.equal(mapJson.state, 'done');
+  assert.deepEqual(mapJson.details, fixtureMap());
+  assert.equal(mapJson.observed_at, '2026-12-23T12:00:00Z');
+
+  const stepsAnswer = await post({
+    command: { name: 'quiz.step_pages', input: { page: 'quiz_demo_1', revision: 2 } },
+  });
+  const stepsJson = (await stepsAnswer.json()) as { state: string; details: unknown };
+  assert.equal(stepsJson.state, 'done');
+  assert.deepEqual(stepsJson.details, fixtureSteps());
+
+  const changeAnswer = await post({
+    command: { name: 'quiz.add_step', input: { page: 'quiz_demo_1', revision: 2, block_id: 'step_1' } },
+  });
+  const changeJson = (await changeAnswer.json()) as { state: string; message: string };
+  assert.equal(changeJson.state, 'refused');
+  assert.match(changeJson.message, /needs the quiz engine/);
+
+  const wrongMap = await post({
+    command: { action: 'map.read', inputs: { target: { target_kind: 'quiz', target_id: 'quiz_other' } } },
+  });
+  assert.equal(((await wrongMap.json()) as { state: string }).state, 'refused');
+
+  const companyBody = await post({ company_id: 'company-b', command: { name: 'quiz.step_pages', input: {} } });
+  assert.equal(companyBody.status, 400);
+  const malformed = await post({ command: { nope: true } });
+  assert.equal(malformed.status, 400);
+});
+
+test('ICC-4: the quiz host forwards stored steps, map, previews and run_command; the /q page hands stored data over', async () => {
+  const { steps, previews } = prefixedQuiz();
+  const map = fixtureMap();
+  const html = renderToStaticMarkup(
+    createElement(QuizStepViewHost, {
+      quiz_id: 'quiz_demo_1',
+      initial_steps: steps,
+      initial_map: map,
+      previews,
+      initial_draft: { offered: false, placeholder_words: [`question 1 still carries placeholder words marked "${PLACEHOLDER_MARK}".`] },
+    }),
+  );
+  assert.ok(html.includes('data-screen="quiz"'));
+  assert.ok(html.includes(STEPS_HEADING));
+  assert.ok(html.includes('Question one'));
+  assert.ok(html.includes('data-step-id="step_1"'));
+  assert.ok(html.includes(WORDS_HEADING), 'the stored previews reach the words editor');
+  assert.ok(html.includes(SAVE_WORDS_LABEL));
+  assert.ok(html.includes(PLACEHOLDER_NOTE_PREFIX), 'the stored draft blocks the publish offer');
+  assert.ok(!html.includes(OPENING_QUIZ_LABEL));
+
+  const pageSource = readFileSync(QUIZ_PAGE, 'utf8');
+  assert.ok(pageSource.includes('loadStoredQuizForPage'));
+  for (const prop of [
+    'initial_steps={stored?.initial_steps',
+    'initial_map={stored?.initial_map',
+    'previews={stored?.previews',
+    'initial_draft={stored?.initial_draft',
+    'initial_history={stored?.initial_history',
+  ]) {
+    assert.ok(pageSource.includes(prop), `/q page passes ${prop}`);
+  }
+  const hostSource = readFileSync(join(srcDir, 'app/q/[quiz]/quiz-host.tsx'), 'utf8');
+  for (const piece of ['initial_steps={steps}', 'initial_map={map}', 'run_command={run_command}', '/steps']) {
+    assert.ok(hostSource.includes(piece), `quiz host carries ${piece}`);
+  }
+
+  const element = (await QuizPage({ params: Promise.resolve({ quiz: 'quiz_demo_1' }) })) as unknown as {
+    props: { quiz_id: string; initial_steps: unknown };
+  };
+  assert.equal(element.props.quiz_id, 'quiz_demo_1');
+  assert.equal(element.props.initial_steps, null);
+  const loading = renderToStaticMarkup(element as unknown as ReactNode);
+  assert.ok(loading.includes(OPENING_QUIZ_LABEL));
+});
+
+// ---------------------------------------------------------------------------
+// ICC-4 repair: the host must adopt steps/map that arrive after the first draw.
+// The unit suite has no DOM package, so this small DOM lets react-dom/client
+// mount the host and run its effects in Node.
+// ---------------------------------------------------------------------------
+
+type FakeDocument = FakeNode & {
+  defaultView: Record<string, unknown> | null;
+  documentElement: FakeElement;
+  body: FakeElement;
+  head: FakeElement;
+  activeElement: FakeElement | null;
+  createElement(tag: string): FakeElement;
+  createElementNS(namespace: string, tag: string): FakeElement;
+  createTextNode(text: string): FakeNode;
+  createComment(text: string): FakeNode;
+  createDocumentFragment(): FakeNode;
+};
+
+function makeFakeStyle(): Record<string, unknown> {
+  const style: Record<string, unknown> = {
+    setProperty(name: string, value: string) {
+      style[name] = value;
+    },
+    removeProperty(name: string) {
+      const old = style[name];
+      delete style[name];
+      return old;
+    },
+    getPropertyValue(name: string) {
+      return style[name] ?? '';
+    },
+    cssText: '',
+  };
+  return style;
+}
+
+class FakeNode {
+  ownerDocument: FakeNode | null;
+  nodeType: number;
+  nodeName: string;
+  nodeValue: string | null = null;
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+
+  constructor(ownerDocument: FakeNode | null, nodeType: number, nodeName: string) {
+    this.ownerDocument = ownerDocument;
+    this.nodeType = nodeType;
+    this.nodeName = nodeName;
+  }
+
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+
+  get lastChild(): FakeNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+
+  get nextSibling(): FakeNode | null {
+    const parent = this.parentNode;
+    if (!parent) return null;
+    return parent.childNodes[parent.childNodes.indexOf(this) + 1] ?? null;
+  }
+
+  get previousSibling(): FakeNode | null {
+    const parent = this.parentNode;
+    if (!parent) return null;
+    const index = parent.childNodes.indexOf(this);
+    return index > 0 ? parent.childNodes[index - 1] : null;
+  }
+
+  get firstElementChild(): FakeNode | null {
+    return this.childNodes.find((child) => child.nodeType === 1) ?? null;
+  }
+
+  get children(): FakeNode[] {
+    return this.childNodes.filter((child) => child.nodeType === 1);
+  }
+
+  get childElementCount(): number {
+    return this.children.length;
+  }
+
+  get textContent(): string {
+    if (this.nodeType === 3) return this.nodeValue ?? '';
+    return this.childNodes.map((child) => child.textContent).join('');
+  }
+
+  set textContent(value: string | number | null) {
+    for (const child of this.childNodes) child.parentNode = null;
+    this.childNodes = [];
+    const text = value === null || value === undefined ? '' : String(value);
+    if (text.length > 0) {
+      const node = new FakeNode(this.ownerDocument, 3, '#text');
+      node.nodeValue = text;
+      this.appendChild(node);
+    }
+  }
+
+  get isConnected(): boolean {
+    let node: FakeNode | null = this;
+    while (node) {
+      if (node === this.ownerDocument) return true;
+      node = node.parentNode;
+    }
+    return false;
+  }
+
+  appendChild<T extends FakeNode>(child: T): T {
+    this.insertBefore(child, null);
+    return child;
+  }
+
+  insertBefore<T extends FakeNode>(child: T, before: FakeNode | null): T {
+    if (child.nodeType === 11) {
+      for (const part of [...child.childNodes]) this.insertBefore(part, before);
+      return child;
+    }
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const index = before ? this.childNodes.indexOf(before) : -1;
+    if (index === -1) this.childNodes.push(child);
+    else this.childNodes.splice(index, 0, child);
+    child.parentNode = this;
+    return child;
+  }
+
+  removeChild<T extends FakeNode>(child: T): T {
+    const index = this.childNodes.indexOf(child);
+    if (index >= 0) {
+      this.childNodes.splice(index, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  replaceChild<T extends FakeNode>(next: T, previous: FakeNode): T {
+    this.insertBefore(next, previous);
+    this.removeChild(previous);
+    return next;
+  }
+
+  contains(node: FakeNode | null): boolean {
+    let current = node;
+    while (current) {
+      if (current === this) return true;
+      current = current.parentNode;
+    }
+    return false;
+  }
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  dispatchEvent(): boolean {
+    return true;
+  }
+}
+
+class FakeElement extends FakeNode {
+  tagName: string;
+  localName: string;
+  namespaceURI = 'http://www.w3.org/1999/xhtml';
+  attributes = new Map<string, string>();
+  style: Record<string, unknown> = makeFakeStyle();
+  private valueField: string | null = null;
+  private checkedField = false;
+
+  constructor(ownerDocument: FakeNode | null, tagName: string) {
+    super(ownerDocument, 1, tagName.toUpperCase());
+    this.tagName = this.nodeName;
+    this.localName = tagName.toLowerCase();
+  }
+
+  setAttribute(name: string, value: unknown): void {
+    this.attributes.set(name, String(value));
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.has(name) ? this.attributes.get(name)! : null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name);
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  setAttributeNS(_namespace: string, name: string, value: unknown): void {
+    this.setAttribute(name, value);
+  }
+
+  removeAttributeNS(_namespace: string, name: string): void {
+    this.removeAttribute(name);
+  }
+
+  get className(): string {
+    return this.getAttribute('class') ?? '';
+  }
+
+  set className(value: string) {
+    this.setAttribute('class', value);
+  }
+
+  get id(): string {
+    return this.getAttribute('id') ?? '';
+  }
+
+  set id(value: string) {
+    this.setAttribute('id', value);
+  }
+
+  get value(): string {
+    return this.valueField ?? this.getAttribute('value') ?? '';
+  }
+
+  set value(value: string) {
+    this.valueField = String(value);
+  }
+
+  get checked(): boolean {
+    return this.checkedField;
+  }
+
+  set checked(value: boolean) {
+    this.checkedField = Boolean(value);
+  }
+
+  get disabled(): boolean {
+    return this.attributes.has('disabled');
+  }
+
+  set disabled(value: boolean) {
+    if (value) this.setAttribute('disabled', '');
+    else this.removeAttribute('disabled');
+  }
+
+  get type(): string {
+    return this.getAttribute('type') ?? '';
+  }
+
+  set type(value: string) {
+    this.setAttribute('type', value);
+  }
+
+  get href(): string {
+    return this.getAttribute('href') ?? '';
+  }
+
+  set href(value: string) {
+    this.setAttribute('href', value);
+  }
+
+  get src(): string {
+    return this.getAttribute('src') ?? '';
+  }
+
+  set src(value: string) {
+    this.setAttribute('src', value);
+  }
+
+  get srcDoc(): string {
+    return this.getAttribute('srcdoc') ?? '';
+  }
+
+  set srcDoc(value: string) {
+    this.setAttribute('srcdoc', value);
+  }
+
+  get srcdoc(): string {
+    return this.getAttribute('srcdoc') ?? '';
+  }
+
+  set srcdoc(value: string) {
+    this.setAttribute('srcdoc', value);
+  }
+
+  get title(): string {
+    return this.getAttribute('title') ?? '';
+  }
+
+  set title(value: string) {
+    this.setAttribute('title', value);
+  }
+
+  get contentWindow(): null {
+    return null;
+  }
+
+  focus(): void {}
+  blur(): void {}
+  click(): void {}
+}
+
+function installFakeDom(): { document: FakeDocument; window: Record<string, unknown> } {
+  const document = new FakeNode(null, 9, '#document') as FakeDocument;
+  document.ownerDocument = document;
+  document.documentElement = new FakeElement(document, 'html');
+  document.body = new FakeElement(document, 'body');
+  document.head = new FakeElement(document, 'head');
+  document.documentElement.appendChild(document.head);
+  document.documentElement.appendChild(document.body);
+  document.appendChild(document.documentElement);
+  document.activeElement = document.body;
+  document.createElement = (tag) => new FakeElement(document, tag);
+  document.createElementNS = (_namespace, tag) => new FakeElement(document, tag);
+  document.createTextNode = (text) => {
+    const node = new FakeNode(document, 3, '#text');
+    node.nodeValue = String(text);
+    return node;
+  };
+  document.createComment = (text) => {
+    const node = new FakeNode(document, 8, '#comment');
+    node.nodeValue = String(text);
+    return node;
+  };
+  document.createDocumentFragment = () => new FakeNode(document, 11, '#document-fragment');
+  const window: Record<string, unknown> = {
+    document,
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {
+      return true;
+    },
+    getComputedStyle: () => makeFakeStyle(),
+    navigator: { userAgent: 'node' },
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+    HTMLIFrameElement: class {},
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
+    HTMLSelectElement: class {},
+    HTMLElement: class {},
+    Element: class {},
+    Node: class {},
+    Document: class {},
+  };
+  document.defaultView = window;
+  return { document, window };
+}
+
+test('ICC-4 repair: a mounted quiz host adopts the fetched steps and still draws server steps on first render', async () => {
+  const { steps } = prefixedQuiz();
+  const map = fixtureMap();
+  const savedFetch = globalThis.fetch;
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const savedDocument = globals.document;
+  const savedWindow = globals.window;
+  const savedActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT;
+  const { document, window } = installFakeDom();
+  globals.document = document;
+  globals.window = window;
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+
+  let releaseSteps: (() => void) | null = null;
+  const stepsGate = new Promise<void>((resolve) => {
+    releaseSteps = resolve;
+  });
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    calls.push(`${init?.method ?? 'GET'} ${url}`);
+    if (url.endsWith('/q/quiz_demo_1/steps')) {
+      await stepsGate;
+      return new Response(JSON.stringify({ ok: true, data: { initial_steps: steps, initial_map: map } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    // Preview loads stay pending: this test is about the steps route only.
+    return new Promise<Response>(() => {});
+  }) as typeof fetch;
+
+  const roots: Array<ReturnType<typeof createRoot>> = [];
+  async function mount(props: Parameters<typeof QuizStepViewHost>[0]): Promise<FakeElement> {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let root: ReturnType<typeof createRoot> | null = null;
+    await act(async () => {
+      root = createRoot(container as unknown as Element);
+      root.render(createElement(QuizStepViewHost, props));
+    });
+    roots.push(root as unknown as ReturnType<typeof createRoot>);
+    return container;
+  }
+
+  try {
+    const stored = await mount({ quiz_id: 'quiz_demo_1', initial_steps: steps, initial_map: map });
+    assert.ok(stored.textContent.includes(STEPS_HEADING), 'server steps draw on the first render');
+    assert.ok(stored.textContent.includes('Question 1'));
+    assert.ok(!stored.textContent.includes(OPENING_QUIZ_LABEL));
+    assert.ok(!calls.some((call) => call.includes('/q/quiz_demo_1/steps')), 'server steps need no steps request');
+
+    const live = await mount({ quiz_id: 'quiz_demo_1' });
+    assert.ok(live.textContent.includes(OPENING_QUIZ_LABEL), 'the loading card shows before the route answers');
+    assert.ok(!live.textContent.includes(STEPS_HEADING));
+    assert.ok(calls.includes('GET /q/quiz_demo_1/steps'), 'the host asks the steps route for the missing steps');
+
+    await act(async () => {
+      releaseSteps?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.ok(!live.textContent.includes(OPENING_QUIZ_LABEL), 'the loading card is replaced once the route answers');
+    assert.ok(live.textContent.includes(STEPS_HEADING), 'the fetched steps are drawn');
+    assert.ok(live.textContent.includes('Question 1'), 'the fetched step card is drawn');
+  } finally {
+    for (const root of roots) {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    globalThis.fetch = savedFetch;
+    if (savedDocument === undefined) delete globals.document;
+    else globals.document = savedDocument;
+    if (savedWindow === undefined) delete globals.window;
+    else globals.window = savedWindow;
+    if (savedActEnvironment === undefined) delete globals.IS_REACT_ACT_ENVIRONMENT;
+    else globals.IS_REACT_ACT_ENVIRONMENT = savedActEnvironment;
+  }
 });
