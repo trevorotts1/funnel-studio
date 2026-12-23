@@ -28,6 +28,14 @@ export function splitEmbedPath(pathname: string): { path: string; embed: boolean
   return { path: clean, embed: false };
 }
 
+// The address of an app link inside the framed entry: '/embed' keeps every
+// click on the one framed page so the in-memory session is never lost to a
+// full page load.
+export function frameHref(href: string, embed: boolean): string {
+  if (!embed) return href;
+  return href === '/' ? '/embed' : `/embed${href}`;
+}
+
 export function normalizePath(input: string | null | undefined): string {
   let path = (input ?? '/').split('?')[0].split('#')[0];
   if (!path.startsWith('/')) path = `/${path}`;
