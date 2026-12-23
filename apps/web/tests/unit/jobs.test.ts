@@ -1,0 +1,757 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  DAILY_LIMIT_LINE,
+  DEFAULT_GLOBAL_SANDBOX_CAP,
+  REASON_FIRST_HEAVY,
+  REASON_FREE_BUILDER,
+  REASON_PICKED_UP,
+  connectJobRunner,
+  createInMemoryJobStore,
+  createJob,
+  currentJobRunner,
+  defaultTimedEngineSchedule,
+  easternDay,
+  finishJob,
+  heartbeatJob,
+  keeperRun,
+  requestJobStop,
+  resumeWaitingJob,
+  timedEngineRequestKey,
+  toJobState,
+  utcSeconds,
+  type InMemoryJobStore,
+  type JobOutcome,
+  type JobRow,
+  type JobRunContext,
+  type JobRunner,
+  type KeeperDeps,
+  type TimedEngineSchedule,
+} from '../../src/lib/jobs';
+import { createKeeperHandler, isVercelScheduler } from '../../src/app/api/keeper/route';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '../../../..');
+const migrationSql = readFileSync(join(repoRoot, 'supabase/migrations/0003_jobs.sql'), 'utf8');
+const vercelConfig = JSON.parse(readFileSync(join(repoRoot, 'apps/web/vercel.json'), 'utf8')) as {
+  crons: Array<{ path: string; schedule: string }>;
+};
+
+const T0 = new Date('2026-12-23T05:00:00Z');
+const at = (seconds: number): Date => new Date(T0.getTime() + seconds * 1000);
+const A = 'company_demo_a';
+const B = 'company_demo_b';
+const C = 'company_demo_c';
+const D = 'company_demo_d';
+const E = 'company_demo_e';
+
+function keeper(
+  store: InMemoryJobStore,
+  runner: JobRunner,
+  extra: Partial<KeeperDeps> = {},
+  nowSeconds = 0,
+): KeeperDeps {
+  return {
+    store,
+    runner,
+    timedEngine: false,
+    now: () => at(nowSeconds),
+    ...extra,
+  };
+}
+
+const doneRunner = (log: string[] = []): JobRunner => async (job) => {
+  log.push(job.job_id);
+  return { state: 'done' };
+};
+
+async function seedQueued(
+  store: InMemoryJobStore,
+  companyId: string,
+  kind: JobRow['kind'],
+  requestKey: string,
+  nowSeconds = 0,
+  extra: { run_id?: string; chat_id?: string; payload?: Record<string, unknown> } = {},
+): Promise<JobRow> {
+  const { job } = await createJob(
+    store,
+    {
+      company_id: companyId,
+      kind,
+      request_key: requestKey,
+      run_id: extra.run_id ?? null,
+      chat_id: extra.chat_id ?? null,
+      payload: extra.payload,
+    },
+    at(nowSeconds),
+  );
+  return job;
+}
+
+async function seedRunning(
+  store: InMemoryJobStore,
+  companyId: string,
+  kind: JobRow['kind'],
+  requestKey: string,
+  nowSeconds = 0,
+  leaseSeconds = 90,
+  extra: { run_id?: string; attempts?: number } = {},
+): Promise<JobRow> {
+  const job = await seedQueued(store, companyId, kind, requestKey, nowSeconds, { run_id: extra.run_id });
+  const now = at(nowSeconds);
+  const claimed = await store.claimQueued(
+    job.job_id,
+    companyId,
+    0,
+    utcSeconds(now),
+    utcSeconds(new Date(now.getTime() + leaseSeconds * 1000)),
+    null,
+  );
+  assert.ok(claimed, 'seeded job was claimed');
+  if (extra.attempts && extra.attempts > 1) {
+    await store.transition(
+      job.job_id,
+      { company_id: companyId, state: 'running', attempts: 1 },
+      { attempts: extra.attempts },
+    );
+  }
+  return (await store.getJob(job.job_id)) as JobRow;
+}
+
+function schedulerRequest(
+  headers: Record<string, string>,
+  url = 'https://studio.example.test/api/keeper',
+): Request {
+  return new Request(url, { method: 'POST', headers });
+}
+
+// ---------------------------------------------------------------------------
+// F98-A1 — two keepers running at the same moment start a job once.
+// ---------------------------------------------------------------------------
+
+test('F98-A1: two keepers at the same moment start one job once', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedQueued(store, A, 'light', 'req_f98_a1', 0);
+  let starts = 0;
+  let active = 0;
+  let maxActive = 0;
+  const runner: JobRunner = async () => {
+    starts += 1;
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 15));
+    active -= 1;
+    return { state: 'done' };
+  };
+
+  const [first, second] = await Promise.all([
+    keeperRun(keeper(store, runner, {}, 1)),
+    keeperRun(keeper(store, runner, {}, 1)),
+  ]);
+
+  assert.equal(starts, 1, 'the stand-in engine ran the job once');
+  assert.equal(maxActive, 1, 'never two attempts at once');
+  assert.equal(first.started.length + second.started.length, 1, 'only one keeper reported it started');
+  const started = [...first.started, ...second.started][0];
+  assert.equal(started.job_id, job.job_id);
+  assert.equal(started.state, 'done');
+
+  const final = (await store.getJob(job.job_id)) as JobRow;
+  assert.equal(final.state, 'done');
+  assert.equal(final.attempts, 1, 'claimed once');
+  assert.equal(final.lease_expires_at, null);
+  assert.equal(toJobState(final).state, 'done');
+});
+
+// ---------------------------------------------------------------------------
+// F98-A2 — a job whose heartbeat stopped is taken back within two keeper runs
+// and carried on from stored Results; no finished step runs twice.
+// ---------------------------------------------------------------------------
+
+class StandInEngine {
+  readonly finished = new Map<string, string[]>();
+  readonly stepRuns: string[] = [];
+  readonly attemptsSeen: number[] = [];
+  readonly reasonsSeen: Array<string | null> = [];
+  readonly steps = ['step_1', 'step_2', 'step_3'];
+
+  constructor(initial: Record<string, string[]> = {}) {
+    for (const [key, steps] of Object.entries(initial)) this.finished.set(key, [...steps]);
+  }
+
+  runner: JobRunner = async (job: JobRow, ctx: JobRunContext): Promise<JobOutcome> => {
+    const key = job.run_id ?? job.job_id;
+    const done = new Set(this.finished.get(key) ?? []);
+    this.attemptsSeen.push(job.attempts);
+    this.reasonsSeen.push(job.reason);
+    for (const step of this.steps) {
+      if (done.has(step)) continue;
+      this.stepRuns.push(`${step}:attempt_${job.attempts}`);
+      done.add(step);
+      this.finished.set(key, [...done]);
+      await ctx.heartbeat();
+    }
+    return { state: 'done' };
+  };
+}
+
+test('F98-A2: a stopped heartbeat is taken back within two keeper runs and finished steps never run twice', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const runId = 'run_demo_a2';
+  const job = await seedRunning(store, A, 'heavy', 'req_f98_a2', 0, 90, { run_id: runId });
+  // The worker died after writing the first step's stored Result at T0.
+  const engine = new StandInEngine({ [runId]: ['step_1'] });
+  engine.stepRuns.push('step_1:attempt_1');
+
+  // First keeper run 60 seconds later: lease still alive, nothing taken back.
+  const run1 = await keeperRun(keeper(store, engine.runner, {}, 60));
+  assert.deepEqual(run1.reclaimed, [], 'a live lease is not taken back');
+  assert.equal(engine.attemptsSeen.length, 0, 'no second attempt while the lease lives');
+  const stillRunning = (await store.getJob(job.job_id)) as JobRow;
+  assert.equal(stillRunning.state, 'running');
+  assert.equal(stillRunning.attempts, 1);
+
+  // Second keeper run 120 seconds after the last heartbeat: lease expired.
+  const run2 = await keeperRun(keeper(store, engine.runner, {}, 120));
+  assert.deepEqual(run2.reclaimed, [job.job_id], 'taken back within two keeper runs');
+  assert.equal(run2.started.length, 1);
+  assert.equal(run2.started[0].state, 'done');
+  assert.deepEqual(engine.attemptsSeen, [2], 'a second attempt ran the job');
+  assert.deepEqual(engine.reasonsSeen, [REASON_PICKED_UP], 'the pickup is shown in words');
+  assert.deepEqual(engine.stepRuns, ['step_1:attempt_1', 'step_2:attempt_2', 'step_3:attempt_2']);
+
+  const finished = (await store.getJob(job.job_id)) as JobRow;
+  assert.equal(finished.state, 'done');
+  assert.equal(finished.attempts, 2);
+  assert.equal(finished.lease_expires_at, null);
+  const counts = new Map<string, number>();
+  for (const entry of engine.stepRuns) {
+    const step = entry.split(':')[0];
+    counts.set(step, (counts.get(step) ?? 0) + 1);
+  }
+  for (const step of engine.steps) {
+    assert.equal(counts.get(step), 1, `${step} ran exactly once across attempts`);
+  }
+  assert.equal(store.heartbeatsFor(job.job_id).length, 2, 'each finished step wrote a heartbeat');
+});
+
+test('F98-A2: a late heartbeat from a lost attempt renews nothing', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedRunning(store, A, 'heavy', 'req_f98_hb', 0);
+  const renewed = await heartbeatJob(store, job.job_id, A, job.attempts, { now: () => at(30), leaseSeconds: 90 });
+  assert.ok(renewed);
+  assert.equal(renewed.heartbeat_at, utcSeconds(at(30)));
+  assert.equal(renewed.lease_expires_at, utcSeconds(at(120)));
+  assert.equal(store.heartbeatsFor(job.job_id).length, 1);
+  const stale = await heartbeatJob(store, job.job_id, A, job.attempts + 1, { now: () => at(40), leaseSeconds: 90 });
+  assert.equal(stale, null, 'a different attempt cannot renew the lease');
+});
+
+// ---------------------------------------------------------------------------
+// F98-A3 — a second heavy job for the same company waits; a talking-only turn
+// is answered while a heavy job runs.
+// ---------------------------------------------------------------------------
+
+test('F98-A3: second heavy job waits for the first, and a turn is answered while the heavy job runs', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const launched: string[] = [];
+  const firstHeavy = await seedQueued(store, A, 'heavy', 'req_f98_heavy_1', 0, { run_id: 'run_h1' });
+  const startFirst = await keeperRun(
+    keeper(store, async (job) => {
+      launched.push(job.job_id);
+      return { state: 'running' };
+    }, {}, 1),
+  );
+  assert.deepEqual(startFirst.started.map((entry) => entry.job_id), [firstHeavy.job_id]);
+  assert.equal((await store.getJob(firstHeavy.job_id))?.state, 'running');
+
+  const secondHeavy = await seedQueued(store, A, 'heavy', 'req_f98_heavy_2', 2, { run_id: 'run_h2' });
+  const turn = await seedQueued(store, A, 'turn', 'req_f98_turn', 3, { chat_id: 'chat_demo_a' });
+  const answered: string[] = [];
+  const run = await keeperRun(
+    keeper(store, async (job) => {
+      answered.push(job.kind);
+      return { state: 'done' };
+    }, {}, 5),
+  );
+
+  assert.deepEqual(run.started.map((entry) => entry.job_id), [turn.job_id], 'only the talking turn started');
+  assert.deepEqual(run.started.map((entry) => entry.kind), ['turn']);
+  assert.deepEqual(answered, ['turn'], 'the turning-only turn was answered while heavy ran');
+  const waitingEntry = run.waiting.find((entry) => entry.job_id === secondHeavy.job_id);
+  assert.ok(waitingEntry, 'the second heavy job is reported waiting');
+  assert.equal(waitingEntry.reason, REASON_FIRST_HEAVY);
+  assert.equal(waitingEntry.reason, 'waiting for the first to finish');
+
+  const waited = (await store.getJob(secondHeavy.job_id)) as JobRow;
+  assert.equal(waited.state, 'queued', 'a cap wait stays queued (the contract has no waiting_on value for a slot)');
+  assert.equal(waited.reason, 'waiting for the first to finish');
+  assert.equal(waited.waiting_on, null);
+  assert.equal(waited.attempts, 0, 'never claimed');
+  assert.equal((await store.getJob(turn.job_id))?.state, 'done');
+  assert.equal((await store.getJob(firstHeavy.job_id))?.state, 'running', 'the first heavy job was not disturbed');
+
+  // Once the first heavy finishes, the second heavy starts on a later run.
+  const finished = await finishJob(store, firstHeavy.job_id, A, 1, { state: 'done' }, { now: at(10) });
+  assert.equal(finished?.state, 'done');
+  const next = await keeperRun(keeper(store, async (job) => ({ state: 'done' }), {}, 20));
+  assert.deepEqual(next.started.map((entry) => entry.job_id), [secondHeavy.job_id]);
+  assert.equal((await store.getJob(secondHeavy.job_id))?.state, 'done');
+  assert.equal((await store.getJob(secondHeavy.job_id))?.attempts, 1);
+});
+
+test('F98-A3: a heavy job waiting on approval still holds its company slot', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const first = await seedQueued(store, A, 'heavy', 'req_f98_appr_1', 0);
+  const run1 = await keeperRun(
+    keeper(store, async () => ({ state: 'waiting', waiting_on: 'approval', reason: 'Waiting for your yes.' }), {}, 1),
+  );
+  assert.equal(run1.started[0].state, 'waiting');
+  assert.equal((await store.getJob(first.job_id))?.state, 'waiting');
+
+  const second = await seedQueued(store, A, 'heavy', 'req_f98_appr_2', 2);
+  const run2 = await keeperRun(keeper(store, doneRunner(), {}, 5));
+  assert.deepEqual(run2.started, []);
+  assert.equal((await store.getJob(second.job_id))?.reason, REASON_FIRST_HEAVY);
+
+  // When the first is resumed (approval decided), it queues and starts first.
+  const resumed = await resumeWaitingJob(store, first.job_id, A, at(10));
+  assert.equal(resumed?.state, 'queued');
+  assert.equal(resumed?.waiting_on, null);
+  const run3 = await keeperRun(
+    keeper(store, async (job) => (job.job_id === first.job_id ? { state: 'running' } : { state: 'done' }), {}, 15),
+  );
+  assert.deepEqual(run3.started.map((entry) => entry.job_id), [first.job_id]);
+  assert.equal((await store.getJob(second.job_id))?.reason, REASON_FIRST_HEAVY, 'the second heavy still waits');
+  await finishJob(store, first.job_id, A, 2, { state: 'done' }, { now: at(20) });
+  const run4 = await keeperRun(keeper(store, doneRunner(), {}, 25));
+  assert.deepEqual(run4.started.map((entry) => entry.job_id), [second.job_id]);
+});
+
+// ---------------------------------------------------------------------------
+// F98-A4 — over the global cap, jobs wait in order and say "waiting for a free
+// builder".
+// ---------------------------------------------------------------------------
+
+test('F98-A4: over the global cap heavy jobs wait in order and say waiting for a free builder', async () => {
+  const store = createInMemoryJobStore({
+    companies: [
+      { company_id: A, app_on: false },
+      { company_id: B, app_on: false },
+      { company_id: C, app_on: false },
+      { company_id: D, app_on: false },
+      { company_id: E, app_on: false },
+    ],
+  });
+  assert.equal(DEFAULT_GLOBAL_SANDBOX_CAP, 10, 'Design 4 default cap is 10 sandboxes');
+  const runningA = await seedRunning(store, A, 'heavy', 'req_f98_cap_a', 0, 600);
+  const runningB = await seedRunning(store, B, 'heavy', 'req_f98_cap_b', 0, 600);
+  const third = await seedQueued(store, C, 'heavy', 'req_f98_cap_c', 1);
+  const fourth = await seedQueued(store, D, 'heavy', 'req_f98_cap_d', 2);
+  const fifth = await seedQueued(store, E, 'heavy', 'req_f98_cap_e', 3);
+
+  let starts = 0;
+  const capped = await keeperRun(
+    keeper(store, async () => {
+      starts += 1;
+      return { state: 'done' };
+    }, { globalSandboxCap: 2 }, 10),
+  );
+  assert.equal(starts, 0, 'no job started over the cap');
+  assert.deepEqual(capped.started, []);
+  assert.deepEqual(capped.waiting.map((entry) => entry.job_id), [third.job_id, fourth.job_id, fifth.job_id]);
+  for (const entry of capped.waiting) assert.equal(entry.reason, 'waiting for a free builder');
+  for (const job of [third, fourth, fifth]) {
+    const stored = (await store.getJob(job.job_id)) as JobRow;
+    assert.equal(stored.state, 'queued');
+    assert.equal(stored.reason, 'waiting for a free builder');
+    assert.equal(stored.waiting_on, null);
+    assert.equal(stored.attempts, 0);
+  }
+
+  // One sandbox frees up; the earliest job starts, the others keep waiting in order.
+  await finishJob(store, runningA.job_id, A, 1, { state: 'done' }, { now: at(15) });
+  const freed = await keeperRun(
+    keeper(store, async (job) => {
+      starts += 1;
+      return job.job_id === third.job_id ? { state: 'running' } : { state: 'done' };
+    }, { globalSandboxCap: 2 }, 20),
+  );
+  assert.equal(starts, 1, 'one job started');
+  assert.deepEqual(freed.started.map((entry) => entry.job_id), [third.job_id], 'the earliest job started first');
+  assert.deepEqual(freed.waiting.map((entry) => entry.job_id), [fourth.job_id, fifth.job_id]);
+  assert.equal((await store.getJob(runningB.job_id))?.state, 'running');
+  assert.equal((await store.getJob(third.job_id))?.state, 'running');
+  assert.equal((await store.getJob(fourth.job_id))?.reason, REASON_FREE_BUILDER);
+  assert.equal((await store.getJob(fifth.job_id))?.reason, REASON_FREE_BUILDER);
+});
+
+test('F98-A4: light and talking jobs do not take sandbox slots', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  await seedRunning(store, A, 'heavy', 'req_f98_slot_heavy', 0, 600);
+  const light = await seedQueued(store, A, 'light', 'req_f98_slot_light', 1);
+  const turn = await seedQueued(store, A, 'turn', 'req_f98_slot_turn', 2, { chat_id: 'chat_demo_a' });
+  const run = await keeperRun(keeper(store, doneRunner(), { globalSandboxCap: 1 }, 5));
+  assert.deepEqual(run.started.map((entry) => entry.job_id), [light.job_id, turn.job_id]);
+});
+
+// ---------------------------------------------------------------------------
+// F98-A5 — the kill switch stops new work and reports "paused", never an error.
+// ---------------------------------------------------------------------------
+
+test('F98-A5: the kill switch stops new work and reports paused, never an error', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: true }] });
+  const queued = await seedQueued(store, A, 'heavy', 'req_f98_pause_q', 0);
+  const running = await seedRunning(store, A, 'heavy', 'req_f98_pause_r', 0, 10);
+  let calls = 0;
+  const run = await keeperRun(
+    keeper(store, async () => {
+      calls += 1;
+      return { state: 'done' };
+    }, { killSwitch: () => true, now: () => at(100) }, 100),
+  );
+  assert.equal(run.status, 'paused');
+  assert.deepEqual(run.started, []);
+  assert.deepEqual(run.reclaimed, []);
+  assert.deepEqual(run.timed_queued, []);
+  assert.equal(calls, 0);
+  assert.equal((await store.getJob(queued.job_id))?.state, 'queued');
+  assert.equal((await store.getJob(running.job_id))?.state, 'running', 'nothing is taken back or stopped while paused');
+  assert.equal((await store.listJobs({ kind: 'light' })).length, 0, 'no timed tick was queued while paused');
+
+  const failingSwitch = await keeperRun(
+    keeper(store, async () => ({ state: 'done' }), {
+      killSwitch: () => {
+        throw new Error('switch unreadable');
+      },
+    }),
+  );
+  assert.equal(failingSwitch.status, 'paused', 'an unreadable switch holds everything paused');
+
+  const handler = createKeeperHandler(keeper(store, async () => ({ state: 'done' }), { killSwitch: () => true }), {
+    schedulerToken: 'cron_secret_test_f98',
+  });
+  const response = await handler(
+    schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer cron_secret_test_f98' }),
+  );
+  assert.equal(response.status, 200, 'paused is a normal answer, not an error');
+  const body = (await response.json()) as { status: string };
+  assert.equal(body.status, 'paused');
+  assert.equal((await store.getJob(queued.job_id))?.state, 'queued');
+});
+
+// ---------------------------------------------------------------------------
+// F98-A6 — a caller who is not Vercel's scheduler cannot run the keeper.
+// ---------------------------------------------------------------------------
+
+test('F98-A6: only Vercel scheduler requests with the cron secret can run the keeper', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedQueued(store, A, 'light', 'req_f98_auth', 0);
+  let runs = 0;
+  const deps = keeper(store, async () => {
+    runs += 1;
+    return { state: 'done' };
+  });
+  const token = 'cron_secret_test_f98';
+  const handler = createKeeperHandler(deps, { schedulerToken: token });
+  const url = 'https://studio.example.test/api/keeper';
+
+  const badRequests: Array<[string, Request]> = [
+    ['no headers', schedulerRequest({}, url)],
+    ['wrong bearer', schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer not-the-secret' }, url)],
+    ['bearer only, no scheduler header', schedulerRequest({ authorization: `Bearer ${token}` }, url)],
+    ['scheduler header not 1', schedulerRequest({ 'x-vercel-cron': '0', authorization: `Bearer ${token}` }, url)],
+    ['empty bearer', schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer ' }, url)],
+    ['another scheme', schedulerRequest({ 'x-vercel-cron': '1', authorization: `Basic ${token}` }, url)],
+    ['secret in query only', schedulerRequest({ 'x-vercel-cron': '1' }, `${url}?secret=${token}`)],
+  ];
+  for (const [label, request] of badRequests) {
+    const response = await handler(request);
+    assert.equal(response.status, 401, `${label} is refused`);
+    const body = (await response.json()) as { error: string };
+    assert.equal(body.error, 'unauthorized');
+  }
+  assert.equal(runs, 0, 'no refused caller ran the keeper');
+  assert.equal((await store.getJob(job.job_id))?.state, 'queued', 'no refused caller touched the job');
+
+  const unconfigured = createKeeperHandler(deps, { schedulerToken: '' });
+  const closed = await unconfigured(
+    schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer anything' }),
+  );
+  assert.equal(closed.status, 401, 'an unset secret admits nobody');
+  assert.equal(isVercelScheduler(schedulerRequest({ 'x-vercel-cron': '1', authorization: `Bearer ${token}` }, url), token), true);
+  assert.equal(isVercelScheduler(schedulerRequest({ 'x-vercel-cron': '1' }, url), token), false);
+
+  const allowed = await handler(
+    schedulerRequest({ 'x-vercel-cron': '1', authorization: `Bearer ${token}` }, url),
+  );
+  assert.equal(allowed.status, 200);
+  const result = (await allowed.json()) as { status: string; started: Array<{ job_id: string }> };
+  assert.equal(result.status, 'ok');
+  assert.equal(runs, 1, 'the scheduler ran the keeper once');
+  assert.deepEqual(result.started.map((entry) => entry.job_id), [job.job_id]);
+});
+
+// ---------------------------------------------------------------------------
+// F98-A7 — one clock for a company with the app on; none for a company with
+// the app off; once per period even with two keepers at the same moment.
+// ---------------------------------------------------------------------------
+
+test('F98-A7: timed engine work is queued once per period for app-on companies with no box present', async () => {
+  const store = createInMemoryJobStore({
+    companies: [
+      { company_id: A, app_on: true },
+      { company_id: B, app_on: false },
+    ],
+  });
+  const dueForAll: TimedEngineSchedule = (companies) =>
+    companies.map((company) => ({ company_id: company.company_id, period_key: '2026-12-23' }));
+  const started: string[] = [];
+  const runner: JobRunner = async (job) => {
+    started.push(job.job_id);
+    return { state: 'done' };
+  };
+
+  const run1 = await keeperRun(keeper(store, runner, { timedEngine: dueForAll }, 0));
+  assert.equal(run1.timed_queued.length, 1, 'one timed job queued for the app-on company');
+  assert.equal(started.length, 1, 'the light job ran once');
+  const all = await store.listJobs({});
+  assert.equal(all.length, 1, 'no job at all was queued for the app-off company');
+  const timed = all[0];
+  assert.equal(timed.company_id, A);
+  assert.equal(timed.kind, 'light');
+  assert.equal(timed.request_key, timedEngineRequestKey('2026-12-23'));
+  assert.equal(timed.payload.engine_tick, true);
+  assert.equal(timed.payload.period_key, '2026-12-23');
+  assert.equal(timed.chat_id, null, 'the tick belongs to no chat and no box');
+
+  // Same period again: the unique request key keeps it to one.
+  const run2 = await keeperRun(keeper(store, runner, { timedEngine: dueForAll }, 10));
+  assert.deepEqual(run2.timed_queued, []);
+  assert.equal(started.length, 1, 'a second keeper run in the same period queues nothing');
+  assert.equal((await store.listJobs({})).length, 1);
+
+  // Next period: one new tick.
+  const nextDay: TimedEngineSchedule = (companies) =>
+    companies.map((company) => ({ company_id: company.company_id, period_key: '2026-12-24' }));
+  const run3 = await keeperRun(keeper(store, runner, { timedEngine: nextDay }, 20));
+  assert.equal(run3.timed_queued.length, 1);
+  assert.equal(started.length, 2);
+  const requests = (await store.listJobs({ kind: 'light' })).map((job) => job.request_key).sort();
+  assert.deepEqual(requests, ['engine_tick:2026-12-23', 'engine_tick:2026-12-24']);
+});
+
+test('F98-A7: two keepers at the same moment queue the timed job once', async () => {
+  const store = createInMemoryJobStore({
+    companies: [
+      { company_id: A, app_on: true },
+      { company_id: B, app_on: false },
+    ],
+  });
+  const dueForAll: TimedEngineSchedule = (companies) =>
+    companies.map((company) => ({ company_id: company.company_id, period_key: '2026-12-23' }));
+  let executions = 0;
+  const runner: JobRunner = async () => {
+    executions += 1;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    return { state: 'done' };
+  };
+
+  const [run1, run2] = await Promise.all([
+    keeperRun(keeper(store, runner, { timedEngine: dueForAll }, 0)),
+    keeperRun(keeper(store, runner, { timedEngine: dueForAll }, 0)),
+  ]);
+  const queued = [...run1.timed_queued, ...run2.timed_queued];
+  assert.equal(queued.length, 1, 'the timed job was queued once across both keepers');
+  assert.equal((await store.listJobs({})).length, 1, 'one row only, for the app-on company');
+  assert.equal(executions, 1, 'the light job started once');
+  assert.equal((await store.getJob(queued[0]))?.state, 'done');
+});
+
+test('F98-A7: the default clock uses the Eastern day and skips app-off companies', async () => {
+  const now = new Date('2026-12-23T05:10:00Z'); // 00:10 in New York
+  assert.equal(easternDay(now), '2026-12-23');
+  assert.equal(easternDay(new Date('2026-12-24T04:59:59Z')), '2026-12-23');
+  assert.equal(easternDay(new Date('2026-12-24T05:00:00Z')), '2026-12-24');
+  const due = defaultTimedEngineSchedule(
+    [
+      { company_id: A, app_on: true },
+      { company_id: B, app_on: false },
+    ],
+    now,
+  );
+  assert.deepEqual(due, [{ company_id: A, period_key: '2026-12-23' }]);
+  const store = createInMemoryJobStore({
+    companies: [
+      { company_id: A, app_on: true },
+      { company_id: B, app_on: false },
+    ],
+  });
+  const run = await keeperRun({ store, runner: doneRunner(), now: () => now });
+  assert.equal(run.timed_queued.length, 1);
+  const jobs = await store.listJobs({});
+  assert.deepEqual(jobs.map((job) => [job.company_id, job.request_key]), [[A, 'engine_tick:2026-12-23']]);
+});
+
+// ---------------------------------------------------------------------------
+// Stop, daily limits, payload guard and the tables.
+// ---------------------------------------------------------------------------
+
+test('stop ends a job after its current step and a stopped job is never started again', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const queued = await seedQueued(store, A, 'light', 'req_stop_q', 0);
+  const stoppedQueued = await requestJobStop(store, queued.job_id, A, at(1));
+  assert.equal(stoppedQueued?.state, 'stopped');
+  let calls = 0;
+  await keeperRun(keeper(store, async () => {
+    calls += 1;
+    return { state: 'done' };
+  }, {}, 2));
+  assert.equal(calls, 0, 'a queued stopped job never starts');
+
+  const running = await seedRunning(store, A, 'heavy', 'req_stop_r', 0, 10);
+  const marked = await requestJobStop(store, running.job_id, A, at(2));
+  assert.equal(marked?.state, 'running', 'a running job keeps running for its current step');
+  assert.equal(marked?.stop_requested, true);
+
+  const run = await keeperRun(keeper(store, doneRunner(), {}, 100));
+  assert.deepEqual(run.stopped, [running.job_id], 'an expired stopped job is ended, not restarted');
+  assert.deepEqual(run.started, [], 'a stopped job is not started again');
+  assert.equal((await store.getJob(running.job_id))?.state, 'stopped');
+
+  const running2 = await seedRunning(store, A, 'heavy', 'req_stop_r2', 120, 10);
+  await requestJobStop(store, running2.job_id, A, at(125));
+  const run2 = await keeperRun(keeper(store, doneRunner(), {}, 300));
+  assert.deepEqual(run2.reclaimed, [], 'a stopped running job is not carried on');
+  assert.deepEqual(run2.stopped, [running2.job_id]);
+  assert.equal((await store.getJob(running2.job_id))?.state, 'stopped');
+
+  // Stop while the lease is alive: the runner ends it after its current step.
+  const current = await seedQueued(store, A, 'light', 'req_stop_r3', 310);
+  const stopDuring: JobRunner = async (job, ctx) => {
+    assert.equal(await ctx.shouldStop(), false, 'not stopped before the step');
+    await requestJobStop(store, job.job_id, A, at(311));
+    assert.equal(await ctx.shouldStop(), true, 'stop is seen after the current step');
+    return { state: 'stopped' };
+  };
+  const run3 = await keeperRun(keeper(store, stopDuring, {}, 320));
+  assert.deepEqual(run3.started, [{ job_id: current.job_id, kind: 'light', state: 'stopped' }]);
+  assert.equal((await store.getJob(current.job_id))?.state, 'stopped');
+});
+
+test('daily caps stop a company\'s new jobs with the plain line and leave another company working', async () => {
+  const store = createInMemoryJobStore({
+    companies: [
+      { company_id: A, app_on: false },
+      { company_id: B, app_on: false },
+    ],
+  });
+  const a1 = await seedQueued(store, A, 'light', 'req_day_a1', 0);
+  const a2 = await seedQueued(store, A, 'light', 'req_day_a2', 1);
+  const b1 = await seedQueued(store, B, 'light', 'req_day_b1', 2);
+  const run = await keeperRun(
+    keeper(store, doneRunner(), { dailyCaps: (companyId) => (companyId === A ? { jobs: 1 } : null) }, 5),
+  );
+  assert.deepEqual(run.started.map((entry) => entry.job_id), [a1.job_id, b1.job_id]);
+  assert.equal((await store.getJob(a1.job_id))?.state, 'done');
+  assert.equal((await store.getJob(b1.job_id))?.state, 'done');
+  const capped = (await store.getJob(a2.job_id)) as JobRow;
+  assert.equal(capped.state, 'queued');
+  assert.equal(capped.reason, DAILY_LIMIT_LINE);
+  assert.equal(capped.reason, "You have reached today's limit. It resets at midnight Eastern.");
+  assert.equal((await store.getDailyUsage(A, easternDay(at(5)))).jobs_started, 1);
+  assert.equal((await store.getDailyUsage(B, easternDay(at(5)))).jobs_started, 1);
+});
+
+test('a job payload refuses secret-like keys, non-JSON values and oversize contents', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  await assert.rejects(
+    () => createJob(store, { company_id: A, kind: 'turn', request_key: 'req_bad_secret', payload: { api_key: 'x' } }, T0),
+    /looks like a secret/,
+  );
+  await assert.rejects(
+    () => createJob(store, { company_id: A, kind: 'turn', request_key: 'req_bad_big', payload: { words: 'x'.repeat(70000) } }, T0),
+    /too big/,
+  );
+  await assert.rejects(
+    () => createJob(store, { company_id: A, kind: 'turn', request_key: 'req_bad_fun', payload: { fn: () => 1 as unknown } }, T0),
+    /JSON values/,
+  );
+  await assert.rejects(
+    () => createJob(store, { company_id: A, kind: 'turn', request_key: 'bad key', payload: {} }, T0),
+    /opaque id/,
+  );
+});
+
+function tableBodies(sql: string): Map<string, string> {
+  const found = new Map<string, string>();
+  const re = /create\s+table\s+if\s+not\s+exists\s+public\.([a-z_][a-z0-9_]*)\s*\(([\s\S]*?)\n\);/gi;
+  for (const match of sql.matchAll(re)) found.set(match[1], match[2]);
+  return found;
+}
+
+test('0003_jobs.sql: every new table has company_id, row rules and a company policy in the same file', () => {
+  const bodies = tableBodies(migrationSql);
+  const expected = ['daily_usage', 'job_heartbeats', 'jobs'];
+  assert.deepEqual([...bodies.keys()].sort(), expected, 'exactly the three Design 10 work tables');
+  assert.equal((migrationSql.match(/create\s+table\s+if\s+not\s+exists/gi) ?? []).length, expected.length);
+  const forbidden =
+    /(^|_)(token|password|passwd|secret|credential|authorization|cookie|email|e_mail|phone|mobile|first_name|last_name|full_name|owner_name|user_name|api_key|access_token|refresh_token|private_key)(_|$)/i;
+  for (const [table, body] of bodies) {
+    assert.match(body, /^\s*company_id uuid not null references public\.companies\(company_id\)/m, `${table} carries company_id`);
+    assert.match(migrationSql, new RegExp(`alter table public\\.${table} enable row level security;`), `${table} RLS on`);
+    assert.match(
+      migrationSql,
+      new RegExp(`tablename = '${table}' and policyname = '${table}_company_isolation'`),
+      `${table} policy guarded`,
+    );
+    assert.match(
+      migrationSql,
+      new RegExp(
+        `create policy ${table}_company_isolation on public\\.${table} for all to authenticated using \\(company_id = public\\.app_company_id\\(\\)\\) with check \\(company_id = public\\.app_company_id\\(\\)\\)`,
+      ),
+      `${table} company isolation policy`,
+    );
+    assert.match(
+      migrationSql,
+      new RegExp(`grant select, insert, update, delete on public\\.${table} to authenticated;`),
+      `${table} grant`,
+    );
+    const columnLines = body
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line && !/^(unique|foreign|check|constraint)\b/i.test(line));
+    for (const line of columnLines) {
+      const name = /^([a-z_][a-z0-9_]*)\b/i.exec(line)?.[1] ?? '';
+      assert.equal(forbidden.test(name), false, `${table}.${name} is not a secret, name or contact detail`);
+    }
+  }
+  const jobs = bodies.get('jobs') ?? '';
+  assert.match(jobs, /unique \(company_id, request_key\)/, 'one job per company and request key');
+  assert.match(jobs, /unique \(id, company_id\)/);
+  assert.match(jobs, /state text not null default 'queued' check \(state in \('queued', 'running', 'waiting', 'done', 'failed', 'stopped'\)\)/);
+  assert.match(jobs, /check \(\(state = 'waiting'\) = \(waiting_on is not null\)\)/);
+  assert.match(jobs, /payload jsonb not null default '\{\}'::jsonb/);
+  assert.match(jobs, /stop_requested boolean not null default false/);
+  assert.match(migrationSql, /create or replace function public\.app_heartbeat_job\(/);
+  assert.match(migrationSql, /create or replace function public\.app_bump_daily_usage\(/);
+  assert.doesNotMatch(migrationSql, /\bcreate index\s+(?!if not exists)/i, 'indexes are safe to apply twice');
+  assert.doesNotMatch(migrationSql, /\bcreate table\s+(?!if not exists)/i, 'tables are safe to apply twice');
+});
+
+test('vercel.json schedules the keeper every minute and nothing else', () => {
+  assert.deepEqual(vercelConfig.crons, [{ path: '/api/keeper', schedule: '* * * * *' }]);
+});
+
+test('the keeper route takes the runner its engine pieces connect', () => {
+  const runner = doneRunner();
+  assert.equal(currentJobRunner(), null);
+  connectJobRunner(runner);
+  assert.equal(currentJobRunner(), runner);
+  connectJobRunner(null);
+  assert.equal(currentJobRunner(), null);
+});
