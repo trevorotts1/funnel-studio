@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { ReactNode } from 'react';
 import './globals.css';
 import { AppFrameRouter } from '../components/frame/AppFrameRouter';
+import { ChatList } from '../components/chats/ChatList';
 import { TOKEN_CSS } from '../components/ui/tokens';
 
 export const metadata: Metadata = {
@@ -20,7 +21,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en" data-look="dark">
       <body>
         <style id="fs-tokens" dangerouslySetInnerHTML={{ __html: TOKEN_CSS }} />
-        <AppFrameRouter>{children}</AppFrameRouter>
+        <AppFrameRouter slots={{ 'chat-list': <ChatList /> }}>{children}</AppFrameRouter>
       </body>
     </html>
   );

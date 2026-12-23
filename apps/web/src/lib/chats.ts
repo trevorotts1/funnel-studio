@@ -8,6 +8,7 @@
 // signed-in company's rows.
 
 import type { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { chatSchema } from './contract/cloud';
 
 export type ChatRecord = z.infer<typeof chatSchema>;
@@ -183,10 +184,8 @@ function answerError(response: Response, data: ChatApiAnswer | null, fallback: s
 function chatRequest(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  return fetch(path, {
+  return apiFetch(path, {
     method,
-    credentials: 'same-origin',
-    cache: 'no-store',
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
