@@ -827,7 +827,7 @@ test('F94-A1/A2/A3 wall test: both companies, every table, every side, audit pro
     'support_windows', 'access_log', 'secret_reads', 'files',
     'caf_connections', 'model_connections', 'turn_states',
   ]));
-  assert.ok(wallTest.includes('F94-A1 %s session: 22 tables and 2 views'));
+  assert.ok(wallTest.includes('F94-A1 %s session: 25 tables and 2 views'));
 });
 
 test('F94 workflow: runs on pull requests, applies every migration to a throwaway database, no Docker, no failing allowed', () => {
