@@ -179,7 +179,7 @@ const verifier: SessionVerifier = {
   async verify(token) {
     const seat = ({ 'token-a': [A, USER_A], 'token-b': [B, USER_B] } as Record<string, string[]>)[token];
     if (!seat) return { ok: false };
-    return { ok: true, claims: { company_id: seat[0], owner_id: seat[1], role: 'owner', expires_at: '2026-12-23T13:00:00Z' } };
+    return { ok: true, claims: { company_id: seat[0], owner_id: seat[1], role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true } };
   },
 };
 
@@ -378,7 +378,7 @@ function changesWorld() {
 }
 
 const SESSION_A: StoreSession = { companyId: A, userId: USER_A, role: 'owner' };
-const words = (answer: { body: Row }) => answer.body.changes.lines.map((line: Row) => [line.revision, line.by_label, line.what]);
+const words = (answer: { body: Row }) => answer.body.overview.lines.map((line: Row) => [line.revision, line.by_label, line.what]);
 
 test('the changes bar lists page revisions of its chat, and accept is remembered', async () => {
   const { db, call } = changesWorld();
@@ -420,8 +420,8 @@ test('a pending publish approval puts the page\'s changes under "goes live", a d
   };
   db.tables.approvals.push(approval);
   const pending = await call();
-  assert.equal(pending.body.changes.go_live_count, 2, JSON.stringify(pending.body));
-  assert.equal(pending.body.changes.draft_count, 1, 'revision 3 came after the approval');
+  assert.equal(pending.body.overview.go_live_count, 2, JSON.stringify(pending.body));
+  assert.equal(pending.body.overview.draft_count, 1, 'revision 3 came after the approval');
   Object.assign(approval, { status: 'approved', decided_by: { kind: 'owner', id: USER_A }, decided_at: T2, decided_in: 'app' });
   assert.deepEqual(words(await call()).map((line: unknown[]) => line[0]), [3]);
 });
