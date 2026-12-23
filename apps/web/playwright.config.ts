@@ -15,6 +15,9 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: 0,
+  // A shared cause breaks every test: stop early so GitHub prints the errors
+  // instead of cancelling the job at its time limit.
+  maxFailures: process.env.CI ? 10 : 0,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   reporter: [['list']],
