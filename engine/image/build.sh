@@ -4,8 +4,8 @@
 #   engine/image/build.sh <unpacked-pack-dir> <image-ref>
 #
 # The pack is fetched and checked first by F95's fetch_pack.py against
-# engine/pin.json; this script only puts the pack, the runner and the Dockerfile
-# in one build context and hands it to the Vercel Container Registry.
+# engine/pin.json; this script only puts the pack, the host code and the
+# Dockerfile in one build context and hands it to the Vercel Container Registry.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -30,9 +30,11 @@ fi
 context="$(mktemp -d "$TMPDIR/ufa-image-XXXXXX")"
 trap 'rm -rf "$context"' EXIT
 
-mkdir -p "$context/engine/host"
+mkdir "$context/engine"
 cp "$repo_root/engine/image/Dockerfile" "$context/Dockerfile"
-cp -R "$repo_root/engine/host/runner" "$context/engine/host/runner"
+# engine/api/command.py imports fetch_pack.py when it loads.
+cp -R "$repo_root/engine/api" "$repo_root/engine/host" "$repo_root/engine/fetch_pack.py" \
+  "$repo_root/engine/requirements.txt" "$context/engine/"
 cp -R "$pack_dir" "$context/pack"
 
 # Vercel Container Registry (linux/amd64 is what Vercel Sandbox runs).
