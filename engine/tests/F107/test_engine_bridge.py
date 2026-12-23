@@ -310,55 +310,6 @@ class TestEngineApprovalAskCreatesFsRecord(BridgeTestCase):
             self.module.read("", "approval_demo_1")
 
 
-class TestWriteGateYes(BridgeTestCase):
-    """The pinned engine starts no Convert & Flow write until read_for_write_gate gives the owner's current yes."""
-
-    ANSWERS = {"publish": "DRAFT", "reentry": "ONCE"}
-
-    def ask(self, request):
-        result = self.module.handle(engine_command(request=request))
-        self.assertEqual(result["state"], "done", result)
-        return result["details"]["approval_id"]
-
-    def approve(self, approval_id):
-        self.database.anchor.execute(
-            "UPDATE approvals SET status = 'approved', decided_by = ?, decided_at = ?, decided_in = 'app' "
-            "WHERE approval_id = ?", (json.dumps({"kind": "owner", "id": OWNER}), "2026-12-23T12:01:00Z", approval_id))
-
-    def test_an_owners_yes_is_given_with_its_binding_and_the_follow_up_answers(self):
-        request = plan_request(action="follow_up.draft", plan_answers=self.ANSWERS)
-        approval_id = self.ask(request)
-        self.assertEqual(self.module.read(COMPANY_A, approval_id)["request"], request)
-        self.approve(approval_id)
-        yes = self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
-        self.assertEqual((yes["approval_id"], yes["action"], yes["object_key"], yes["scope"]),
-                         (approval_id, "follow_up.draft", RUN, ["publish:DRAFT", "reentry:ONCE"]))
-        self.assertRegex(yes["plan_sha256"], r"^[0-9a-f]{64}$")
-        self.assertIn("Follow-up: only drafted, not switched on; one person can go through it once only.",
-                      self.module.approvals.display(COMPANY_A, approval_id)["lines"])
-
-    def test_no_yes_an_old_yes_and_another_campaign_are_refused(self):
-        approval_id = self.ask(plan_request())
-        with self.assertRaisesRegex(Exception, "pending"):
-            self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
-        self.approve(approval_id)
-        self.assertEqual(self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)["scope"], [])
-        for run, name in (("run_other", approval_id), (RUN, "apr_unknown")):
-            with self.assertRaisesRegex(Exception, "no such approval"):
-                self.module.read_for_write_gate(COMPANY_A, run, name)
-        self.clock.moment = T0 + timedelta(hours=3)
-        with self.assertRaisesRegex(Exception, "expired"):
-            self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
-
-    def test_follow_up_answers_are_checked_and_belong_only_to_a_plan_build(self):
-        for request in (plan_request(plan_answers={"publish": "LIVE", "reentry": "ONCE"}),
-                        plan_request(plan_answers={"publish": "DRAFT"}), plan_request(plan_answers=None),
-                        plan_request(kind="automation_write", plan_answers=self.ANSWERS)):
-            result = self.module.handle(engine_command(request=request))
-            self.assertEqual((result["state"], result["failure_code"]), ("refused", "invalid_input"))
-        self.assertEqual(self.stored_approvals(), [])
-
-
 class FakeEngineStore:
     def __init__(self, host, now):
         self.host, self.now = host, now
@@ -422,6 +373,55 @@ class TestMakeDispatcherWiring(unittest.TestCase):
                 pack_root_path="/unused", dsn="fake://worker", company_id=COMPANY_A, now=Clock(),
             )
         self.assertIsInstance(dispatcher.module_named("approvals"), CloudApprovalsModule)
+
+
+class TestWriteGateYes(BridgeTestCase):
+    """The pinned engine starts no Convert & Flow write until read_for_write_gate gives the owner's current yes."""
+
+    ANSWERS = {"publish": "DRAFT", "reentry": "ONCE"}
+
+    def ask(self, request):
+        result = self.module.handle(engine_command(request=request))
+        self.assertEqual(result["state"], "done", result)
+        return result["details"]["approval_id"]
+
+    def approve(self, approval_id):
+        self.database.anchor.execute(
+            "UPDATE approvals SET status = 'approved', decided_by = ?, decided_at = ?, decided_in = 'app' "
+            "WHERE approval_id = ?", (json.dumps({"kind": "owner", "id": OWNER}), "2026-12-23T12:01:00Z", approval_id))
+
+    def test_an_owners_yes_is_given_with_its_binding_and_the_follow_up_answers(self):
+        request = plan_request(action="follow_up.draft", plan_answers=self.ANSWERS)
+        approval_id = self.ask(request)
+        self.assertEqual(self.module.read(COMPANY_A, approval_id)["request"], request)
+        self.approve(approval_id)
+        yes = self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
+        self.assertEqual((yes["approval_id"], yes["action"], yes["object_key"], yes["scope"]),
+                         (approval_id, "follow_up.draft", RUN, ["publish:DRAFT", "reentry:ONCE"]))
+        self.assertRegex(yes["plan_sha256"], r"^[0-9a-f]{64}$")
+        self.assertIn("Follow-up: only drafted, not switched on; one person can go through it once only.",
+                      self.module.approvals.display(COMPANY_A, approval_id)["lines"])
+
+    def test_no_yes_an_old_yes_and_another_campaign_are_refused(self):
+        approval_id = self.ask(plan_request())
+        with self.assertRaisesRegex(Exception, "pending"):
+            self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
+        self.approve(approval_id)
+        self.assertEqual(self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)["scope"], [])
+        for run, name in (("run_other", approval_id), (RUN, "apr_unknown")):
+            with self.assertRaisesRegex(Exception, "no such approval"):
+                self.module.read_for_write_gate(COMPANY_A, run, name)
+        self.clock.moment = T0 + timedelta(hours=3)
+        with self.assertRaisesRegex(Exception, "expired"):
+            self.module.read_for_write_gate(COMPANY_A, RUN, approval_id)
+
+    def test_follow_up_answers_are_checked_and_belong_only_to_a_plan_build(self):
+        for request in (plan_request(plan_answers={"publish": "LIVE", "reentry": "ONCE"}),
+                        plan_request(plan_answers={"publish": "DRAFT"}), plan_request(plan_answers=None),
+                        plan_request(kind="automation_write", plan_answers=self.ANSWERS)):
+            result = self.module.handle(engine_command(request=request))
+            self.assertEqual((result["state"], result["failure_code"]), ("refused", "invalid_input"))
+        self.assertEqual(self.stored_approvals(), [])
 
 
 class FakeModel:
