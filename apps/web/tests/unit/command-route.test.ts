@@ -87,7 +87,7 @@ test('an unsigned command is 401 and reaches nothing', async () => {
 });
 
 test('a framed command never uses the cookie; a top page may', async () => {
-  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie('session-a')}`;
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie({ token: 'session-a' })}`;
   assert.equal((await send({ command: BLOCK_MAP }, { cookie, 'x-fs-frame': '1' })).status, 401);
   assert.equal(calls.length, 0);
   assert.equal((await send({ command: BLOCK_MAP }, { cookie })).status, 200);
