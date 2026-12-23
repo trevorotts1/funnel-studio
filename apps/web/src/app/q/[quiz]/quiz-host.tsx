@@ -123,9 +123,13 @@ export function QuizStepViewHost({
   const campaignHref = campaign_href ?? fetched?.campaign_href ?? null;
   const convertFlowUrl = convert_and_flow_url ?? fetched?.convert_and_flow_url ?? null;
   const installed = quiz_installed || (fetched?.quiz_installed ?? false);
+  // ICC-4: the reducer reads its initial props once, so a fetched steps or map
+  // arrival must remount the view instead of leaving it on the loading card.
+  const viewKey = `${quiz_id}:${steps ? steps.revision : 'pending'}:${map ? 'map' : 'no-map'}`;
 
   return (
     <QuizStepView
+      key={viewKey}
       quiz_id={quiz_id}
       initial_steps={steps}
       initial_map={map}
