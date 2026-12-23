@@ -407,7 +407,9 @@ export function storedQuizFromRows(input: {
 
   const storedSteps = storedQuizStepsFromEvents(eventRows, quizId, companyId);
   const storedMap = storedQuizMapFromEvents(eventRows, quizId, companyId);
-  const steps = storedSteps ?? quizStepsFromDraft(record.body, quizId, record.revision);
+  // A card from before the latest change names an old revision, and the engine refuses every command on it.
+  const steps =
+    storedSteps?.revision === record.revision ? storedSteps : quizStepsFromDraft(record.body, quizId, record.revision);
   const map = storedMap ?? quizMapFromDraft(record.body, quizId);
   if (!steps && !map) return null;
 

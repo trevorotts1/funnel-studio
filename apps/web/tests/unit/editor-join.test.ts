@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client';
 
 import { makeCommandHandler } from '../../src/app/api/command/route-factory';
 import { EditorHost } from '../../src/app/p/[campaign]/[page]/editor-host';
-import { quizMapFromDraft, quizStepsFromDraft } from '../../src/app/q/[quiz]/quiz-data';
+import { quizMapFromDraft, quizStepsFromDraft, storedQuizFromRows } from '../../src/app/q/[quiz]/quiz-data';
 import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session';
@@ -272,6 +272,40 @@ test('the quiz shows its stored steps, then the engine steps and map, and a chan
   const add = engine.find((command) => command.action === 'quiz.add_step');
   assert.deepEqual(add?.target, { kind: 'quiz', id: QUIZ });
   assert.equal(add?.run_id, RUN);
+});
+
+test('reopened after a change, the quiz shows the changed draft and asks the engine for its revision', async () => {
+  const question = (id: string) => ({ id, question: `Question ${id}` });
+  const before = quizStepsFromDraft({ questions: [question('q1'), question('q2')] }, QUIZ, 1);
+  const draft = { questions: [question('q1'), question('q4'), question('q2')] };
+  const reload = storedQuizFromRows({
+    quizId: QUIZ,
+    recordRows: [{ client_id: COMPANY, record_id: QUIZ, run_id: RUN, revision: 2, body: draft }],
+    eventRows: [{ client_id: COMPANY, run_id: RUN, seq: 1, kind: 'card_event', event_type: 'card', content: before }],
+    companyId: COMPANY,
+  });
+  assert.equal(reload?.initial_steps?.revision, 2);
+  assert.deepEqual(reload?.initial_steps?.steps.map((step) => step.step_id), ['q1', 'q4', 'q2']);
+
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: QUIZ }),
+    (url, command) => {
+      if (url === `/q/${QUIZ}/steps`) return json({ ok: true, data: reload });
+      // Like the engine: only the stored draft's own revision is taken.
+      if (command?.action.startsWith('quiz.') && command.inputs.revision !== 2) return refused();
+      if (command?.action === 'quiz.step_pages') return done(quizStepsFromDraft(draft, QUIZ, 2));
+      if (command?.action === 'quiz.add_step') return done({ revision: 3 });
+      return refused();
+    },
+    async ({ find, press, sent }) => {
+      assert.deepEqual(
+        sent.filter((command) => command.action === 'quiz.step_pages').map((command) => command.inputs.revision),
+        [2],
+      );
+      await press('New step');
+      assert.ok(find((entry) => entry.getAttribute('data-revision') === '3'), 'the next change is accepted');
+    },
+  );
 });
 
 test('with the engine unreachable the quiz still shows its stored steps', async () => {

@@ -1390,6 +1390,24 @@ test('ICC-4: stored quiz_steps and map card events win and rows of another compa
   );
 });
 
+test('a stored steps card from before the latest change gives way to the stored draft', () => {
+  const data = storedQuizFromRows({
+    quizId: 'quiz_demo_1',
+    recordRows: [quizRecordRow('company-a', 3)],
+    eventRows: [cardEventRow(5, fixtureSteps())],
+    companyId: 'company-a',
+  });
+  assert.equal(fixtureSteps().revision, 2);
+  assert.deepEqual(data?.initial_steps, quizStepsFromDraft(storedDraftBody(), 'quiz_demo_1', 3));
+});
+
+test('quiz words after an emoji keep the offset the engine counts', () => {
+  const html = '<h1>\u{1F389}\u{1F389}</h1><p>Your words</p>';
+  const start = [...'<h1>\u{1F389}\u{1F389}</h1>'].length;
+  const block = { block_id: 'block_text_1', kind: 'text' as const, parent_id: null, start, end: [...html].length };
+  assert.deepEqual(blockWords(html, block), { display: 'Your words', offset: start + 3, old_words: 'Your words' });
+});
+
 test('ICC-4: readStoredQuiz reads the latest quiz record and its events for the company only', async () => {
   const client = fakeQuizDb(
     {
