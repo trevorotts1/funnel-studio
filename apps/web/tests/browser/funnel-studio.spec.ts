@@ -1,7 +1,7 @@
-import { test, expect, type Frame, type Page } from '@playwright/test';
+import { test, expect, type Frame, type Page, type Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
+import { SESSION_COOKIE, SESSION_HEADER } from '../../src/lib/auth/session-constants';
 import { NAV_ENTRIES, isEntryFolded } from '../../src/lib/nav';
 import { PARTS, foldedSlots, isPartAvailable, type ScreenPart } from '../../src/lib/parts';
 
@@ -29,6 +29,10 @@ type SessionAnswer = {
 const SESSION_ANSWER = JSON.parse(
   readFileSync(join(process.cwd(), 'tests/fixtures/session-answer.json'), 'utf8'),
 ) as SessionAnswer;
+
+// Chrome asks before a public site loads from this computer; the stand-in
+// Command Center counts as a public site.
+test.use({ launchOptions: { args: ['--disable-features=LocalNetworkAccessChecks'] } });
 
 const WIDTHS = [1280, 390] as const;
 const LOOKS = ['dark', 'light'] as const;
@@ -290,24 +294,81 @@ function standInAnswer(overrides: { app_on?: boolean; frame?: boolean } = {}): S
 }
 
 // The top page needs one session token in the middleware (F65B); a framed page
-// is public (/embed) and carries no session cookie at all.
+// is public (/embed) and carries no session cookie at all. Lax, as the server
+// sets it: Chromium drops a SameSite=None cookie on this plain http address.
 async function seedTopSession(page: Page, base: string) {
   await page.context().addCookies([
-    { name: SESSION_COOKIE, value: 'stand-in-session', url: `${base}/`, sameSite: 'None', secure: true },
+    { name: SESSION_COOKIE, value: 'stand-in-session', url: `${base}/`, sameSite: 'Lax' },
   ]);
+}
+
+const COMMAND_CENTER = 'https://cc.example.test';
+
+// Opens a framed address inside a stand-in Command Center, which hands over the
+// sign-in pass the way the real one does (the app hears a pass only from https).
+// The check has no paired box, so the middleware rightly answers
+// frame-ancestors 'none'; that header is taken off here and proven in the unit
+// tests.
+async function openInCommandCenter(page: Page, base: string, url: string): Promise<Frame> {
+  const issued = Math.floor(Date.now() / 1000) * 1000;
+  const pass = {
+    company_id: SESSION_ANSWER.session.company_id,
+    owner_id: SESSION_ANSWER.session.owner_id,
+    pass_id: 'pass_demo',
+    issued_at: isoSeconds(issued),
+    expires_at: isoSeconds(issued + 60_000),
+    audience: 'https://app.example.test',
+    box_id: 'box_demo',
+    signature: 'stand-in-signature',
+  };
+  await page.route(`${COMMAND_CENTER}/**`, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${url}" style="display:block;border:0;width:100vw;height:100vh"></iframe>
+<script>addEventListener('message', (e) => { if (e.origin === '${base}') e.source.postMessage({ type: 'ufa:pass', pass: ${JSON.stringify(pass)} }, '${base}'); });</script></body></html>`,
+    }),
+  );
+  await page.route(`${base}/embed**`, async (route) => {
+    const response = await route.fetch();
+    const headers = response.headers();
+    delete headers['content-security-policy'];
+    await route.fulfill({ response, headers });
+  });
+  await page.goto(`${COMMAND_CENTER}/funnel-studio`, { waitUntil: 'domcontentloaded' });
+  const handle = await page.waitForSelector('#outer');
+  const frame = await handle.contentFrame();
+  if (!frame) throw new Error('the stand-in outer frame did not load');
+  return frame;
 }
 
 function framePath(path: string): string {
   return path === '/' ? '/embed' : `/embed${path}`;
 }
 
+function isoSeconds(ms: number): string {
+  return new Date(ms).toISOString().replace('.000Z', 'Z');
+}
+
+// A framed page is signed in only once its pass is traded for a memory session.
+async function answerSession(route: Route) {
+  const request = route.request();
+  if (request.method() === 'POST') {
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    const session = { token: 'stand-in-frame', issued_at: isoSeconds(now), expires_at: isoSeconds(now + 3_600_000) };
+    await route.fulfill({ json: { ok: true, session } });
+    return;
+  }
+  const headers = request.headers();
+  const signedInFrame = headers[SESSION_HEADER] === 'stand-in-frame';
+  if (headers['x-fs-frame'] === '1' && !signedInFrame) {
+    await route.fulfill({ status: 401, json: { ok: false } });
+    return;
+  }
+  await route.fulfill({ json: standInAnswer({ frame: signedInFrame }) });
+}
+
 async function installStandIn(page: Page) {
-  await page.route('**/api/session', async (route) => {
-    const request = route.request();
-    const framed = request.headers()['x-fs-frame'] === '1';
-    const body = standInAnswer({ frame: framed });
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
-  });
+  await page.route('**/api/session', answerSession);
 }
 
 function withLook(base: string, path: string, look: Look): string {
@@ -326,15 +387,7 @@ async function openPart(
   await page.setViewportSize({ width, height: 800 });
   await installStandIn(page);
   const url = withLook(base, mode === 'frame' ? framePath(path) : path, look);
-  if (mode === 'frame') {
-    await page.setContent(
-      `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${url}" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
-    );
-    const handle = await page.waitForSelector('#outer');
-    const frame = await handle.contentFrame();
-    if (!frame) throw new Error('the stand-in outer frame did not load');
-    return frame;
-  }
+  if (mode === 'frame') return openInCommandCenter(page, base, url);
   await seedTopSession(page, base);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   return page.mainFrame();
@@ -357,6 +410,7 @@ async function waitReady(frame: Frame, width: number, look: Look, mode: Mode) {
     { phone: String(phone), look, frame: mode === 'frame' ? 'true' : 'false' },
     { timeout: 30_000 },
   );
+  if (mode === 'frame') await frame.waitForSelector('[data-embed="funnel-studio"][data-status="signed_in"]');
   await frame.waitForSelector('nav[aria-label="Main menu"]', { state: 'attached' });
 }
 
@@ -426,6 +480,13 @@ async function auditKeyboard(
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      // Tab stops once in a radio group, on the chosen or first one; arrow keys reach the rest.
+      if (node instanceof HTMLInputElement && node.type === 'radio' && node.name) {
+        const group = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
+          (radio) => radio.name === node.name && !radio.disabled,
+        );
+        if ((group.find((radio) => radio.checked) ?? group[0]) !== node) continue;
+      }
       node.dataset.fsAuditIndex = String(idx);
       out.push({
         idx,
@@ -646,24 +707,15 @@ test('F65-A7: inside a frame the prefs cookie is neither read nor set', async ({
   await page.route('**/api/session', async (route) => {
     const request = route.request();
     if (request.headers()['x-fs-frame'] === '1') sessionHeaders = request.headers();
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(standInAnswer({ frame: request.headers()['x-fs-frame'] === '1' })),
-    });
+    await answerSession(route);
   });
 
-  // No session cookie at all: the framed entry is public and the stand-in
-  // session comes through the page's memory holder (setMemorySession).
+  // No session cookie at all: the framed entry is public and the session comes
+  // from the pass into the page's memory.
   const cookiesBefore = await page.context().cookies();
   expect(cookiesBefore.filter((cookie) => cookie.name === SESSION_COOKIE).length, 'frame run needs no session cookie').toBe(0);
 
-  await page.setContent(
-    `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${base}/embed" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
-  );
-  const handle = await page.waitForSelector('#outer');
-  const frame = await handle.contentFrame();
-  if (!frame) throw new Error('the stand-in outer frame did not load');
+  const frame = await openInCommandCenter(page, base, `${base}/embed`);
   await waitReady(frame, 1280, 'dark', 'frame');
 
   expect(await frame.locator('.fs-app').getAttribute('data-menu-width'), 'the cookie is not read in a frame').toBe('rail');
@@ -857,6 +909,11 @@ for (const width of WIDTHS) {
 
       await expectNoSidewaysScroll(frame, 'S5 working');
       await auditKeyboard(page, frame);
+      const choices = frame.locator('[data-question-id="q_demo_1"] input[type="radio"]');
+      await choices.first().focus();
+      await page.keyboard.press('ArrowDown');
+      await expect(choices.nth(1), 'the arrow key reaches the next choice').toBeFocused();
+      await expect(choices.nth(1)).toBeChecked();
       expect(errors, 'S5 raises no script error').toEqual([]);
     });
   }

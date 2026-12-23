@@ -71,6 +71,8 @@ begin
   end if;
 end
 $$;
+-- Supabase grants new tables in public to authenticated by default.
+revoke delete, truncate on public.model_connections from authenticated;
 grant select, insert, update on public.model_connections to authenticated;
 grant select on public.model_connections to worker;
 
