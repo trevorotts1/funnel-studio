@@ -389,14 +389,25 @@ def test_a3_live_apply_needs_the_named_approval_step():
 
 
 def test_a3_migration_runner_needs_a_postgres_address_and_never_prints_it():
-    script = (CONFIG_DIR / "apply-migrations.sh").read_text(encoding="utf-8")
+    script_path = CONFIG_DIR / "apply-migrations.sh"
+    script = script_path.read_text(encoding="utf-8")
     assert "DATABASE_URL" in script
     assert "postgres://*|postgresql://*" in script
     assert "ON_ERROR_STOP=1" in script
     assert "supabase/migrations/[0-9][0-9][0-9][0-9]_*.sql" in script
     assert "echo \"$url\"" not in script and "echo $url" not in script
-    bash_check = subprocess.run(["bash", "-n", str(CONFIG_DIR / "apply-migrations.sh")], capture_output=True, text=True)
+    bash_check = subprocess.run(["bash", "-n", str(script_path)], capture_output=True, text=True)
     assert bash_check.returncode == 0, bash_check.stderr
+
+    env = {key: value for key, value in os.environ.items() if key != "DATABASE_URL"}
+    missing = subprocess.run(["bash", str(script_path)], capture_output=True, text=True, env=env, timeout=30)
+    assert missing.returncode == 2
+    assert "DATABASE_URL" in missing.stderr
+    wrong_env = dict(env)
+    wrong_env["DATABASE_URL"] = "not-a-postgres-address"
+    wrong = subprocess.run(["bash", str(script_path)], capture_output=True, text=True, env=wrong_env, timeout=30)
+    assert wrong.returncode == 2
+    assert "not-a-postgres-address" not in wrong.stderr and "not-a-postgres-address" not in wrong.stdout
 
 
 def test_a3_releasing_doc_names_the_approval_step_and_the_limits():
