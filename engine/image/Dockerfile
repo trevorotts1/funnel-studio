@@ -15,15 +15,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ufa/browsers
 
 # Skill 6's browser runtime: Playwright's Python client and one headless
-# Chromium with its system libraries.
-RUN python -m pip install --no-cache-dir "playwright==1.58.1" \
+# Chromium with its system libraries. The version is Skill 71's own test pin.
+RUN python -m pip install --no-cache-dir "playwright==1.64.0" \
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/ufa/browsers
 
-# The runner and the pinned pack are the only code in the image. Nothing else
-# from the build host is copied: no environment file, no secret file, no engine
-# source outside the pack.
-COPY engine/host/runner/ /opt/ufa/engine/host/runner/
+# What the packed skills import: Pillow and jsonschema at Skill 71's own test
+# pins, click and requests as Skill 44's setup.py asks.
+RUN python -m pip install --no-cache-dir "pillow==11.3.0" "jsonschema==4.23.0" "click>=8.0.0" "requests>=2.28.0"
+
+# The database driver for the engine's cloud store.
+COPY engine/requirements.txt /opt/ufa/engine/requirements.txt
+RUN python -m pip install --no-cache-dir -r /opt/ufa/engine/requirements.txt
+
+# The host code build.sh put in the context (api, host, fetch_pack.py) and the
+# pinned pack are the only code in the image. Nothing else from the build host
+# is copied: no environment file, no secret file, no test.
+COPY engine/ /opt/ufa/engine/
 COPY pack/ /opt/ufa/pack/
 
 RUN useradd --create-home --home-dir /vercel/sandbox --shell /bin/bash --uid 1000 ubuntu \
