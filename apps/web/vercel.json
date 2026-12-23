@@ -1,4 +1,11 @@
 {
+  "buildCommand": "node scripts/prepare-engine.mjs && next build",
+  "functions": {
+    "api/engine.py": {
+      "maxDuration": 800,
+      "includeFiles": "api/_engine/**"
+    }
+  },
   "crons": [
     {
       "path": "/api/keeper",
