@@ -13,6 +13,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
+  ID_PATTERN,
   appCommandSchema,
   chatSchema,
   headerLineSchema,
@@ -24,6 +25,8 @@ import {
   workingModeSchema,
   type HeaderLine,
 } from './contract';
+import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
+import { eventOriginRef } from './steps';
 import {
   createJob,
   createSupabaseJobStore,
@@ -963,25 +966,317 @@ export function createSupabaseThreadStore(client: SupabaseClient): SupabaseThrea
   return new SupabaseThreadStore(client);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+type StoredEngineEvent = { seq: number; event: Record<string, unknown> };
+
+// The same stored events read as the events route (components/steps/events-server.ts):
+// one company's rows from the engine's events table, in stored order.
+async function readEngineEvents(client: SupabaseClient, companyId: string): Promise<StoredEngineEvent[]> {
+  const { data, error } = await client
+    .from('events')
+    .select('*')
+    .eq('client_id', companyId)
+    .order('seq', { ascending: true });
+  if (error) throw new Error('events could not be read');
+  const rows: StoredEngineEvent[] = [];
+  for (const raw of Array.isArray(data) ? data : []) {
+    if (!isRecord(raw)) throw new Error('event row is malformed');
+    const rowCompany = typeof raw.client_id === 'string' ? raw.client_id : raw.company_id;
+    if (rowCompany !== companyId) throw new Error('event belongs to another company');
+    const seq = Number(raw.seq);
+    if (!Number.isFinite(seq)) throw new Error('event row has no stored order');
+    let event: Record<string, unknown>;
+    const bodyText =
+      typeof raw.text === 'string' ? raw.text : typeof raw.payload_json === 'string' ? raw.payload_json : null;
+    if (bodyText !== null) {
+      const parsed: unknown = JSON.parse(bodyText);
+      if (!isRecord(parsed)) throw new Error('event row is malformed');
+      event = { ...parsed };
+    } else if (isRecord(raw.payload)) {
+      event = { ...raw.payload };
+    } else {
+      throw new Error('event row has no event body');
+    }
+    if (typeof event.event_id !== 'string' && typeof raw.event_id === 'string') event.event_id = raw.event_id;
+    if (typeof event.run_id !== 'string' && typeof raw.run_id === 'string') event.run_id = raw.run_id;
+    if (typeof event.event_type !== 'string') {
+      if (raw.kind === 'step_event') event.event_type = 'step';
+      else if (raw.kind === 'card_event') event.event_type = 'card';
+    }
+    rows.push({ seq, event });
+  }
+  return rows.sort((a, b) => a.seq - b.seq);
+}
+
+function eventRunId(event: Record<string, unknown>): string | null {
+  return typeof event.run_id === 'string' && ID_PATTERN.test(event.run_id) ? event.run_id : null;
+}
+
+// The campaigns a chat is linked to: its stored links plus any campaign whose
+// event carries this chat's origin tag (the events route links those too).
+function linkedRunsFor(rows: readonly StoredEngineEvent[], chatId: string, linked: readonly string[]): Set<string> {
+  const originTag = originTagForChat(chatId);
+  const runs = new Set<string>();
+  for (const runId of linked) if (ID_PATTERN.test(runId)) runs.add(runId);
+  for (const { event } of rows) {
+    if (eventOriginRef(event) !== originTag) continue;
+    const runId = eventRunId(event);
+    if (runId !== null) runs.add(runId);
+  }
+  return runs;
+}
+
+function makeSupabaseThreadEventSource(client: SupabaseClient, store: ThreadStore): ThreadEventSource {
+  return {
+    async listEvents(companyId: string, chatId: string, afterEventId?: string | null): Promise<unknown[]> {
+      const rows = await readEngineEvents(client, companyId);
+      const links = await store.listLinks(chatId, companyId);
+      const linkedRuns = linkedRunsFor(
+        rows,
+        chatId,
+        links.map((link) => link.run_id),
+      );
+      const originTag = originTagForChat(chatId);
+      const seqById = new Map<string, number>();
+      for (const { seq, event } of rows) {
+        if (typeof event.event_id === 'string' && !seqById.has(event.event_id)) seqById.set(event.event_id, seq);
+      }
+      const anchorSeq = afterEventId ? seqById.get(afterEventId) : undefined;
+      const events: Record<string, unknown>[] = [];
+      for (const { seq, event } of rows) {
+        if (anchorSeq !== undefined && seq <= anchorSeq) continue;
+        const originRef = eventOriginRef(event);
+        if (originRef !== null && originRef !== originTag) continue;
+        const eventChat = typeof event.chat_id === 'string' && event.chat_id.length > 0 ? event.chat_id : null;
+        if (eventChat !== null) {
+          // A message or question the agent stored for this chat, even before a campaign is linked.
+          if (eventChat === chatId) events.push(event);
+          continue;
+        }
+        const runId = eventRunId(event);
+        if ((runId !== null && linkedRuns.has(runId)) || originRef === originTag) events.push(event);
+      }
+      return events;
+    },
+  };
+}
+
+type RevisionEvent = {
+  runId: string;
+  revision: number;
+  page: string | null;
+  turnId: string;
+  createdAt: string | null;
+  description: string | null;
+};
+
+// Step events the engine stored for page revisions: result_ref "revision_<n>"
+// (or a numeric revision) with the turn that made them.
+function revisionEventsFromRows(rows: readonly StoredEngineEvent[]): RevisionEvent[] {
+  const out: RevisionEvent[] = [];
+  for (const { event } of rows) {
+    const eventType =
+      typeof event.event_type === 'string' ? event.event_type : typeof event.kind === 'string' ? event.kind : '';
+    if (eventType !== 'step') continue;
+    const runId = eventRunId(event);
+    const turn = idSchema.safeParse(event.turn_id);
+    if (runId === null || !turn.success) continue;
+    let revision: number | null = null;
+    if (typeof event.revision === 'number' && Number.isInteger(event.revision) && event.revision >= 1) {
+      revision = event.revision;
+    } else if (typeof event.result_ref === 'string') {
+      const matched = /^revision_(\d+)$/.exec(event.result_ref);
+      if (matched) revision = Number(matched[1]);
+    }
+    if (revision === null) continue;
+    let page: string | null = null;
+    for (const raw of [event.page, event.page_id, event.record_id, isRecord(event.record) ? event.record.id : null]) {
+      if (typeof raw === 'string' && idSchema.safeParse(raw).success) {
+        page = raw;
+        break;
+      }
+    }
+    const createdAt =
+      typeof event.occurred_at === 'string'
+        ? event.occurred_at
+        : typeof event.created_at === 'string'
+          ? event.created_at
+          : null;
+    const rawDescription =
+      typeof event.description === 'string'
+        ? event.description
+        : typeof event.line === 'string'
+          ? event.line
+          : typeof event.text === 'string'
+            ? event.text
+            : null;
+    const description = rawDescription !== null ? rawDescription.replace(/^\d+:\s*/, '') : null;
+    out.push({
+      runId,
+      revision,
+      page,
+      turnId: turn.data,
+      createdAt,
+      description: description && description.trim().length > 0 ? description : null,
+    });
+  }
+  return out;
+}
+
+function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore): RevisionSource {
+  return {
+    async listRevisions(companyId: string, chatId: string): Promise<unknown[]> {
+      const rows = await readEngineEvents(client, companyId);
+      const links = await store.listLinks(chatId, companyId);
+      const linkedRuns = linkedRunsFor(
+        rows,
+        chatId,
+        links.map((link) => link.run_id),
+      );
+      if (linkedRuns.size === 0) return [];
+      const { data, error } = await client
+        .from('records')
+        .select('*')
+        .eq('client_id', companyId)
+        .eq('kind', 'page_revision')
+        .in('run_id', [...linkedRuns])
+        .order('seq', { ascending: true });
+      if (error) throw new Error('page revisions could not be read');
+      const revisions = revisionEventsFromRows(rows);
+      const eventsByRunRevision = new Map<string, RevisionEvent[]>();
+      for (const revision of revisions) {
+        const key = `${revision.runId}|${revision.revision}`;
+        const list = eventsByRunRevision.get(key) ?? [];
+        list.push(revision);
+        eventsByRunRevision.set(key, list);
+      }
+      const byKey = new Map<string, TurnRevisionRecord>();
+      const add = (record: TurnRevisionRecord): void => {
+        const key = `${record.page}|${record.revision}`;
+        if (!byKey.has(key)) byKey.set(key, record);
+      };
+      for (const raw of Array.isArray(data) ? data : []) {
+        if (!isRecord(raw)) throw new Error('page revision row is malformed');
+        if (raw.client_id !== companyId) throw new Error('page revision belongs to another company');
+        let envelope: Record<string, unknown> = {};
+        if (typeof raw.text === 'string') {
+          const parsed: unknown = JSON.parse(raw.text);
+          if (!isRecord(parsed)) throw new Error('page revision row is malformed');
+          envelope = parsed;
+        }
+        const recordId =
+          typeof envelope.record_id === 'string'
+            ? envelope.record_id
+            : typeof raw.record_id === 'string'
+              ? raw.record_id
+              : null;
+        const page = recordId !== null && idSchema.safeParse(recordId).success ? recordId : null;
+        const revision = typeof envelope.revision === 'number' ? envelope.revision : Number(raw.revision);
+        const runId = typeof raw.run_id === 'string' ? raw.run_id : typeof envelope.run_id === 'string' ? envelope.run_id : null;
+        if (page === null || !Number.isInteger(revision) || revision < 1 || runId === null || !linkedRuns.has(runId)) {
+          continue;
+        }
+        const body = isRecord(envelope.body) ? envelope.body : envelope;
+        const candidates = eventsByRunRevision.get(`${runId}|${revision}`) ?? [];
+        const matched =
+          candidates.find((candidate) => candidate.page === page) ??
+          (candidates.length === 1 ? candidates[0] : null);
+        const turn = idSchema.safeParse(body.turn_id ?? envelope.turn_id ?? matched?.turnId);
+        if (!turn.success) continue;
+        const rawDescription =
+          typeof body.description === 'string'
+            ? body.description
+            : typeof envelope.description === 'string'
+              ? envelope.description
+              : matched?.description ?? null;
+        const rawTime = [body.created_at, body.at, envelope.created_at, envelope.at, matched?.createdAt].find(
+          (value) => typeof value === 'string',
+        );
+        add({
+          page,
+          revision,
+          description:
+            rawDescription !== null && rawDescription.trim().length > 0 ? rawDescription : `Revision ${revision}`,
+          turn_id: turn.data,
+          created_at: typeof rawTime === 'string' ? rawTime : '',
+        });
+      }
+      for (const revision of revisions) {
+        if (revision.page === null || !linkedRuns.has(revision.runId)) continue;
+        add({
+          page: revision.page,
+          revision: revision.revision,
+          description: revision.description ?? `Revision ${revision.revision}`,
+          turn_id: revision.turnId,
+          created_at: revision.createdAt ?? '',
+        });
+      }
+      // shortcut: joins page_revision records to revision step events on run and
+      // revision (or page when the event names it); add an explicit turn_id on
+      // page_revision records when F92 writes one.
+      return [...byKey.values()];
+    },
+  };
+}
+
+function makeSupabaseCampaignSource(client: SupabaseClient): CampaignSource {
+  return {
+    async workingModeForRun(companyId: string, runId: string): Promise<unknown> {
+      const { data, error } = await client
+        .from('records')
+        .select('client_id, text')
+        .eq('client_id', companyId)
+        .eq('kind', 'campaign')
+        .eq('record_id', runId)
+        .order('revision', { ascending: false })
+        .limit(1);
+      if (error) throw new Error('campaign could not be read');
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!isRecord(row) || typeof row.text !== 'string') return null;
+      if (row.client_id !== companyId) throw new Error('campaign belongs to another company');
+      const parsed: unknown = JSON.parse(row.text);
+      if (!isRecord(parsed)) return null;
+      if (typeof parsed.client_id === 'string' && parsed.client_id !== companyId) {
+        throw new Error('campaign belongs to another company');
+      }
+      return parsed.working_mode ?? null;
+    },
+  };
+}
+
 // Production wiring for the message route: one client bound to the signed-in
 // session, so the company's row rules stay in force for turns and jobs alike.
+// Engine events and records are read like the events and doors routes: with the
+// server key when configured, otherwise with the session-bound client.
 export function createSessionThreadDeps(input: {
   url: string;
   publicKey: string;
   token: string;
   now?: () => Date;
+  client?: SupabaseClient;
+  engineClient?: SupabaseClient;
 }): ThreadDeps {
-  const client = createClient(input.url, input.publicKey, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    global: { headers: { Authorization: `Bearer ${input.token}` } },
-  });
+  const client =
+    input.client ??
+    createClient(input.url, input.publicKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { headers: { Authorization: `Bearer ${input.token}` } },
+    });
+  const admin = input.engineClient ? null : readSupabaseAdminEnv();
+  const engineClient: SupabaseClient =
+    input.engineClient ??
+    (admin && admin.url === input.url ? createSupabaseAdminClient(admin.url, admin.key) : client);
+  const store = createSupabaseThreadStore(client);
   return {
-    store: createSupabaseThreadStore(client),
+    store,
     jobs: createSupabaseJobStore({ client }),
     now: input.now ?? (() => new Date()),
-    events: undefined,
-    revisions: undefined,
-    campaigns: undefined,
+    events: makeSupabaseThreadEventSource(engineClient, store),
+    revisions: makeSupabaseRevisionSource(engineClient, store),
+    campaigns: makeSupabaseCampaignSource(engineClient),
   };
 }
 
