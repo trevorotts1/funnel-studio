@@ -54,6 +54,19 @@ jobs:
           set -euo pipefail
           "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d wall_test -v ON_ERROR_STOP=1 -f supabase/tests/walls.test.sql
 
+      - name: A real worker login can become no other role
+        run: |
+          set -euo pipefail
+          if "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U worker -d wall_test -v ON_ERROR_STOP=1 -c "set role authenticated"; then
+            echo 'WALL FAIL: a worker login became authenticated' >&2
+            exit 1
+          fi
+          if "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U worker -d wall_test -v ON_ERROR_STOP=1 -c "set role postgres"; then
+            echo 'WALL FAIL: a worker login became postgres' >&2
+            exit 1
+          fi
+          echo 'ok - a worker login can become no other role'
+
       - name: Show PostgreSQL log on failure
         if: failure()
         run: tail -n 200 "$RUNNER_TEMP/postgres.log" || true
