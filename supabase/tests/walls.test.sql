@@ -203,7 +203,7 @@ begin
     end if;
 
     for p in
-      select * from pg_policies where schemaname = 'public' and tablename = t.relname
+      select * from pg_policies where schemaname::text = 'public' and tablename::text = t.relname::text
     loop
       if 'public'::name = any(p.roles) or 'anon'::name = any(p.roles) then
         raise exception 'WALL FAIL: table % policy % applies to public or anon', t.relname, p.policyname;
@@ -218,8 +218,8 @@ begin
           for p in
             select *
             from pg_policies
-            where schemaname = 'public'
-              and tablename = t.relname
+            where schemaname::text = 'public'
+              and tablename::text = t.relname::text
               and permissive = 'PERMISSIVE'
               and (v_role::name = any(roles) or 'public'::name = any(roles))
               and (cmd = v_cmd or cmd = 'ALL')
@@ -1008,6 +1008,10 @@ begin
     'F94-A5 support inserts an approval'
   );
   perform wall_test.expect_refused(
+    $q$insert into public.notes (company_id, scope, text, author_id) values ('11111111-1111-4111-8111-111111111111'::uuid, 'company', 'Support write', 'd0000000-0000-4000-8000-000000000001'::uuid)$q$,
+    'F94-A5 support inserts a note (support is read only on every table)'
+  );
+  perform wall_test.expect_refused(
     $q$delete from public.approvals where id = '1000000d-1111-4000-8000-000000000003'::uuid$q$,
     'F94-A5 support deletes an approval'
   );
@@ -1121,7 +1125,7 @@ declare
   v_status text;
 begin
   select count(*) into v_count from pg_class c join pg_namespace n on n.oid = c.relnamespace
-   where n.nspname = 'public' and c.relname like 'wall_probe%';
+   where n.nspname::text = 'public' and c.relname::text like 'wall_probe%';
   perform wall_test.require(v_count = 0, format('F94-A3 %s probe object(s) left in public', v_count));
 
   perform wall_test.require((select count(*) from public.companies) = 2, 'F94-A1 companies row count unchanged at 2');

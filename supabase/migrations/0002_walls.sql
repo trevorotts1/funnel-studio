@@ -285,7 +285,9 @@ begin
     ) then
       if not exists (
         select 1 from pg_policies
-        where schemaname = 'public' and tablename = t.relname and policyname = t.relname || '_write_roles_insert'
+        where schemaname::text = 'public'
+          and tablename::text = t.relname::text
+          and policyname::text = t.relname::text || '_write_roles_insert'
       ) then
         execute format(
           'create policy %I on public.%I as restrictive for insert to authenticated with check (public.app_role() in (''owner'', ''member''))',
@@ -301,11 +303,13 @@ begin
         );
       end if;
 
-      if t.relname <> 'approvals' then
-        v_read_only := t.relname in ('companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes');
+      if t.relname::text <> 'approvals' then
+        v_read_only := t.relname::text in ('companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes');
         if not exists (
           select 1 from pg_policies
-          where schemaname = 'public' and tablename = t.relname and policyname = t.relname || '_worker_isolation'
+          where schemaname::text = 'public'
+            and tablename::text = t.relname::text
+            and policyname::text = t.relname::text || '_worker_isolation'
         ) then
           if v_read_only then
             execute format(
