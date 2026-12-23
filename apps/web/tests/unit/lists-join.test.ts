@@ -1,0 +1,475 @@
+import test, { afterEach, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import '../setup/safe-assert';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+import { makeRecordsHandler } from '../../src/app/api/records/route-factory';
+import { ListScreen } from '../../src/components/lists/ListScreens';
+import { readStoredList } from '../../src/components/lists/StoredList';
+import { engineMoreSource, makeSetupRoute, makeSupabaseScreenPrefsStore } from '../../src/components/more/server';
+import { setMemorySession } from '../../src/lib/auth/client';
+import type { SessionVerifier } from '../../src/lib/auth/issuer';
+import { SESSION_HEADER } from '../../src/lib/auth/session-constants';
+import { makeChangesHandlers, makeSupabaseChangesStore } from '../../src/lib/changes';
+import { engineChangesFeed } from '../../src/lib/changes-feed';
+import { fetchSignedInCompanyId, loadListRows, type ListKind } from '../../src/lib/lists';
+import type { StoreSession } from '../../src/lib/store';
+import { createSessionThreadDeps } from '../../src/lib/thread';
+
+// LISTS: the list screens, Alerts, Ideas, Team, setup and the changes bar over
+// the engine's stored records, through the real routes. Only the engine's
+// answer, the database and the session check are stand-ins.
+
+type Row = Record<string, any>;
+
+const APP = 'https://app.example.com';
+const A = '11111111-1111-4111-8111-111111111111';
+const B = '22222222-2222-4222-8222-222222222222';
+const USER_A = 'a0000000-0000-4000-8000-000000000001';
+const USER_B = 'b0000000-0000-4000-8000-000000000001';
+const CHAT_A = '10000079-1111-4000-8000-000000000001';
+const T1 = '2026-12-22T14:30:00Z';
+const T2 = '2026-12-22T14:40:00Z';
+const PAGE = 'run-a:solo:A';
+
+const scope = (company: string, run: string) => ({
+  schema_version: '1.0',
+  client_id: company,
+  workspace_id: 'workspace-1',
+  location_id: 'location-1',
+  run_id: run,
+});
+const stored = (company: string, run: string, kind: string, record_id: string, revision: number, body: Row) => ({
+  ...scope(company, run),
+  kind,
+  record_id,
+  revision,
+  body,
+});
+const pageRevision = (company: string, run: string, revision = 1) =>
+  stored(company, run, 'page_revision', `${run}:solo:A`, revision, {
+    page_key: 'solo',
+    version: 'A',
+    page_kind: 'opt_in',
+    look_receipt: null,
+    needs_look: true,
+  });
+const note = (revision: number, at: string, by: string, description: string) =>
+  stored(A, 'run-a', 'page_history', `${PAGE}:r${revision}`, 1, {
+    page_key: 'solo',
+    version: 'A',
+    revision,
+    at,
+    by,
+    change_kind: 'change',
+    description,
+  });
+
+function engineRecords(company: string, run: string): Record<string, Row[]> {
+  return {
+    page_revision: [pageRevision(company, run)],
+    quiz: [stored(company, run, 'quiz', `${run}:quiz`, 1, { title: `Quiz of ${run}`, page_key: 'quiz', offered: true, built_at: T1 })],
+    experiment: [
+      {
+        ...scope(company, run),
+        experiment_id: `experiment-${run}`,
+        revision: 1,
+        state: 'collecting',
+        route: { destination_id: 'destination-1', page_key: 'solo' },
+        hypothesis: `Time beats money on ${run}.`,
+        baseline: { version: 'A', revision: 1 },
+        challenger: { version: 'B', revision: 1 },
+        decision: null,
+      },
+    ],
+    decision: [
+      {
+        ...scope(company, run),
+        decision_id: `decision-${run}`,
+        experiment_id: `experiment-${run}`,
+        verdict: 'wait',
+        reason: 'It is too early to say.',
+        decided_at: T1,
+      },
+    ],
+    assignment_outcome: [
+      {
+        ...scope(company, run),
+        record_id: `line-${run}`,
+        record_type: 'outcome',
+        arm: 'B',
+        outcome_key: `submission-${run}`,
+        outcome_kind: 'registration',
+        first_source: 'meta:ad-1',
+        event_at: T1,
+      },
+    ],
+    alert: [
+      stored(company, run, 'alert', `${run}:slow_page:solo`, 1, {
+        alert_kind: 'slow_page',
+        page_key: 'solo',
+        state: 'open',
+        repeat_key: 'slow_page:solo',
+        first_seen_at: T1,
+        last_seen_at: T1,
+        line: `The page of ${run} took more than 4 seconds.`,
+      }),
+    ],
+    recommendation: [
+      stored(company, run, 'recommendation', `${run}:next`, 1, {
+        action: `Shorten the form of ${run}.`,
+        reason: 'Half the people stop at the phone number.',
+      }),
+    ],
+    binding: [{ ...scope(company, run), binding_id: `binding-${run}`, ad_account_id: 'act-1' }],
+    offer: [stored(company, run, 'offer', run, 1, { name: 'Offer' })],
+    audience_set: [],
+    tracking_plan: [],
+    page_history: [],
+  };
+}
+
+// The stand-in engine: what api/engine.py answers, by company.
+let engine: Record<string, Record<string, Row[]>>;
+let commands: Row[];
+let result: (command: Row) => Row;
+let leak = false;
+let engineDown = false;
+let routes: Record<string, (request: Request) => Promise<Response>>;
+const realFetch = globalThis.fetch;
+const oldEnv = { address: process.env.APP_ADDRESS, secret: process.env.UFA_ENGINE_SECRET };
+
+beforeEach(() => {
+  engine = { [A]: engineRecords(A, 'run-a'), [B]: engineRecords(B, 'run-b') };
+  commands = [];
+  result = () => ({ state: 'failed', message: 'No stand-in answer.' });
+  leak = false;
+  engineDown = false;
+  process.env.APP_ADDRESS = APP;
+  process.env.UFA_ENGINE_SECRET = 'standin';
+  routes = { '/api/records': records };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), APP);
+    if (url.pathname !== '/api/engine') return routes[url.pathname](new Request(url, init));
+    if (engineDown) return new Response('{}', { status: 503 });
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer standin');
+    const body = JSON.parse(String(init?.body));
+    if (body.op === 'command') {
+      commands.push(body);
+      return Response.json(result(body.command));
+    }
+    assert.equal(body.op, 'records');
+    const companies = leak ? [A, B] : [body.company_id];
+    return Response.json({ records: companies.flatMap((id) => body.kinds.flatMap((kind: string) => engine[id][kind] ?? [])) });
+  }) as typeof fetch;
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  setMemorySession(null);
+  for (const [name, value] of [['APP_ADDRESS', oldEnv.address], ['UFA_ENGINE_SECRET', oldEnv.secret]] as const) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+const verifier: SessionVerifier = {
+  async verify(token) {
+    const seat = ({ 'token-a': [A, USER_A], 'token-b': [B, USER_B] } as Record<string, string[]>)[token];
+    if (!seat) return { ok: false };
+    return { ok: true, claims: { company_id: seat[0], owner_id: seat[1], role: 'owner', expires_at: '2026-12-23T13:00:00Z' } };
+  },
+};
+
+// A stand-in for the few database calls these joins make.
+class FakeDb {
+  tables: Record<string, Row[]> = {
+    chats: [{ id: CHAT_A, company_id: A, title: 'Chat', state: 'idle', hidden: false, created_at: T1, updated_at: T1 }],
+    chat_campaign_links: [{ company_id: A, chat_id: CHAT_A, run_id: 'run-a', linked_at: T1 }],
+    screen_prefs: [],
+    approvals: [],
+    events: [],
+    caf_connections: [{ company_id: A, state: 'linked' }],
+    paired_boxes: [{ company_id: A, revoked_at: null }],
+  };
+  schema() {
+    return this;
+  }
+  from(table: string) {
+    const tests: Array<(row: Row) => boolean> = [];
+    const rows = () => this.tables[table].filter((row) => tests.every((check) => check(row)));
+    const query: Row = {
+      select: () => query,
+      order: () => query,
+      eq: (column: string, value: unknown) => (tests.push((row) => row[column] === value), query),
+      in: (column: string, values: unknown[]) => (tests.push((row) => values.includes(row[column])), query),
+      maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
+      upsert: async (value: Row) => {
+        const found = this.tables[table].find((row) => row.company_id === value.company_id && row.user_id === value.user_id);
+        if (found) Object.assign(found, value);
+        else this.tables[table].push({ ...value });
+        return { error: null };
+      },
+      then: (done: (answer: Row) => unknown) => done({ data: rows(), error: null }),
+    };
+    return query;
+  }
+  client() {
+    return this as unknown as SupabaseClient;
+  }
+}
+
+const records = makeRecordsHandler(
+  () => verifier,
+  () => engineMoreSource(new FakeDb().client()),
+);
+const get = (kind: string, headers: Record<string, string> = { [SESSION_HEADER]: 'token-a' }) =>
+  records(new Request(`${APP}/api/records?kind=${kind}`, { headers }));
+
+const LISTS: Array<[ListKind, string, string]> = [
+  ['pages', 'run-a:solo:A', 'run-b'],
+  ['quizzes', 'Quiz of run-a', 'run-b'],
+  ['tests', 'Time beats money on run-a.', 'run-b'],
+  ['leads', 'run-a', 'run-b'],
+];
+
+test('each list renders one stored row of its own company and none of another', async () => {
+  for (const [kind, own, foreign] of LISTS) {
+    const response = await get(kind);
+    assert.equal(response.status, 200, kind);
+    const body = await response.json();
+    const rows = await loadListRows(kind, { company_id: A, records: body });
+    assert.equal(rows.length, 1, `${kind} has its one row`);
+    const html = renderToStaticMarkup(createElement(ListScreen, { kind, company_id: A, records: body }));
+    assert.ok(html.includes(own), `${kind} shows its own row`);
+    assert.ok(!html.includes(foreign), `${kind} shows nothing of the other company`);
+  }
+});
+
+test('an engine that hands over another company\'s record shows nothing at all', async () => {
+  leak = true;
+  for (const [kind] of LISTS) {
+    const response = await get(kind);
+    assert.equal(response.status, 502, kind);
+    assert.ok(!(await response.text()).includes('run-'), kind);
+  }
+});
+
+test('the records route needs a session, takes the company from it only, and knows its lists', async () => {
+  assert.equal((await get('pages', {})).status, 401);
+  assert.equal((await get('pages', { [SESSION_HEADER]: 'unknown' })).status, 401);
+  assert.equal((await get('pages', { 'x-fs-frame': '1', cookie: 'ufa_session=token-a' })).status, 401, 'no cookie in a frame');
+  assert.equal((await get('secrets')).status, 400);
+  const named = await (await get(`pages&company_id=${B}`)).json();
+  assert.deepEqual(named.records.map((record: Row) => record.client_id), [A]);
+});
+
+test('in the frame a page reads its list with the session this page holds in memory', async () => {
+  const seen: string[] = [];
+  routes['/api/session'] = async (request) => {
+    seen.push(request.headers.get(SESSION_HEADER) ?? '');
+    return Response.json({ company: { company_id: A } });
+  };
+  setMemorySession({ token: 'token-a' } as Parameters<typeof setMemorySession>[0]);
+  const { apiFetch } = await import('../../src/lib/auth/client');
+  assert.equal(await fetchSignedInCompanyId(apiFetch, true), A);
+  assert.deepEqual(seen, ['token-a']);
+  const rows = await loadListRows('pages', { company_id: A, read: readStoredList });
+  assert.deepEqual(rows.map((row) => row.row_id), [PAGE]);
+  engineDown = true;
+  await assert.rejects(async () => loadListRows('pages', { company_id: A, read: readStoredList }));
+});
+
+test('Alerts, Ideas and Team show the stored records of the signed-in company', async () => {
+  const { alerts } = await (await get('alerts')).json();
+  assert.deepEqual(alerts, [
+    {
+      alert_id: 'run-a:slow_page:solo',
+      occurred_at: T1,
+      happened: 'The page of run-a took more than 4 seconds.',
+      to_do: 'Winner decisions on page solo are frozen. The campaign agent is fixing it.',
+    },
+  ]);
+  const { ideas } = await (await get('ideas')).json();
+  assert.deepEqual(ideas.map((idea: Row) => idea.words), ['Shorten the form of run-a.']);
+  const { team } = await (await get('team')).json();
+  assert.deepEqual(team.doors.map((door: Row) => [door.door_id, door.linked]), [
+    ['chat_on_box', true],
+    ['telegram', false],
+    ['claude_nine', false],
+  ]);
+  const other = await (await get('team', { [SESSION_HEADER]: 'token-b' })).json();
+  assert.equal(other.team.has_records, false, 'company B has no paired box');
+  engineDown = true;
+  assert.equal((await get('alerts')).status, 502, 'an engine that is down is never "no alerts"');
+});
+
+test('setup progress counts stored records, and a silent engine leaves the look and menu alone', async () => {
+  const db = new FakeDb();
+  db.tables.approvals.push({ company_id: A, status: 'approved' }, { company_id: B, status: 'approved' });
+  const route = makeSetupRoute(() => ({
+    verifier,
+    prefsStore: makeSupabaseScreenPrefsStore(db.client()),
+    setupSource: engineMoreSource(db.client()),
+  }));
+  const ask = () => route.get(new Request(`${APP}/api/setup`, { headers: { [SESSION_HEADER]: 'token-a' } }));
+  const { setup } = await (await ask()).json();
+  assert.deepEqual(
+    setup.steps.filter((step: Row) => step.done).map((step: Row) => step.id),
+    ['convert_and_flow', 'ad_accounts', 'first_page_drafted', 'first_yes_given'],
+  );
+  engineDown = true;
+  const silent = await ask();
+  assert.equal(silent.status, 200);
+  const body = await silent.json();
+  assert.equal(body.setup, null);
+  assert.equal(body.prefs.look, 'dark');
+});
+
+// ---------------------------------------------------------------------------
+// The changes bar
+// ---------------------------------------------------------------------------
+
+function changesWorld() {
+  const db = new FakeDb();
+  const client = db.client();
+  const thread = createSessionThreadDeps({ url: APP, publicKey: '', token: '', client, engineClient: client });
+  const feed = engineChangesFeed(client, thread);
+  const handlers = makeChangesHandlers(() => ({
+    verifier,
+    storeFor: (session: StoreSession) => makeSupabaseChangesStore(client, session, feed),
+    now: () => new Date('2026-12-23T12:00:00Z'),
+  }));
+  // Revision 1 was built by the agent (a card, no note); 2 and 3 have notes.
+  db.tables.events.push({
+    client_id: A,
+    seq: 1,
+    run_id: 'run-a',
+    kind: 'card_event',
+    text: JSON.stringify({
+      ...scope(A, 'run-a'),
+      event_id: 'card-1',
+      event_type: 'card',
+      card_kind: 'page',
+      occurred_at: T1,
+      title: 'Page solo is drafted',
+      record: { kind: 'page', id: PAGE, revision: 1 },
+    }),
+  });
+  engine[A].page_revision = [pageRevision(A, 'run-a', 3)];
+  engine[A].page_history = [note(2, T2, 'owner_app', 'Changed the headline'), note(3, T2, 'agent', 'Moved the form up')];
+  // The engine's page.undo: the next revision, with a note of its own.
+  result = (command) => {
+    const revision = command.inputs.revision + 1;
+    engine[A].page_revision = [pageRevision(A, 'run-a', revision)];
+    engine[A].page_history.push(note(revision, '2026-12-23T12:00:00Z', 'owner_app', `Revision ${command.inputs.undo_point} was put back`));
+    return { state: 'done', message: 'Put back.', details: { revision } };
+  };
+  const call = async (body?: Row, token = 'token-a') => {
+    const headers = { [SESSION_HEADER]: token, 'content-type': 'application/json' };
+    const response = body
+      ? await handlers.post(new Request(`${APP}/api/changes`, { method: 'POST', headers, body: JSON.stringify(body) }))
+      : await handlers.get(new Request(`${APP}/api/changes?chat_id=${CHAT_A}`, { headers }));
+    return { status: response.status, body: await response.json() };
+  };
+  return { db, feed, call };
+}
+
+const SESSION_A: StoreSession = { companyId: A, userId: USER_A, role: 'owner' };
+const words = (answer: { body: Row }) => answer.body.changes.lines.map((line: Row) => [line.revision, line.by_label, line.what]);
+
+test('the changes bar lists page revisions of its chat, and accept is remembered', async () => {
+  const { db, call } = changesWorld();
+  const listed = await call();
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(words(listed), [
+    [1, 'agent', 'Page solo is drafted'],
+    [2, 'you', 'Changed the headline'],
+    [3, 'agent', 'Moved the form up'],
+  ]);
+  assert.equal((await call(undefined, 'token-b')).status, 404, 'another company has no such chat');
+
+  const accepted = await call({ action: 'accept', chat_id: CHAT_A });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.deepEqual(words(await call()), []);
+  assert.equal(db.tables.screen_prefs[0].change_marks[CHAT_A].marker.action, 'accept');
+  assert.equal(commands.length, 0, 'accept sends the engine nothing');
+});
+
+test('a pending publish approval puts the page\'s changes under "goes live", a decided one takes them off', async () => {
+  const { db, call } = changesWorld();
+  const approval: Row = {
+    company_id: A,
+    approval_id: 'approval-1',
+    location_id: 'location-1',
+    run_id: 'run-a',
+    status: 'pending',
+    request: {
+      kind: 'publish',
+      action: 'page.publish',
+      object: { kind: 'page', id: PAGE, revision: 2 },
+      plan: 'Publish page solo',
+      audience: 'Solo owners',
+      amount: null,
+      expires_at: '2026-12-30T12:00:00Z',
+      undo: 'The earlier page goes back in.',
+    },
+    publish_detail: { pages: [] },
+  };
+  db.tables.approvals.push(approval);
+  const pending = await call();
+  assert.equal(pending.body.changes.go_live_count, 2, JSON.stringify(pending.body));
+  assert.equal(pending.body.changes.draft_count, 1, 'revision 3 came after the approval');
+  Object.assign(approval, { status: 'approved', decided_by: { kind: 'owner', id: USER_A }, decided_at: T2, decided_in: 'app' });
+  assert.deepEqual(words(await call()).map((line: unknown[]) => line[0]), [3]);
+});
+
+test('undo sends one page.undo, its own revision is not a new change, and a second undo still works', async () => {
+  const { call } = changesWorld();
+  const undo = (revision: number) =>
+    call({ action: 'undo_line', chat_id: CHAT_A, change_id: `${PAGE}:r${revision}`, confirmed: true });
+
+  const first = await undo(3);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(commands[0].company_id, A);
+  const sent = commands[0].command;
+  assert.equal(sent.client_id, A);
+  assert.equal(sent.binding_id, 'binding-run-a');
+  assert.deepEqual(sent.target, { kind: 'page', id: PAGE });
+  assert.equal(sent.expected_revision, 3);
+  assert.deepEqual(sent.inputs, { page_key: 'solo', version: 'A', revision: 3, undo_point: 2 });
+  assert.deepEqual(words(await call()).map((line: unknown[]) => line[0]), [1, 2]);
+
+  assert.equal((await undo(2)).status, 200);
+  assert.deepEqual(commands[1].command.inputs, { page_key: 'solo', version: 'A', revision: 4, undo_point: 1 });
+  assert.deepEqual(words(await call()).map((line: unknown[]) => line[0]), [1]);
+});
+
+test('discard puts the page back and leaves an empty bar; refusals change nothing', async () => {
+  const { db, feed, call } = changesWorld();
+  engine[A].page_revision = [pageRevision(A, 'run-a', 9)];
+  const stale = await call({ action: 'discard', chat_id: CHAT_A });
+  assert.equal(stale.status, 409, 'a newer revision nobody listed is never undone');
+  assert.equal(commands.length, 0);
+
+  engine[A].page_revision = [pageRevision(A, 'run-a', 3)];
+  const works = result;
+  result = () => ({ state: 'refused', message: 'That undo point is not stored.' });
+  const refused = await call({ action: 'discard', chat_id: CHAT_A });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.message, 'That undo point is not stored.');
+  assert.equal(db.tables.screen_prefs.length, 0, 'no mark is kept for an undo that did not happen');
+
+  // Only the notes: revision 1 has no undo point of its own.
+  db.tables.events.length = 0;
+  result = works;
+  const done = await call({ action: 'discard', chat_id: CHAT_A });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual(words(await call()), []);
+
+  const support = { ...SESSION_A, role: 'support' } as StoreSession;
+  const marker = db.tables.screen_prefs[0].change_marks[CHAT_A].marker;
+  await assert.rejects(feed.saveMarker(support, marker), /read-only/);
+});
