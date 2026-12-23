@@ -55,8 +55,16 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
   const trade = useCallback(
     async (pass: unknown, senderOrigin: string) => {
       parentOriginRef.current = senderOrigin;
-      setStatus('trading');
-      setMessage('Signing you in.');
+      // A fresh pass while signed in must not take the open screen away.
+      if (!getMemorySession()) {
+        setStatus('trading');
+        setMessage('Signing you in.');
+      }
+      const refuse = (words: string) => {
+        if (sessionRef.current) return; // still signed in; the expiry timer ends it
+        setStatus('failed');
+        setMessage(words);
+      };
       try {
         const response = await fetch('/api/session', {
           method: 'POST',
@@ -71,8 +79,7 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
           message?: string;
         } | null;
         if (!response.ok || !data?.ok || !data.session) {
-          setStatus('failed');
-          setMessage(data?.message ?? 'The sign-in pass was refused.');
+          refuse(data?.message ?? 'The sign-in pass was refused.');
           return;
         }
         const session = data.session;
@@ -94,6 +101,8 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
         refreshTimer.current = setTimeout(() => askForFreshPass(), Math.max(0, refreshIn) + 50);
         const expiresIn = Math.max(0, Date.parse(session.expires_at) - nowMs);
         expiryTimer.current = setTimeout(() => {
+          // A newer session may already be in use: this timer ends only its own.
+          if (getMemorySession()?.token !== session.token) return;
           sessionRef.current = null;
           setMemorySession(null);
           setStatus('expired');
@@ -101,8 +110,7 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
           askForFreshPass();
         }, expiresIn + 50);
       } catch {
-        setStatus('failed');
-        setMessage('Funnel Studio cannot be reached right now.');
+        refuse('Funnel Studio cannot be reached right now.');
       }
     },
     [askForFreshPass, clearTimers],

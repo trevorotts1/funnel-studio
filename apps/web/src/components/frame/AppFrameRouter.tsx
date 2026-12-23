@@ -2,9 +2,10 @@
 
 import * as React from 'react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { AppFrame, type FrameSlots } from './AppFrame';
 import { splitEmbedPath } from './access';
+import { connectFramedRouter, handleFramedClick } from './open-app';
 import { parseQueryPrefs, type AppearancePrefs } from './prefs';
 import {
   SESSION_ROUTE,
@@ -70,6 +71,8 @@ export function AppFrameRouter({
   slots?: FrameSlots;
 }) {
   const pathname = usePathname() ?? '/';
+  const router = useRouter();
+  const embed = splitEmbedPath(pathname).embed;
   const phone = useIsPhone();
   const [phase, setPhase] = useState<'detecting' | 'loading' | 'ready'>('detecting');
   const [inFrame, setInFrame] = useState(false);
@@ -87,6 +90,17 @@ export function AppFrameRouter({
       setPhase('ready');
     });
   }, []);
+
+  useEffect(() => {
+    if (!embed) return;
+    connectFramedRouter((href) => router.push(href));
+    const onClick = (event: MouseEvent) => handleFramedClick(event, window.location.href);
+    window.addEventListener('click', onClick);
+    return () => {
+      window.removeEventListener('click', onClick);
+      connectFramedRouter(null);
+    };
+  }, [embed, router]);
 
   if (phase !== 'ready') {
     return <AppFrame session={null} pathname={pathname} phone={phone} frame={inFrame} loading />;

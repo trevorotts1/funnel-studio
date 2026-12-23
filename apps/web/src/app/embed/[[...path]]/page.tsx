@@ -11,6 +11,7 @@ import LeadsPage from '../../leads/page';
 import ConversationPage from '../../c/[chatId]/page';
 import PageEditorRoute from '../../p/[campaign]/[page]/page';
 import QuizPage from '../../q/[quiz]/page';
+import ResultsPage from '../../results/page';
 import { AdsScreen } from '../../../components/more/AdsScreen';
 import { AlertsScreen } from '../../../components/more/AlertsScreen';
 import { IdeasScreen } from '../../../components/more/IdeasScreen';
@@ -40,34 +41,17 @@ function readAwaitable<T>(value: T | Promise<T> | undefined, fallback: T): T {
   return value as T;
 }
 
-type ScreenPage = (props: {
-  params?: Awaitable<Record<string, string>>;
-  searchParams?: Awaitable<Query>;
-}) => React.ReactNode;
-
-// A static route this branch does not import yet (F88's /results and later
-// screens) is loaded from the app's own page files, so folding a new screen in
-// needs no edit here.
-async function LazyScreen({ path, query }: { path: string; query: Query }) {
-  const dir = path.replace(/^\/+|\/+$/g, '');
-  if (!/^[a-z0-9-]+$/i.test(dir)) return <NotFoundContent />;
-  try {
-    const mod = (await import(`../../${dir}/page`)) as { default?: ScreenPage };
-    const Page = mod.default;
-    if (!Page) return <NotFoundContent />;
-    return <Page params={Promise.resolve({})} searchParams={Promise.resolve(query)} />;
-  } catch {
-    return <NotFoundContent />;
-  }
-}
-
+// Ads, Alerts, Ideas, Team, Settings and Help mount their screens, not their
+// pages: those pages send a caller with no cookie to /sign-in, and a framed
+// request never carries one.
 function routeElement(path: string, query: Query): React.ReactNode {
   const route = matchAppRoute(path);
   if (!route) return <NotFoundContent />;
   const searchParams = Promise.resolve(query);
   switch (route.slot) {
     case 'screen:home':
-      return <HomePage />;
+      // Command Center opens /embed?campaign=<id> for one campaign: its pages.
+      return query.campaign ? <PagesPage searchParams={searchParams} /> : <HomePage />;
     case 'screen:conversation':
       return <ConversationPage params={Promise.resolve({ chatId: route.params.chat_id })} />;
     case 'screen:editor':
@@ -101,8 +85,10 @@ function routeElement(path: string, query: Query): React.ReactNode {
       return <SettingsScreen who_looked={<WhoLooked />} today_limits={<TodayLimits />} />;
     case 'screen:help':
       return <HelpScreen />;
+    case 'screen:results':
+      return <ResultsPage />;
     default:
-      return <LazyScreen path={path} query={query} />;
+      return <NotFoundContent />;
   }
 }
 
