@@ -60,7 +60,7 @@ const HEARTBEAT_MS = 30_000;
 // written, inside that; a job that would start too late is left for the next keeper.
 const KEEPER_BUDGET_MS = 760_000;
 const LATEST_START_MS = 460_000;
-const MAX_ENGINE_ATTEMPTS = 3;
+const MAX_ENGINE_REFUSALS = 3;
 // shortcut: the agent reads the chat's last 40 messages; send a summary of the older ones if owners miss them.
 const CONVERSATION_MAX = 40;
 
@@ -320,7 +320,7 @@ async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
     const summary = result.ok === true ? result.summary : undefined;
     return summary === null || (isRecord(summary) && Array.isArray(summary.ran))
       ? { state: 'done' }
-      : { state: 'failed', reason: words(result.message, result.error) ?? "The engine did not run today's timed work." };
+      : { state: 'failed', reason: words(result.message, result.error) ?? 'The engine did not run its timed work.' };
   }
   const details = isRecord(result.details) ? result.details : {};
   const reason = words(result.message, result.error);
@@ -487,7 +487,15 @@ export function createProductionJobRunner(options: ProductionJobRunnerOptions = 
         outcome = job.kind === 'turn' ? await runTurn(rt, job) : await runLight(rt, job);
       } catch (error) {
         // An engine that did not answer may have been cut off half way: it goes on from its stored steps.
-        if (error instanceof EngineRefusal && job.attempts < MAX_ENGINE_ATTEMPTS) return { state: 'running' };
+        // Refusals are counted by themselves: a wait or a late start is a new attempt, not a failed one.
+        const refusals = (Number(job.payload.engine_refusals) || 0) + 1;
+        if (error instanceof EngineRefusal && refusals < MAX_ENGINE_REFUSALS) {
+          const guard = { company_id: job.company_id, state: 'running' as const, attempts: job.attempts };
+          await rt.jobs
+            .transition(job.job_id, guard, { payload: { ...job.payload, engine_refusals: refusals } })
+            .catch(() => undefined); // an uncounted refusal costs one more try, not the turn
+          return { state: 'running' };
+        }
         outcome = { state: 'failed', reason: words(error instanceof Error ? error.message : null) ?? 'The job failed.' };
       }
       if (await ctx.shouldStop()) outcome = { state: 'stopped' };
