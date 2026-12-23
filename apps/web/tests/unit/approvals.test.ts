@@ -1377,6 +1377,39 @@ test('FA-2: the publish detail source reads stored page records and a publish as
   assert.equal((await askWorld.store.list(COMPANY_A)).length, 0);
 });
 
+test('SEEIT: a publish ask shows the installed revision, with the engine\'s own kept pictures and page checks', () => {
+  const page = `${RUN}:solo:A`;
+  const files = (name: string) => ['phone', 'desktop'].map((view) => ({ view, file: `runs/${COMPANY_A}/${RUN}/solo/${name}-${view}.png` }));
+  const looked = (average: number, status = 'passed') => ({ status, round: 1, average, failing_lines: [], automatic_fails: [] });
+  const checks = [
+    { check_name: 'Page check', passed: true, detail: null },
+    { check_name: 'Measured design check', passed: false, detail: 'the button is 40 pixels high' },
+  ];
+  const engineRows = (live: unknown[]) => [
+    ...publicationRows().slice(0, 1),
+    storedEnvelope('page_revision', page, 3, { page_key: 'solo', version: 'A', pictures: files('r3'), look_receipt: looked(9) }),
+    // A later draft that nobody installed is not what this yes puts live.
+    storedEnvelope('page_revision', page, 4, { page_key: 'solo', version: 'A', pictures: files('r4'), look_receipt: looked(5, 'failed') }),
+    storedEnvelope('page_checks', `${page}:r3`, 1, { page_key: 'solo', version: 'A', revision: 3, measured_checks: checks }),
+    storedEnvelope('page_checks', `${page}:r4`, 1, { page_key: 'solo', version: 'A', revision: 4, measured_checks: [] }),
+    storedEnvelope('skill06_current', page, 1, {
+      page_key: 'solo',
+      version: 'A',
+      page_revision: 3,
+      funnel_name: 'Solo owners page',
+      preview_address: 'https://www.example.com/solo',
+      pictures: live,
+    }),
+  ];
+  const shown = (live: unknown[]) => publishPagesFromStoredRecords(engineRows(live), COMPANY_A, LOCATION, RUN)[0].versions;
+  const [version] = shown(files('live-A-r3'));
+  assert.equal(version.look, 'passed');
+  assert.equal(version.narrow_picture_ref, `${page}:r3:live_phone`);
+  assert.equal(version.wide_picture_ref, `${page}:r3:live_desktop`);
+  assert.deepEqual(version.measured_checks, checks);
+  assert.equal(shown([])[0].wide_picture_ref, `${page}:r3:desktop`, 'without a live picture, the built one is shown');
+});
+
 function stoppedTurn(turnId: string, approvalId: string, companyId = COMPANY_A): FakeRow {
   const details = { approval_id: approvalId, status: 'pending' };
   return {

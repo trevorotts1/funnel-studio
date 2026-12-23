@@ -52,6 +52,7 @@ import {
   type Turn,
   type WorkingMode,
 } from '../components/thread/view';
+import { pagePictureRef } from './engine-files';
 import { ENGINE_SCHEMA } from './engine-store';
 
 export type { WorkingMode };
@@ -1154,7 +1155,14 @@ async function withRecordPayloads(
       payload: {
         ...(isQuiz
           ? { quiz_id: record.id, quiz_name: body.title ?? event.title }
-          : { page_id: record.id, page_name: event.title, campaign_run_id: event.run_id }),
+          : {
+              page_id: record.id,
+              page_name: event.title,
+              campaign_run_id: event.run_id,
+              picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'phone'),
+              narrow_picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'phone'),
+              wide_picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'desktop'),
+            }),
         state: PAGE_CARD_STATES[String(event.state)] ?? 'draft',
         layout_name: design.layout ?? null,
         art_direction: design.direction ?? null,
