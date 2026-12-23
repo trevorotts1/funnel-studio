@@ -31,18 +31,17 @@ import { approvalSchema, publishDetailSchema } from '../../src/lib/contract/clou
 import {
   APPROVALS_ROUTE,
   ApprovalsError,
+  EngineApprovalEventWriter,
   MemoryApprovalsStore,
   MemoryPublishRecordSource,
   SupabaseApprovalsStore,
-  SupabaseApprovalEventWriter,
+  SupabaseApprovalTurnStates,
   SupabasePublishRecordSource,
   approvalActionRequestKey,
   approvalDecisionRoute,
   approvalDisplay,
-  approvalEventId,
   approvalRoute,
   askApproval,
-  buildApprovalEvent,
   buildPublishDetail,
   connectApprovalActionRunner,
   connectApprovalEventWriter,
@@ -52,14 +51,13 @@ import {
   makeApprovalActionRunner,
   makeApprovalsHandlers,
   publishPagesFromStoredRecords,
-  type ApprovalEvent,
   type ApprovalEventWriter,
   type ApprovalRecord,
   type ApprovalRequest,
   type ApprovalsDeps,
   type StoredPublishPage,
 } from '../../src/lib/approvals';
-import { createInMemoryJobStore, keeperRun } from '../../src/lib/jobs';
+import { createInMemoryJobStore, createJob, keeperRun, SupabaseJobStore } from '../../src/lib/jobs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -252,7 +250,7 @@ function makeWorld(options: { withStoredPages?: boolean } = {}) {
     store,
     publishRecords,
     runApprovedAction: (approval) => {
-      actionRuns.push(approval);
+      if (approval.status === 'approved') actionRuns.push(approval);
     },
     now: () => new Date(nowMs),
   };
@@ -1128,12 +1126,17 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
       },
     };
 
+    // Also answers PostgREST's JSON paths, such as state->outcome->>approval_id.
+    function valueAt(row: FakeRow, col: string): unknown {
+      return col.split(/->>?/).reduce<any>((value, key) => value?.[key], row);
+    }
+
     function matches(row: FakeRow): boolean {
       return state.filters.every(([col, value]) => {
         if (value && typeof value === 'object' && '$in' in (value as Record<string, unknown>)) {
-          return ((value as { $in: unknown[] }).$in).includes(row[col]);
+          return ((value as { $in: unknown[] }).$in).includes(valueAt(row, col));
         }
-        return row[col] === value;
+        return valueAt(row, col) === value;
       });
     }
 
@@ -1221,7 +1224,12 @@ test('FA-1: the approval card is mounted in the thread UI, and a decision goes t
 
   // A stored approval event reaches the conversation as an approval card.
   const rawEvent = {
-    ...buildApprovalEvent(pending, { occurred_at: NOW, workspace_id: 'workspace_demo' }),
+    event_id: 'approval:evt_fa1',
+    occurred_at: NOW,
+    event_type: 'approval',
+    run_id: RUN,
+    body: { approval: pending },
+    origin: { door: 'app' },
     chat_id: 'chat_fa1',
     turn_id: 'turn_fa1',
   };
@@ -1358,39 +1366,136 @@ test('FA-2: the publish detail source reads stored page records and a publish as
   assert.equal((await askWorld.store.list(COMPANY_A)).length, 0);
 });
 
-test('FA-3: the approved action queues one durable F98 job claimed once, and an approve with no runner fails loudly', async () => {
-  const world = makeWorld();
-  assert.equal((await askViaRoute(world, { approval_id: 'approval_fa3', request: planRequest() })).res.status, 201);
-  const jobs = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });
-  const runner = makeApprovalActionRunner(jobs, () => new Date(T0));
-  world.deps.runApprovedAction = runner;
+function stoppedTurn(turnId: string, approvalId: string, companyId = COMPANY_A): FakeRow {
+  const details = { approval_id: approvalId, status: 'pending' };
+  return {
+    company_id: companyId,
+    state_key: `${companyId}:turn:${turnId}`,
+    state: {
+      turn_id: turnId,
+      steps: [
+        { call_id: 'call_1', name: 'page.block_map', arguments: {}, result: { state: 'done', details: {} } },
+        { call_id: 'call_2', name: 'approval.ask', arguments: {}, result: { state: 'done', message: 'Asked.', details } },
+      ],
+      done: true,
+      outcome: { state: 'waiting', waiting_on: 'approval', turn_id: turnId, approval_id: approvalId },
+    },
+  };
+}
 
+test('FA-3: the first decision queues the approved action once and wakes the turn that asked, with the answer', async () => {
+  const world = makeWorld();
+  const jobs = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });
+  const waitingJob = async (key: string, patch: Record<string, unknown> = {}) =>
+    (
+      await createJob(
+        jobs,
+        {
+          company_id: COMPANY_A,
+          kind: 'turn',
+          request_key: key,
+          waiting_on: 'approval',
+          reason: 'Waiting for the yes.',
+          payload: { turn_id: key },
+          ...patch,
+        },
+        new Date(T0),
+      )
+    ).job.job_id;
+  const asked = await waitingJob('turn_asked', { run_id: RUN });
+  const declinedTurn = await waitingJob('turn_declined');
+  const untouched = [
+    await waitingJob('turn_other', { run_id: RUN }), // the same run, another approval
+    await waitingJob('turn_owner', { waiting_on: 'owner' }),
+    await waitingJob('turn_asked_b', { company_id: COMPANY_B, payload: { turn_id: 'turn_asked' } }),
+  ];
+  const fake = makeFakeSupabase({
+    turn_states: [
+      stoppedTurn('turn_asked', 'approval_fa3'),
+      stoppedTurn('turn_declined', 'approval_fa3_no'),
+      stoppedTurn('turn_other', 'approval_fa3_other'),
+      stoppedTurn('turn_owner', 'approval_fa3'),
+      stoppedTurn('turn_asked', 'approval_fa3', COMPANY_B),
+    ],
+  });
+  const states = fake.tables.get('turn_states')!;
+  const otherCompany = structuredClone(states[4]);
+  const run = makeApprovalActionRunner(
+    jobs,
+    new SupabaseApprovalTurnStates(fake.client as unknown as SupabaseClient),
+    () => new Date(T0),
+  );
+  let resumes = 0;
+  world.deps.runApprovedAction = async (approval) => {
+    resumes += 1;
+    return run(approval);
+  };
+  const stateOf = async (id: string) => (await jobs.getJob(id))?.state;
+
+  assert.equal((await askViaRoute(world, { approval_id: 'approval_fa3', request: planRequest() })).res.status, 201);
   const first = await decideViaRoute(world, 'approval_fa3', { decision: 'approve' });
   assert.equal(first.res.status, 200);
-  assert.equal(first.json.approval.status, 'approved');
-  let listed = await jobs.listJobs({ company_id: COMPANY_A });
-  assert.equal(listed.length, 1);
-  assert.equal(listed[0].kind, 'light');
-  assert.equal(listed[0].request_key, approvalActionRequestKey('approval_fa3'));
-  assert.equal(listed[0].payload.approval_id, 'approval_fa3');
-  assert.equal(listed[0].payload.action, 'approval.run');
-  assert.equal(listed[0].payload.run_id, RUN);
-  assert.equal(listed[0].state, 'queued');
+  assert.equal(await stateOf(asked), 'queued');
+  // The turn no longer answers its old "waiting" outcome, and its ask now reads as approved.
+  assert.equal(states[0].state.done, false);
+  assert.equal(states[0].state.outcome, null);
+  assert.deepEqual(states[0].state.steps[1].result, {
+    state: 'done',
+    message: 'The owner said yes to campaign.build. The engine is carrying it out now.',
+    details: { approval_id: 'approval_fa3', status: 'approved' },
+  });
+  assert.deepEqual(states[0].state.steps[0], stoppedTurn('turn_asked', 'approval_fa3').state.steps[0]);
+  assert.deepEqual(states[4], otherCompany, 'another company keeps its state');
+  const actionJobs = async () => jobs.listJobs({ company_id: COMPANY_A, kind: 'light' });
+  const [action, ...more] = await actionJobs();
+  assert.equal(more.length, 0);
+  assert.equal(action.request_key, approvalActionRequestKey('approval_fa3'));
+  assert.equal(action.state, 'queued');
+  assert.equal(action.run_id, RUN);
+  assert.equal(action.payload.action, 'approval.run');
+  assert.equal(action.payload.approval_id, 'approval_fa3');
+  assert.equal(action.payload.decided_by, OWNER_A);
 
-  // A replay and a repeated runner call still make one job keyed by approval_id.
-  const second = await decideViaRoute(world, 'approval_fa3', { decision: 'approve' });
+  // Deciding again gives the first decision back and sets nothing going.
+  const second = await decideViaRoute(world, 'approval_fa3', { decision: 'decline' });
   assert.equal(second.json.replayed, true);
-  const decided = await world.store.get(COMPANY_A, 'approval_fa3');
-  assert.ok(decided);
-  await runner(decided);
-  listed = await jobs.listJobs({ company_id: COMPANY_A });
-  assert.equal(listed.length, 1);
+  assert.equal(second.json.approval.status, 'approved');
+  assert.equal(resumes, 1);
 
-  // The F98 keeper claims the job exactly once.
+  // A no wakes its turn too, so the chat is not left waiting for ever.
+  assert.equal((await askViaRoute(world, { approval_id: 'approval_fa3_no', request: planRequest() })).res.status, 201);
+  assert.equal((await decideViaRoute(world, 'approval_fa3_no', { decision: 'decline' })).res.status, 200);
+  assert.equal(await stateOf(declinedTurn), 'queued');
+  assert.equal(states[1].state.steps[1].result.details.status, 'changes_requested');
+  assert.equal((await actionJobs()).length, 1, 'a no carries nothing out');
+
+  // action_ran tells whether the decision set anything going.
+  const decideDirect = async (approvalId: string, decision: 'approved' | 'changes_requested') => {
+    await askApproval(
+      { approval_id: approvalId, location_id: LOCATION, run_id: RUN, request: planRequest() as ApprovalRequest },
+      { companyId: COMPANY_A, store: world.store, events: null, now: new Date(T0) },
+    );
+    return decideApproval({
+      store: world.store,
+      companyId: COMPANY_A,
+      approvalId,
+      decision,
+      actor: { kind: 'owner', id: OWNER_A },
+      decidedIn: 'app',
+      now: new Date(T0),
+      runApprovedAction: run,
+      events: null,
+    });
+  };
+  assert.equal((await decideDirect('approval_fa3_no_turn', 'approved')).action_ran, true);
+  assert.equal((await decideDirect('approval_fa3_no_turn_no', 'changes_requested')).action_ran, false);
+  for (const id of untouched) assert.equal(await stateOf(id), 'waiting');
+
+  // The keeper starts each queued job once.
   const claimed: string[] = [];
   const keeperDeps = {
     store: jobs,
-    runner: async (job: (typeof listed)[number]) => {
+    runner: async (job: { job_id: string }) => {
       claimed.push(job.job_id);
       return { state: 'done' as const };
     },
@@ -1398,16 +1503,14 @@ test('FA-3: the approved action queues one durable F98 job claimed once, and an 
     timedEngine: false as const,
     now: () => new Date(T0),
   };
-  const firstKeeper = await keeperRun(keeperDeps);
-  assert.equal(firstKeeper.started.length, 1);
-  assert.equal(claimed.length, 1);
-  const done = await jobs.getJob(listed[0].job_id, COMPANY_A);
-  assert.equal(done?.state, 'done');
-  assert.equal(done?.attempts, 1);
-  const secondKeeper = await keeperRun(keeperDeps);
-  assert.equal(secondKeeper.started.length, 0);
-  assert.equal(claimed.length, 1);
+  await keeperRun(keeperDeps);
+  await keeperRun(keeperDeps);
+  const expected = [asked, declinedTurn, ...(await actionJobs()).map((job) => job.job_id)];
+  assert.equal(expected.length, 4);
+  assert.deepEqual([...claimed].sort(), expected.sort());
+});
 
+test('FA-3: an approve with no runner fails loudly and leaves the record pending', async () => {
   // With no runner an approve fails loudly and leaves the record pending.
   connectApprovalActionRunner(null);
   const bare = makeWorld();
@@ -1436,59 +1539,71 @@ test('FA-3: the approved action queues one durable F98 job claimed once, and an 
 
 test('FA-4: ask and decide emit one approval event each, with the stored record for the mirror', async () => {
   const world = makeWorld();
-  const emitted = new Map<string, ApprovalEvent>();
+  const emitted = new Map<string, ApprovalRecord>();
   const writer: ApprovalEventWriter = {
-    emit(approval, options) {
-      const event = buildApprovalEvent(approval, {
-        occurred_at: options.occurred_at,
-        workspace_id: 'workspace_demo',
-      });
-      emitted.set(event.event_id, event);
+    emit(approval) {
+      emitted.set(`${approval.approval_id}:${approval.status}`, approval);
     },
   };
   world.deps.approvalEvents = writer;
 
   const asked = await askViaRoute(world, { approval_id: 'approval_fa4', request: planRequest() });
   assert.equal(asked.res.status, 201);
-  const pending = approvalSchema.parse(asked.json.approval);
-  assert.equal(emitted.size, 1);
-  const pendingEvent = [...emitted.values()][0];
-  assert.equal(pendingEvent.schema_version, '1.0');
-  assert.equal(pendingEvent.client_id, COMPANY_A);
-  assert.equal(pendingEvent.workspace_id, 'workspace_demo');
-  assert.equal(pendingEvent.location_id, LOCATION);
-  assert.equal(pendingEvent.run_id, RUN);
-  assert.equal(pendingEvent.occurred_at, NOW);
-  assert.equal(pendingEvent.event_type, 'approval');
-  assert.deepEqual(pendingEvent.origin, { door: 'app' });
-  assert.deepEqual(pendingEvent.body.approval, pending);
-  assert.equal(pendingEvent.event_id, approvalEventId(pending));
-  assert.match(pendingEvent.event_type, /^[a-z][a-z0-9_]{1,39}$/);
-  assert.notEqual(pendingEvent.event_type, 'step');
-  assert.notEqual(pendingEvent.event_type, 'card');
+  assert.deepEqual([...emitted.values()], [approvalSchema.parse(asked.json.approval)]);
 
   const decidedAsk = await decideViaRoute(world, 'approval_fa4', { decision: 'approve' });
   assert.equal(decidedAsk.res.status, 200);
   const decided = approvalSchema.parse(decidedAsk.json.approval);
   assert.equal(emitted.size, 2);
-  const decidedEvent = [...emitted.values()].find((event) => event.event_id !== pendingEvent.event_id);
-  assert.ok(decidedEvent);
-  assert.equal(decidedEvent.event_id, approvalEventId(decided));
-  assert.equal(decidedEvent.event_type, 'approval');
-  assert.deepEqual(decidedEvent.body.approval, decided);
-  assert.equal(decidedEvent.body.approval.status, 'approved');
+  assert.deepEqual(emitted.get('approval_fa4:approved'), decided);
+  assert.equal(decided.status, 'approved');
 
-  // Deciding again replays the same decided event id; nothing new is queued.
+  // Deciding again replays the same decided event; nothing new is queued.
   world.setNow(T0 + 30_000);
   const replay = await decideViaRoute(world, 'approval_fa4', { decision: 'decline' });
   assert.equal(replay.res.status, 200);
   assert.equal(replay.json.replayed, true);
   assert.equal(emitted.size, 2);
-  assert.ok(emitted.has(approvalEventId(decided)));
 });
 
-test('joins: the production approvals deps read stored pages, queue the action job and write approval events', async () => {
-  const fake = makeFakeSupabase({ records: publicationRows(), approvals: [], jobs: [], events: [] });
+test('joins: the production approvals deps read stored pages, queue the action job, resume the waiting turn and emit through the engine', async (t) => {
+  const fake = makeFakeSupabase({
+    records: publicationRows(),
+    approvals: [],
+    jobs: [],
+    turn_states: [stoppedTurn('turn_join', 'approval_join')],
+  });
+  await createJob(
+    new SupabaseJobStore({ client: fake.client as unknown as SupabaseClient }),
+    {
+      company_id: COMPANY_A,
+      kind: 'turn',
+      request_key: 'turn_join',
+      waiting_on: 'approval',
+      reason: 'Waiting for the yes.',
+      payload: { turn_id: 'turn_join' },
+    },
+    new Date(T0),
+  );
+  const emits: Array<Record<string, any>> = [];
+  const before = { fetch: globalThis.fetch, address: process.env.APP_ADDRESS, secret: process.env.UFA_ENGINE_SECRET };
+  t.after(() => {
+    globalThis.fetch = before.fetch;
+    if (before.address === undefined) delete process.env.APP_ADDRESS;
+    else process.env.APP_ADDRESS = before.address;
+    if (before.secret === undefined) delete process.env.UFA_ENGINE_SECRET;
+    else process.env.UFA_ENGINE_SECRET = before.secret;
+    connectPublishRecordSource(null);
+    connectApprovalActionRunner(null);
+    connectApprovalEventWriter(null);
+  });
+  process.env.APP_ADDRESS = APP;
+  process.env.UFA_ENGINE_SECRET = 'stand-in';
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    assert.equal(String(input), `${APP}/api/engine`);
+    emits.push(JSON.parse(String(init?.body)));
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
   const verifier = new StandInVerifier();
   verifier.register('token_owner', claimsFor(OWNER_A, COMPANY_A, 'owner'));
   const authStore = new MemoryAuthStore();
@@ -1501,11 +1616,11 @@ test('joins: the production approvals deps read stored pages, queue the action j
     now: () => T0,
   });
   assert.ok(deps.publishRecords instanceof SupabasePublishRecordSource);
-  assert.ok(deps.approvalEvents instanceof SupabaseApprovalEventWriter);
+  assert.ok(deps.approvalEvents instanceof EngineApprovalEventWriter);
   assert.equal(typeof deps.runApprovedAction, 'function');
   const handlers = makeApprovalsHandlers(() => deps);
 
-  // Ask: stored page records make the publish detail and one approval event is written.
+  // Ask: stored page records make the publish detail and one approval event is emitted.
   const askedRes = await handlers.ask(
     jsonRequest(APPROVALS_ROUTE, {
       approval_id: 'approval_join',
@@ -1517,18 +1632,17 @@ test('joins: the production approvals deps read stored pages, queue the action j
   assert.equal(askedRes.status, 201);
   const asked = await readJson(askedRes);
   assert.deepEqual(asked.approval.publish_detail, { pages: [expectedPublicationPage()] });
-  const eventsAfterAsk = fake.tables.get('events') ?? [];
-  assert.equal(eventsAfterAsk.length, 1);
-  assert.equal(eventsAfterAsk[0].kind, 'named_event');
-  assert.equal(eventsAfterAsk[0].seq, 1);
-  assert.equal(eventsAfterAsk[0].run_id, RUN);
-  const pendingEvent = JSON.parse(String(eventsAfterAsk[0].text)) as ApprovalEvent;
-  assert.equal(pendingEvent.event_type, 'approval');
-  assert.equal(pendingEvent.workspace_id, 'workspace_demo');
-  assert.equal(pendingEvent.body.approval.approval_id, 'approval_join');
-  assert.equal(pendingEvent.body.approval.status, 'pending');
+  assert.deepEqual(emits, [
+    {
+      op: 'emit',
+      company_id: COMPANY_A,
+      run_id: RUN,
+      event_type: 'approval',
+      body: { approval: asked.approval },
+    },
+  ]);
 
-  // Decide: one durable job keyed by approval_id and a decided approval event.
+  // Decide: the waiting turn is queued again, one job carries the yes out, and a decided approval event is emitted.
   const decidedRes = await handlers.decide(
     jsonRequest(
       approvalDecisionRoute('approval_join'),
@@ -1541,20 +1655,19 @@ test('joins: the production approvals deps read stored pages, queue the action j
   const decided = await readJson(decidedRes);
   assert.equal(decided.approval.status, 'approved');
   const jobs = fake.tables.get('jobs') ?? [];
-  assert.equal(jobs.length, 1);
-  assert.equal(jobs[0].request_key, approvalActionRequestKey('approval_join'));
-  assert.equal(jobs[0].kind, 'light');
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0].request_key, 'turn_join');
   assert.equal(jobs[0].state, 'queued');
-  assert.equal(jobs[0].payload.approval_id, 'approval_join');
-  assert.equal(jobs[0].payload.action, 'approval.run');
-  const eventsAfterDecide = fake.tables.get('events') ?? [];
-  assert.equal(eventsAfterDecide.length, 2);
-  assert.equal(eventsAfterDecide[1].seq, 2);
-  const decidedEvent = JSON.parse(String(eventsAfterDecide[1].text)) as ApprovalEvent;
-  assert.equal(decidedEvent.event_id, approvalEventId(approvalSchema.parse(decided.approval)));
-  assert.equal(decidedEvent.body.approval.status, 'approved');
+  assert.equal(jobs[0].waiting_on, null);
+  assert.equal(jobs[1].request_key, approvalActionRequestKey('approval_join'));
+  assert.equal(jobs[1].kind, 'light');
+  assert.equal(jobs[1].state, 'queued');
+  assert.equal(jobs[1].payload.approval_id, 'approval_join');
+  assert.equal(jobs[1].payload.action, 'approval.run');
+  assert.equal(emits.length, 2);
+  assert.deepEqual(emits[1].body.approval, decided.approval);
 
-  // Replays write nothing new; and a publish ask with no stored records refuses.
+  // A replay queues nothing and only sends the same event again, which the engine keeps once; and a publish ask with no stored records refuses.
   const replayRes = await handlers.decide(
     jsonRequest(
       approvalDecisionRoute('approval_join'),
@@ -1565,8 +1678,9 @@ test('joins: the production approvals deps read stored pages, queue the action j
   );
   assert.equal(replayRes.status, 200);
   assert.equal((await readJson(replayRes)).replayed, true);
-  assert.equal((fake.tables.get('jobs') ?? []).length, 1);
-  assert.equal((fake.tables.get('events') ?? []).length, 2);
+  assert.equal((fake.tables.get('jobs') ?? []).length, 2);
+  assert.equal(emits.length, 3);
+  assert.deepEqual(emits[2], emits[1]);
 
   const missingRes = await handlers.ask(
     jsonRequest(APPROVALS_ROUTE, {
@@ -1579,9 +1693,6 @@ test('joins: the production approvals deps read stored pages, queue the action j
   assert.equal(missingRes.status, 409);
   assert.equal((await readJson(missingRes)).refusal, 'publish_records_missing');
   assert.equal(fake.tables.get('approvals')?.length, 1);
-  connectPublishRecordSource(null);
-  connectApprovalActionRunner(null);
-  connectApprovalEventWriter(null);
 });
 
 // ---------------------------------------------------------------------------
@@ -1619,7 +1730,7 @@ test('builder checks: owned files exist, are scoped to the company, and hold no 
   assert.equal(direct.created, true);
   assert.equal(direct.approval.company_id, COMPANY_A);
 
-  // The production wiring connects the real publish source, the durable job
+  // The production wiring connects the real publish source, the waiting-job
   // runner and the approval event writer (no global-slot shortcut to []).
   const approvalsSource = readFileSync(join(repoRoot, 'apps/web/src/lib/approvals.ts'), 'utf8');
   assert.equal(
@@ -1629,7 +1740,7 @@ test('builder checks: owned files exist, are scoped to the company, and hold no 
   );
   for (const needle of [
     'new SupabasePublishRecordSource(',
-    'new SupabaseApprovalEventWriter(',
+    'new EngineApprovalEventWriter(',
     'makeApprovalActionRunner(',
     'connectPublishRecordSource(',
     'connectApprovalActionRunner(',
