@@ -22,6 +22,20 @@ export const PARTS: ScreenPart[] = [
   { piece: 'F65', screen: 'S1', slot: 'menu', path: '/', label: 'The menu' },
   { piece: 'F73', screen: 'S2', slot: 'chat-list', path: '/c/new', label: 'Chats' },
   { piece: 'F74', screen: 'S3', slot: 'screen:home', path: '/', label: 'Home' },
+  { piece: 'F75', screen: 'S4', slot: 'screen:conversation', path: '/c/new', label: 'Your agent' },
+  { piece: 'F80', screen: 'S6', slot: 'screen:editor', path: '/p/campaign/page', label: 'Page editor' },
+  { piece: 'F84', screen: 'S9', slot: 'screen:quiz', path: '/q/quiz', label: 'Quiz view' },
+  { piece: 'F86', screen: 'S7', slot: 'screen:brain', path: '/brain', label: 'Brain' },
+  { piece: 'F90', screen: 'S11', slot: 'screen:pages', path: '/pages', label: 'Pages' },
+  { piece: 'F90', screen: 'S11', slot: 'screen:quizzes', path: '/quizzes', label: 'Quizzes' },
+  { piece: 'F90', screen: 'S11', slot: 'screen:tests', path: '/tests', label: 'Tests' },
+  { piece: 'F90', screen: 'S11', slot: 'screen:leads', path: '/leads', label: 'Leads' },
+  { piece: 'F91', screen: 'S11', slot: 'screen:ads', path: '/ads', label: 'Ads' },
+  { piece: 'F91', screen: 'S11', slot: 'screen:alerts', path: '/alerts', label: 'Alerts' },
+  { piece: 'F91', screen: 'S11', slot: 'screen:ideas', path: '/ideas', label: 'Ideas' },
+  { piece: 'F91', screen: 'S11', slot: 'screen:team', path: '/team', label: 'Team' },
+  { piece: 'F91', screen: 'S11', slot: 'screen:settings', path: '/settings', label: 'Settings' },
+  { piece: 'F91', screen: 'S11', slot: 'screen:help', path: '/help', label: 'Help' },
 ];
 
 export function isPartAvailable(part: ScreenPart): boolean {
