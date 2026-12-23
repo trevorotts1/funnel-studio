@@ -35,10 +35,9 @@ import {
 import {
   buildTileEngineCommand,
   defaultTileDataSource,
-  engineCommandEndpoint,
-  makeEngineCommandTransport,
   makeF95TileDataSource,
   parseTileCommand,
+  productionEngineTransport,
   type EngineCommand,
   type EngineCommandTransport,
 } from '../../src/app/api/dashboards/engine-command';
@@ -1101,9 +1100,9 @@ test('R3: the dashboards server starts with a real F95 tile-data source connecte
 });
 
 test('R3: tile-data runs F71 tile.data through the F95 dispatcher scoped to the signed-in company', async () => {
-  const commands: Array<{ command: EngineCommand; context: unknown }> = [];
-  const f95: EngineCommandTransport = async (command, context) => {
-    commands.push({ command, context });
+  const commands: Array<{ command: EngineCommand }> = [];
+  const f95: EngineCommandTransport = async (command) => {
+    commands.push({ command });
     return { state: 'done', details: sampleData(command.inputs as unknown as TileQuery) };
   };
   const h = harness({ f95 });
@@ -1121,7 +1120,7 @@ test('R3: tile-data runs F71 tile.data through the F95 dispatcher scoped to the 
   assert.equal(tiles.length, 7);
   assert.equal(commands.length, 7, 'F71 was asked once for each tile through F95');
   for (let i = 0; i < queries.length; i += 1) {
-    const { command, context } = commands[i];
+    const { command } = commands[i];
     assert.equal(command.action, 'tile.data');
     assert.equal(command.schema_version, '1.0');
     assert.equal(command.client_id, COMPANY_A, 'company comes from the signed-in session');
@@ -1135,7 +1134,6 @@ test('R3: tile-data runs F71 tile.data through the F95 dispatcher scoped to the 
     assert.match(command.command_id, ID_PATTERN);
     assert.match(command.request_key, ID_PATTERN);
     assert.deepEqual(command.inputs, queries[i].query);
-    assert.deepEqual((context as { origin?: string }).origin, APP);
     assert.equal(tiles[i].tile_id, queries[i].tile_id);
     assert.deepEqual(tiles[i].data.request, queries[i].query);
   }
@@ -1167,10 +1165,8 @@ test('R3: tile-data runs F71 tile.data through the F95 dispatcher scoped to the 
 
 test('R3: the dashboards engine route sends signed tile commands through F95 with the session company', async () => {
   const commands: EngineCommand[] = [];
-  const contexts: Array<{ origin?: string } | undefined> = [];
-  const transport: EngineCommandTransport = async (command, context) => {
+  const transport: EngineCommandTransport = async (command) => {
     commands.push(command);
-    contexts.push(context);
     return { state: 'done', details: { ...command.inputs } };
   };
   const h = harness({ engineTransport: transport });
@@ -1216,7 +1212,6 @@ test('R3: the dashboards engine route sends signed tile commands through F95 wit
   assert.deepEqual(first.principal, { kind: 'owner', id: USER_A });
   assert.deepEqual(first.origin, { door: 'app' });
   assert.deepEqual(first.inputs, requestInput);
-  assert.equal(contexts[0]?.origin, APP);
   assert.match(first.command_id, ID_PATTERN);
   assert.match(first.request_key, ID_PATTERN);
 
@@ -1287,7 +1282,7 @@ test('R3: the dashboards engine route sends signed tile commands through F95 wit
   assertNoCompanyData(failedJson, 'engine transport failure');
 });
 
-test('R3: the F95 transport posts the full engine Command to the command entry and defaults to /api/command', async () => {
+test('R3: the F95 transport posts the full engine Command to the engine function with its secret', async () => {
   const query: TileQuery = {
     measure: 'visitors',
     grouping: 'funnel',
@@ -1298,67 +1293,47 @@ test('R3: the F95 transport posts the full engine Command to the command entry a
   assert.ok(parsed);
   const command = buildTileEngineCommand(parsed, { company_id: COMPANY_A, owner_id: USER_A });
 
-  const sent: Array<{ url: string; init: RequestInit }> = [];
-  const transport = makeEngineCommandTransport({
-    endpoint: () => 'https://engine.example.test/api/command',
-    fetchImpl: async (url, init = {}) => {
-      sent.push({ url: String(url), init });
-      return new Response(JSON.stringify({ state: 'done', details: sampleData(query) }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    },
-  });
-  assert.deepEqual(await transport(command, { origin: APP }), { state: 'done', details: sampleData(query) });
-  assert.equal(sent[0].url, 'https://engine.example.test/api/command');
-  assert.equal(sent[0].init.method, 'POST');
-  assert.equal(
-    sent[0].init.body,
-    JSON.stringify({ company_id: COMPANY_A, command }),
-    'the wrapper company matches the command client_id, as F95 requires',
-  );
-
   // Parsing keeps only checked tile commands; other engine actions are refused.
   assert.equal(parseTileCommand({ name: 'page.block_map', input: { page: 'p', revision: 1 } }), null);
   assert.equal(parseTileCommand({ name: 'tile.data', input: { ...query, period: { kind: 'days', days: 2 } } }), null);
   assert.deepEqual(parseTileCommand({ name: 'tile.data', input: query }), { name: 'tile.data', input: query });
 
-  // Endpoint resolution: explicit setting wins, else the app address plus
-  // /api/command (keeping any base path).
-  const saved = {
-    app: process.env.APP_ADDRESS,
-    next: process.env.NEXT_PUBLIC_APP_URL,
-    vercel: process.env.VERCEL_URL,
-    explicit: process.env.UFA_ENGINE_COMMAND_URL,
-  };
+  const saved = { fetch: globalThis.fetch, app: process.env.APP_ADDRESS, secret: process.env.UFA_ENGINE_SECRET };
   const restore = (name: string, value: string | undefined) => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   };
+  const sent: Array<{ url: string; init: RequestInit }> = [];
+  let answer = () => new Response(JSON.stringify({ state: 'done', details: sampleData(query) }), { status: 200 });
+  globalThis.fetch = (async (url: RequestInfo | URL, init: RequestInit = {}) => {
+    sent.push({ url: String(url), init });
+    return answer();
+  }) as typeof fetch;
   try {
-    delete process.env.UFA_ENGINE_COMMAND_URL;
-    delete process.env.NEXT_PUBLIC_APP_URL;
-    delete process.env.VERCEL_URL;
-    process.env.APP_ADDRESS = 'https://app.example.test/base/';
-    assert.equal(engineCommandEndpoint(), 'https://app.example.test/base/api/command');
-    delete process.env.APP_ADDRESS;
-    assert.equal(engineCommandEndpoint('https://request.example.test'), 'https://request.example.test/api/command');
-    process.env.UFA_ENGINE_COMMAND_URL = 'https://engine.example.test/command';
-    assert.equal(engineCommandEndpoint('https://request.example.test'), 'https://engine.example.test/command');
-  } finally {
-    restore('APP_ADDRESS', saved.app);
-    restore('NEXT_PUBLIC_APP_URL', saved.next);
-    restore('VERCEL_URL', saved.vercel);
-    restore('UFA_ENGINE_COMMAND_URL', saved.explicit);
-  }
+    process.env.APP_ADDRESS = APP;
+    process.env.UFA_ENGINE_SECRET = 'stand-in-engine-secret';
+    assert.deepEqual(await productionEngineTransport(command), { state: 'done', details: sampleData(query) });
+    assert.equal(sent[0].url, `${APP}/api/engine`);
+    assert.equal(sent[0].init.method, 'POST');
+    assert.equal(new Headers(sent[0].init.headers).get('authorization'), 'Bearer stand-in-engine-secret');
+    assert.deepEqual(
+      JSON.parse(String(sent[0].init.body)),
+      { op: 'command', company_id: COMPANY_A, command },
+      'the wrapper company matches the command client_id, as F95 requires',
+    );
 
-  const unset = makeEngineCommandTransport({ endpoint: () => null });
-  await assert.rejects(unset(command), /not set/);
-  const empty = makeEngineCommandTransport({
-    endpoint: () => 'https://engine.example.test/api/command',
-    fetchImpl: async () => new Response('not json', { status: 502 }),
-  });
-  await assert.rejects(empty(command), /could not be reached/);
+    // Any answer but a 200 with a Result is refused, and an unset secret sends nothing.
+    answer = () => new Response('not json', { status: 502 });
+    await assert.rejects(productionEngineTransport(command));
+    sent.length = 0;
+    delete process.env.UFA_ENGINE_SECRET;
+    await assert.rejects(productionEngineTransport(command));
+    assert.equal(sent.length, 0);
+  } finally {
+    globalThis.fetch = saved.fetch;
+    restore('APP_ADDRESS', saved.app);
+    restore('UFA_ENGINE_SECRET', saved.secret);
+  }
 });
 
 test('R3: the exported engine route refuses anonymous callers and accepts POST only', async () => {
