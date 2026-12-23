@@ -46,6 +46,8 @@ import {
 } from '../../src/components/caf-signin/window-rules';
 import { CafSignInWindow } from '../../src/components/caf-signin/CafSignInWindow';
 import {
+  CAF_LINK_DEPS_SLOT,
+  getCafLinkDeps,
   makeCafKeysHandlers,
   makeCafLinkHandlers,
   makeCafWindowHandlers,
@@ -526,7 +528,64 @@ test('F104-A3: typed keys go only to the sandbox browser, and the window starts 
 });
 
 // ---------------------------------------------------------------------------
-// F104-A4 — unlink removes every stored value for that company and browser
+// F104-D1 — production wiring gets one CafLinkDeps per server process, so a
+// window started by one request is still there for the next poll and key.
+// ---------------------------------------------------------------------------
+
+test('F104-A3 route wiring: the production deps cache keeps the sign-in window across requests', async () => {
+  const h = makeHarness();
+  await linkA(h);
+  const host = globalThis as Record<PropertyKey, unknown>;
+  const previous = host[CAF_LINK_DEPS_SLOT];
+  host[CAF_LINK_DEPS_SLOT] = h.deps;
+  try {
+    // Each route module passes the same production getter, called once per request.
+    const linkRoutes = makeCafLinkHandlers(getCafLinkDeps);
+    const windowRoutes = makeCafWindowHandlers(getCafLinkDeps);
+    const keyRoutes = makeCafKeysHandlers(getCafLinkDeps);
+    assert.equal(getCafLinkDeps(), h.deps, 'the same deps instance serves every call');
+
+    const started = await call(windowRoutes.POST, { token: 'token_owner_a', body: { action: 'start' } });
+    assert.equal(started.res.status, 201);
+    const windowId = String(started.json?.window.window_id);
+
+    const polled = await call(windowRoutes.POST, {
+      token: 'token_owner_a',
+      body: { action: 'poll', window_id: windowId },
+    });
+    assert.equal(polled.res.status, 200);
+    assert.equal(polled.json?.window.state, 'open');
+
+    const keyed = await call(keyRoutes.POST, {
+      token: 'token_owner_a',
+      body: { window_id: windowId, kind: 'key', key: PLANTED_KEY },
+    });
+    assert.equal(keyed.res.status, 200);
+    assert.equal(h.handles[0].receivedKeys.includes(PLANTED_KEY), true);
+
+    const status = await call(linkRoutes.GET, { method: 'GET', token: 'token_owner_a' });
+    assert.equal(status.res.status, 200);
+    assert.equal(status.json?.link.state, 'linked');
+
+    // A done poll on a later request closes the window and stores the token in Vault only.
+    h.handles[0].snapshot = { state: 'done', done: true, closed: false, screenshot: null, message: null };
+    h.handles[0].token = PLANTED_WINDOW_TOKEN;
+    const done = await call(windowRoutes.POST, {
+      token: 'token_owner_a',
+      body: { action: 'poll', window_id: windowId },
+    });
+    assert.equal(done.res.status, 200);
+    assert.equal(done.json?.window.done, true);
+    assert.equal(done.text.includes(PLANTED_WINDOW_TOKEN), false);
+    assert.equal(h.store.vault.get(`${COMPANY_A}:caf_signin_token`), PLANTED_WINDOW_TOKEN);
+  } finally {
+    if (previous === undefined) delete host[CAF_LINK_DEPS_SLOT];
+    else host[CAF_LINK_DEPS_SLOT] = previous;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// F104-A4 — unlink destroys every stored value for that company and browser
 // jobs then wait with a plain line.
 // ---------------------------------------------------------------------------
 

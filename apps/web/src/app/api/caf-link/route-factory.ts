@@ -30,7 +30,9 @@ export type CafLinkDeps = {
   signIn: CafSignInManager;
 };
 
-export function getCafLinkDeps(): CafLinkDeps | null {
+export const CAF_LINK_DEPS_SLOT = Symbol.for('funnel-studio.caf-link.deps');
+
+function buildCafLinkDeps(): CafLinkDeps | null {
   const admin = readSupabaseAdminEnv();
   if (!admin) return null;
   const client = createSupabaseAdminClient(admin.url, admin.key);
@@ -44,6 +46,17 @@ export function getCafLinkDeps(): CafLinkDeps | null {
     signInUrl: process.env.CAF_SIGNIN_URL ?? null,
   });
   return { verifier, store, service, signIn };
+}
+
+// One CafSignInManager (and its open-window Map) serves every request and every
+// route bundle in the server process; building per request loses the window.
+export function getCafLinkDeps(): CafLinkDeps | null {
+  const host = globalThis as Record<PropertyKey, unknown>;
+  const cached = host[CAF_LINK_DEPS_SLOT];
+  if (cached) return cached as CafLinkDeps;
+  const deps = buildCafLinkDeps();
+  if (deps) host[CAF_LINK_DEPS_SLOT] = deps;
+  return deps;
 }
 
 type Authorised =
