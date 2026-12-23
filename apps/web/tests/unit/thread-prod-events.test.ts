@@ -18,7 +18,7 @@ import {
   stoppedCardsForEvents,
   toStoredCardEvents,
 } from '../../src/components/thread/view';
-import { classifyCard } from '../../src/lib/cards';
+import { classifyCard, pageOpenHref, toPageCardView, type QuizCardPayload } from '../../src/lib/cards';
 
 const COMPANY_A = '11111111-1111-4111-8111-111111111111';
 const COMPANY_B = '22222222-2222-4222-8222-222222222222';
@@ -835,4 +835,82 @@ test('CHATJOIN: an agent message and question stored as the engine\'s named even
   assert.deepEqual(agentParagraphsForTurn(events, ['turn_two']), ['Working on the heading.']);
   assert.equal(questionIdFromEvents(events), 'q_1');
   assert.equal(events.at(-1)?.event_id, 'question:1');
+});
+
+// What the pinned engine stores when a screen reads a page's block map.
+function blockMapCard(occurred_at: string): Record<string, unknown> {
+  return enginePageCard(1, occurred_at, {
+    event_id: 'card:block_map:1',
+    title: 'Block map of page solo, version A, revision 1',
+    content: { lines: ['b1 section 0-120'] },
+    origin: { door: 'app' },
+  });
+}
+
+test('CHATJOIN: viewing an older revision never puts it on the undo list', async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  db.seed(
+    'events',
+    eventRow(30, blockMapCard(T2), COMPANY_A, 'card_event'),
+    eventRow(31, enginePageCard(1, T2, { event_id: 'card:page:1:checked' }), COMPANY_A, 'card_event'),
+  );
+  const after = await previewUndoAfter(prodDeps(db), OWNER_A, CHAT_A, 'turn_one');
+  assert.deepEqual(after.revisions.map((revision) => revision.revision), [2]);
+});
+
+test('CHATJOIN: cards stored by screen reads outside a chat stay out of the conversation', async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  const deps = prodDeps(db);
+  const before = (await loadThreadView(deps, OWNER_A, CHAT_A)).events;
+  const readCard = (event_id: string, card_kind: string, from: Record<string, unknown>) =>
+    enginePageCard(1, T2, { event_id, card_kind, record: { kind: 'page', id: RUN_PAGE }, title: 'Read', origin: from });
+  db.seed(
+    'events',
+    eventRow(30, blockMapCard(T2), COMPANY_A, 'card_event'),
+    eventRow(31, readCard('card:history', 'history_list', { door: 'app' }), COMPANY_A, 'card_event'),
+  );
+  assert.deepEqual((await loadThreadView(deps, OWNER_A, CHAT_A)).events, before);
+  db.seed('events', eventRow(32, readCard('card:tile', 'tile_data', origin(ORIGIN_A)), COMPANY_A, 'card_event'));
+  const { events } = await loadThreadView(deps, OWNER_A, CHAT_A);
+  assert.deepEqual(events.slice(before.length).map((event) => event.event_id), ['card:tile']);
+});
+
+test('CHATJOIN: the engine\'s own quiz card is drawn as a quiz, with its stored name, look and address', async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  const quiz = (revision: number, title: string) =>
+    engineRecord('quiz', 'quiz:evening', revision, {
+      title,
+      design: { design_record: { layout: 'One question', direction: 'Calm' } },
+      look_receipt: { status: 'passed', round: 1, average: 9, failing_lines: [] },
+    });
+  db.seed('records', quiz(2, 'Which class now?'), quiz(1, 'Which class fits you?'));
+  const card = (event_id: string, record: Record<string, unknown>) =>
+    enginePageCard(1, T2, {
+      event_id,
+      card_kind: 'quiz',
+      record: { kind: 'quiz', id: 'quiz:evening', ...record },
+      title: 'Quiz ready: Which class fits you?',
+      content: { lines: ['3 question(s), 4 answer path(s)'], choices: [] },
+    });
+  db.seed(
+    'events',
+    eventRow(30, card('card:quiz:1', { revision: 1 }), COMPANY_A, 'card_event'),
+    eventRow(31, card('card:quiz:2', {}), COMPANY_A, 'card_event'),
+  );
+  const { events } = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  const [named, newest] = toStoredCardEvents(events).slice(-2).map((event) => classifyCard(event));
+  assert.equal(named.invalidPayload, false);
+  assert.deepEqual(named.payload, {
+    quiz_id: 'quiz:evening',
+    quiz_name: 'Which class fits you?',
+    state: 'draft',
+    layout_name: 'One question',
+    art_direction: 'Calm',
+    look: { look: 'passed' },
+  });
+  assert.equal(pageOpenHref(toPageCardView('quiz', named.payload as QuizCardPayload)), '/q/quiz%3Aevening');
+  assert.equal((newest.payload as { quiz_name: string }).quiz_name, 'Which class now?');
 });

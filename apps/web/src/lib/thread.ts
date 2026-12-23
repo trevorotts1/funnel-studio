@@ -1067,6 +1067,32 @@ function enginePageOf(event: Record<string, unknown>): { page: string; revision:
   return { page: record.id, revision: record.revision };
 }
 
+// Reading a page's block map makes the engine store a page card for the viewed revision, though nothing was made.
+function isBlockMapRead(event: Record<string, unknown>): boolean {
+  return (
+    event.event_type === 'card' &&
+    event.card_kind === 'page' &&
+    typeof event.title === 'string' &&
+    event.title.startsWith('Block map of page ')
+  );
+}
+
+const SCREEN_READ_KINDS: unknown[] = [
+  'block_map', 'history_list', 'versions_list', 'map', 'tile_data', 'tile_request', 'quiz_steps',
+];
+
+// A card the engine stored because a screen outside any chat read something.
+function isScreenRead(event: Record<string, unknown>): boolean {
+  if (isBlockMapRead(event)) return true;
+  return (
+    event.event_type === 'card' &&
+    SCREEN_READ_KINDS.includes(event.card_kind) &&
+    isRecord(event.origin) &&
+    event.origin.door === 'app' &&
+    eventOriginRef(event) === null
+  );
+}
+
 // The look of a stored revision in the words lib/cards.ts reads.
 function lookOf(receipt: unknown): { look: string; look_lines?: string[] } | null {
   if (!isRecord(receipt) || typeof receipt.status !== 'string') return null;
@@ -1079,45 +1105,56 @@ function lookOf(receipt: unknown): { look: string; look_lines?: string[] } | nul
 
 const PAGE_CARD_STATES: Record<string, string> = { live: 'live', waiting_on_owner: 'waiting_for_yes' };
 
-// The engine's page card names its stored revision; the page card on screen
-// needs that revision's name, layout and look.
-async function withPagePayloads(
+// The engine's page and quiz cards name their stored record; the card on screen
+// needs that record's name, layout and look.
+async function withRecordPayloads(
   client: SupabaseClient,
   companyId: string,
   events: Record<string, unknown>[],
 ): Promise<Record<string, unknown>[]> {
-  const pageOf = (event: Record<string, unknown>) =>
-    event.card_kind === 'page' && event.payload === undefined ? enginePageOf(event) : null;
-  const pages = new Set<string>();
+  const recordOf = (event: Record<string, unknown>): { kind: string; id: string; revision: unknown } | null => {
+    if (event.payload !== undefined) return null;
+    const page = event.card_kind === 'page' ? enginePageOf(event) : null;
+    if (page) return { kind: 'page_revision', id: page.page, revision: page.revision };
+    const record = event.card_kind === 'quiz' && isRecord(event.record) ? event.record : null;
+    if (record?.kind !== 'quiz' || typeof record.id !== 'string') return null;
+    return { kind: 'quiz', id: record.id, revision: record.revision ?? 'newest' };
+  };
+  const ids = new Set<string>();
   for (const event of events) {
-    const page = pageOf(event);
-    if (page) pages.add(page.page);
+    const record = recordOf(event);
+    if (record) ids.add(record.id);
   }
-  if (pages.size === 0) return events;
+  if (ids.size === 0) return events;
   const { data, error } = await client
     .schema(ENGINE_SCHEMA).from('records')
-    .select('client_id, record_id, revision, text')
+    .select('client_id, kind, record_id, revision, text')
     .eq('client_id', companyId)
-    .eq('kind', 'page_revision')
-    .in('record_id', [...pages]);
-  if (error) throw new Error('page revisions could not be read');
+    .in('kind', ['page_revision', 'quiz'])
+    .in('record_id', [...ids])
+    .order('revision', { ascending: true });
+  if (error) throw new Error('page and quiz records could not be read');
   const bodies = new Map<string, Record<string, unknown>>();
   for (const row of Array.isArray(data) ? data : []) {
-    if (row.client_id !== companyId) throw new Error('page revision belongs to another company');
+    if (row.client_id !== companyId) throw new Error('page or quiz record belongs to another company');
     const envelope: unknown = JSON.parse(row.text);
-    if (isRecord(envelope) && isRecord(envelope.body)) bodies.set(`${row.record_id}|${row.revision}`, envelope.body);
+    if (!isRecord(envelope) || !isRecord(envelope.body)) continue;
+    bodies.set(`${row.kind}|${row.record_id}|${row.revision}`, envelope.body);
+    bodies.set(`${row.kind}|${row.record_id}|newest`, envelope.body);
   }
   return events.map((event) => {
-    const page = pageOf(event);
-    if (!page) return event;
-    const body = bodies.get(`${page.page}|${page.revision}`) ?? {};
-    const design = isRecord(body.design_record) ? body.design_record : {};
+    const record = recordOf(event);
+    if (!record) return event;
+    const body = bodies.get(`${record.kind}|${record.id}|${record.revision}`) ?? {};
+    const isQuiz = record.kind === 'quiz';
+    const holder = isQuiz && isRecord(body.design) ? body.design : body;
+    const design = isRecord(holder.design_record) ? holder.design_record : {};
     return {
       ...event,
       payload: {
-        page_id: page.page,
-        page_name: event.title,
-        campaign_run_id: event.run_id,
+        ...(isQuiz
+          ? { quiz_id: record.id, quiz_name: body.title ?? event.title }
+          : { page_id: record.id, page_name: event.title, campaign_run_id: event.run_id }),
         state: PAGE_CARD_STATES[String(event.state)] ?? 'draft',
         layout_name: design.layout ?? null,
         art_direction: design.direction ?? null,
@@ -1146,6 +1183,7 @@ function makeSupabaseThreadEventSource(client: SupabaseClient, store: ThreadStor
       const events: Record<string, unknown>[] = [];
       for (const { seq, event } of rows) {
         if (anchorSeq !== undefined && seq <= anchorSeq) continue;
+        if (isScreenRead(event)) continue;
         const originRef = eventOriginRef(event);
         if (originRef !== null && originRef !== originTag) continue;
         const eventChat = typeof event.chat_id === 'string' && event.chat_id.length > 0 ? event.chat_id : null;
@@ -1163,7 +1201,7 @@ function makeSupabaseThreadEventSource(client: SupabaseClient, store: ThreadStor
           if (isEngineCard(event)) events[index] = { ...event, turn_id: turnIdAt(turns, event.occurred_at) };
         });
       }
-      return withPagePayloads(client, companyId, events);
+      return withRecordPayloads(client, companyId, events);
     },
   };
 }
@@ -1255,12 +1293,13 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
       const originTag = originTagForChat(chatId);
       for (const { event } of rows) {
         const made = enginePageOf(event);
-        if (!made) continue;
+        if (!made || isBlockMapRead(event)) continue;
         const key = `${made.page}|${made.revision}`;
         const originRef = eventOriginRef(event);
         if (originRef !== null && originRef !== originTag) otherChats.add(key);
         const lines = isRecord(event.content) && Array.isArray(event.content.lines) ? event.content.lines : [];
-        madeBy.set(key, { at: event.occurred_at, description: lines[0] ?? event.title });
+        // Later cards of a revision (a check, a publish) are not when it was made.
+        if (!madeBy.has(key)) madeBy.set(key, { at: event.occurred_at, description: lines[0] ?? event.title });
       }
       const turns = await store.listTurns(chatId, companyId);
       const revisions = revisionEventsFromRows(rows);
