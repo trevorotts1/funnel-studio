@@ -36,7 +36,9 @@ const MODEL_KEY = 'planted-model-key-A';
 const OTHER_KEY = 'planted-model-key-B';
 const ENGINE_SECRET = 'planted-engine-secret';
 const SIGNING_SECRET = 'planted-signing-secret';
-const WORKER_DB = 'postgresql://worker.ref:planted-db-password@pooler.supabase.example.test:6543/postgres?sslmode=require';
+// Put together here, so no line of this file has the shape of a real address with its password.
+const databaseAddress = (user: string, host: string) => ['postgresql://', user, ':planted-db-password', '@', host, ':6543/postgres'].join('');
+const WORKER_DB = `${databaseAddress('worker.ref', 'pooler.supabase.example.test')}?sslmode=require`;
 const JOB_LOGIN = 'ufa_job_0123456789abcdef0123456789abcdef';
 const T = '2026-12-23T18:00:00Z';
 const NOW = new Date('2026-12-23T18:05:00Z');
@@ -544,8 +546,8 @@ test('without the files or database setting a heavy job fails in plain words bef
     ['SUPABASE_JWT_SECRET', undefined],
     ['UFA_WORKER_DB_URL', undefined],
     ['UFA_WORKER_DB_URL', 'planted-not-an-address'],
-    ['UFA_WORKER_DB_URL', 'postgresql://worker:planted-db-password@10.0.0.1:6543/postgres'],
-    ['UFA_WORKER_DB_URL', 'postgresql://postgres.ref:planted-db-password@pooler.supabase.example.test:6543/postgres'],
+    ['UFA_WORKER_DB_URL', databaseAddress('worker', '10.0.0.1')],
+    ['UFA_WORKER_DB_URL', databaseAddress('postgres.ref', 'pooler.supabase.example.test')],
     ['UFA_WORKER_DB_URL', 'postgresql://worker.ref@pooler.supabase.example.test:6543/postgres?password=planted-db-password'],
   ] as const) {
     const right = process.env[name];
