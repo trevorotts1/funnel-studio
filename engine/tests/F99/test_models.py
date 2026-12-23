@@ -302,6 +302,62 @@ class TestTwoWireFormats(unittest.TestCase):
         self.assertNotIn("stand-in-provider-value", json.dumps(result, sort_keys=True))
 
 
+class TestMaxTokens(unittest.TestCase):
+    def test_turn_max_tokens_reaches_both_wire_formats_and_defaults_to_4096(self):
+        cases = (
+            ("9router_style", "ROUTER_KEY", "Example router", openai_text("Done.")),
+            ("provider_style", "PROVIDER_KEY", "Example provider", anthropic_text("Done.")),
+        )
+        for kind, key_name, connection_name, reply in cases:
+            with self.subTest(kind=kind):
+                server = StandIn(reply, reply)
+                self.addCleanup(server.close)
+                models = ModelConnections(secret_reader=stand_in_secret_reader, sleep=Sleeper(), clock=Clock())
+                connection = models.add_connection(
+                    "company-a", connection_name=connection_name, kind=kind,
+                    address=server.address, key_name=key_name,
+                )
+                models.choose_connection("company-a", connection["connection_id"])
+                models.set_role_model("company-a", "agent", "setting-agent-model")
+
+                chosen_result = models.turn(
+                    "company-a", "agent", [{"role": "user", "content": "Hello."}], TOOLS, max_tokens=3000
+                )
+                self.assertEqual(chosen_result["state"], "done")
+                self.assertEqual(server.request(0)["body"]["max_tokens"], 3000)
+
+                default_result = models.turn(
+                    "company-a", "agent", [{"role": "user", "content": "Hello."}], TOOLS
+                )
+                self.assertEqual(default_result["state"], "done")
+                self.assertEqual(server.request(1)["body"]["max_tokens"], 4096)
+
+    def test_turn_max_tokens_reaches_the_owner_allowed_fallback(self):
+        chosen_server = StandIn((500, {"error": "down"}))
+        fallback_server = StandIn(anthropic_text("Fallback done."))
+        self.addCleanup(chosen_server.close)
+        self.addCleanup(fallback_server.close)
+        models = ModelConnections(secret_reader=stand_in_secret_reader, sleep=Sleeper(), clock=Clock())
+        chosen = models.add_connection(
+            "company-a", connection_name="Example router", kind="9router_style",
+            address=chosen_server.address, key_name="ROUTER_KEY", connection_id="conn_chosen",
+        )
+        fallback = models.add_connection(
+            "company-a", connection_name="Example provider", kind="provider_style",
+            address=fallback_server.address, key_name="PROVIDER_KEY", connection_id="conn_fallback",
+        )
+        models.choose_connection("company-a", chosen["connection_id"])
+        models.set_role_model("company-a", "agent", "setting-agent-model")
+        models.allow_fallback("company-a", fallback["connection_id"], owner_id="owner-a")
+
+        result = models.turn(
+            "company-a", "agent", [{"role": "user", "content": "Hello."}], TOOLS, max_tokens=3000
+        )
+        self.assertEqual(result["state"], "done")
+        self.assertTrue(result["fallback_used"])
+        self.assertEqual(fallback_server.request(0)["body"]["max_tokens"], 3000)
+
+
 class TestRecordsAndProofs(unittest.TestCase):
     def test_no_model_name_in_models_source_and_models_are_settings(self):
         source_dir = REPO_ROOT / "engine" / "host" / "models"

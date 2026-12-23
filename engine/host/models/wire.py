@@ -175,7 +175,9 @@ def _openai_chat_user_content(content: Any) -> Any:
     return blocks
 
 
-def _build_openai_chat(model: str, messages: Sequence[Mapping[str, Any]], tools: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+def _build_openai_chat(
+    model: str, messages: Sequence[Mapping[str, Any]], tools: Sequence[Mapping[str, Any]], max_tokens: int
+) -> Dict[str, Any]:
     out_messages: List[Dict[str, Any]] = []
     for message in messages:
         role = message["role"]
@@ -207,7 +209,7 @@ def _build_openai_chat(model: str, messages: Sequence[Mapping[str, Any]], tools:
                 "tool_call_id": message["tool_call_id"],
                 "content": _text_of(message["content"]),
             })
-    body: Dict[str, Any] = {"model": model, "messages": out_messages}
+    body: Dict[str, Any] = {"model": model, "messages": out_messages, "max_tokens": max_tokens}
     if tools:
         body["tools"] = [
             {
@@ -435,7 +437,7 @@ def complete_turn(
         try:
             headers = _headers_for(wire_format, conn, secret_reader)
             if wire_format == "openai_chat":
-                body = _build_openai_chat(model, checked_messages, checked_tools)
+                body = _build_openai_chat(model, checked_messages, checked_tools, max_tokens)
             else:
                 body = _build_anthropic_messages(model, checked_messages, checked_tools, max_tokens)
             payload = _post_json(url, headers, body, timeout)

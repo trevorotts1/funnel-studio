@@ -205,7 +205,9 @@ class ModelConnections:
             "attempts": attempts,
         }
 
-    def turn(self, company_id: str, role: str, messages: Any, tools: Any = ()) -> Dict[str, Any]:
+    def turn(
+        self, company_id: str, role: str, messages: Any, tools: Any = (), *, max_tokens: int = 4096
+    ) -> Dict[str, Any]:
         """Run one turn on the chosen connection, or wait with a plain reason."""
         company_id = check_id(company_id, "company_id")
         role = check_id(role, "role")
@@ -229,6 +231,7 @@ class ModelConnections:
             result = wire.complete_turn(
                 connection, model, messages, tools,
                 secret_reader=self.secret_reader, sleep=self.sleep, timeout=self.timeout,
+                max_tokens=max_tokens,
             )
         except ModelRequestError as first:
             chosen_reason = f"The model connection '{connection['connection_name']}' did not answer: {first.reason}"
@@ -240,6 +243,7 @@ class ModelConnections:
                 result = wire.complete_turn(
                     fallback_connection, fallback_model, messages, tools,
                     secret_reader=self.secret_reader, sleep=self.sleep, timeout=self.timeout,
+                    max_tokens=max_tokens,
                 )
             except ModelRequestError as second:
                 reason = (
