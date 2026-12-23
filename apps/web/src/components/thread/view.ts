@@ -215,7 +215,12 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
   let cardKind = optionalText(raw.card_kind, 64);
   let card: unknown = raw.card ?? raw.payload ?? null;
   let text = typeof raw.text === 'string' ? raw.text : null;
-  const rawKind = typeof raw.kind === 'string' ? raw.kind : '';
+  const rawKind =
+    typeof raw.kind === 'string'
+      ? raw.kind
+      : typeof raw.event_type === 'string'
+        ? raw.event_type
+        : '';
   let kind: ThreadEvent['kind'];
 
   if (rawKind === 'message') {
@@ -228,7 +233,9 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
     kind = 'card';
     if (text === null && typeof raw.content === 'string') text = raw.content;
     if (card === null && isRecord(raw.content)) card = raw.content;
+    if (card === null && isRecord(raw.body) && isRecord(raw.body.approval)) card = raw.body.approval;
     if (rawKind === 'question' && !cardKind) cardKind = cardKind ?? 'question';
+    if (rawKind === 'approval' && !cardKind) cardKind = 'approval';
   } else if (cardKind || card !== null) {
     kind = 'card';
   } else if (text !== null || typeof raw.content === 'string') {

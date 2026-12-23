@@ -18,6 +18,8 @@ import {
   type Turn,
   type UndoRevisionView,
 } from './view';
+import { ThreadApprovals } from '../approvals/ThreadApprovals';
+import type { ApprovalDecider, ApprovalRecord, ApprovalViewer } from '../../lib/cards';
 
 // F75 — the conversation, drawn once for both places: full width in the
 // middle (S4) and as the docked column on S6 to S11. Every turn comes from the
@@ -308,6 +310,9 @@ export type ThreadPanelProps = {
   transport?: ThreadTransport | null;
   onNavigate?: (path: string) => void;
   onEditSubmit?: (turn: Turn, text: string) => Promise<void> | void;
+  approvals?: readonly ApprovalRecord[];
+  approval_viewer?: ApprovalViewer | null;
+  on_decide_approval?: ApprovalDecider;
 };
 
 export function ThreadPanel({
@@ -319,6 +324,9 @@ export function ThreadPanel({
   transport = null,
   onNavigate,
   onEditSubmit,
+  approvals,
+  approval_viewer,
+  on_decide_approval,
 }: ThreadPanelProps) {
   const [folded, setFolded] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -441,6 +449,12 @@ export function ThreadPanel({
       <style>{THREAD_CSS}</style>
       {header}
       <div className="fs-thread-scroll">
+        <ThreadApprovals
+          events={view.events}
+          approvals={approvals}
+          viewer={approval_viewer}
+          decide={on_decide_approval}
+        />
         {displayTurns.length === 0 ? (
           <p className="fs-muted">Send a message to start the conversation.</p>
         ) : null}
