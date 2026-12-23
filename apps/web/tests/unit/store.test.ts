@@ -17,6 +17,9 @@ import {
   type NoteCreate,
   type StoreSession,
 } from '../../src/lib/store';
+import { SESSION_HEADER, type SessionClaims } from '../../src/lib/auth/session';
+import type { SessionVerifier } from '../../src/lib/auth/issuer';
+import { makeBrainHandlers } from '../../src/app/api/brain/route-factory';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -600,6 +603,81 @@ test("F94 notes: a 'me' note of another author is not listed and is refused", as
         call.filters.some((filter) => filter.col === 'author_id' && filter.val === USER_A),
     ),
     'one query asks for this person me notes only',
+  );
+});
+
+test("F94G notes: a 'me' note is shown only to its author, including through the F86 Brain snapshot", async () => {
+  const USER_A2 = 'a0000000-0000-4000-8000-000000000002';
+  const OWN_ME_NOTE = '10000008-1111-4000-8000-00000000000d';
+  const OTHER_ME_NOTE = '10000008-1111-4000-8000-00000000000e';
+  const OTHER_COMPANY_NOTE = '10000008-1111-4000-8000-00000000000f';
+  const db = seeded();
+  db.seed('notes', {
+    id: OWN_ME_NOTE, company_id: COMPANY_A, scope: 'me', text: 'My own private note', author_id: USER_A,
+    created_at: '2026-12-22T16:00:00Z', updated_at: '2026-12-22T16:00:00Z',
+  });
+  db.seed('notes', {
+    id: OTHER_ME_NOTE, company_id: COMPANY_A, scope: 'me', text: 'Another person private note', author_id: USER_A2,
+    created_at: '2026-12-22T15:00:00Z', updated_at: '2026-12-22T15:00:00Z',
+  });
+  db.seed('notes', {
+    id: OTHER_COMPANY_NOTE, company_id: COMPANY_A, scope: 'company', text: 'Their company rule', author_id: USER_A2,
+    created_at: '2026-12-22T14:30:00Z', updated_at: '2026-12-22T14:30:00Z',
+  });
+  const SESSION_A2 = validateSession({ userId: USER_A2, companyId: COMPANY_A, role: 'member' });
+
+  // The author reads their own me note; another person in the same company does not.
+  assert.deepEqual(
+    (await storeFor(db, SESSION_A).listNotes()).map((row) => row.id),
+    [OWN_ME_NOTE, OTHER_COMPANY_NOTE, NOTE_A],
+    'company notes of any author stay visible; only this person me note is listed',
+  );
+  assert.deepEqual(
+    (await storeFor(db, SESSION_A2).listNotes()).map((row) => row.id),
+    [OTHER_ME_NOTE, OTHER_COMPANY_NOTE, NOTE_A],
+    'the other person sees their own me note, never this person me note',
+  );
+
+  // F86's Brain snapshot reads notes through the same store: no other person's me note leaks.
+  const tokens = new Map<string, SessionClaims>([
+    ['token-a', {
+      company_id: COMPANY_A, owner_id: USER_A, role: 'owner',
+      expires_at: '2026-12-23T13:00:00Z', app_on: true,
+    }],
+    ['token-a2', {
+      company_id: COMPANY_A, owner_id: USER_A2, role: 'member',
+      expires_at: '2026-12-23T13:00:00Z', app_on: true,
+    }],
+  ]);
+  const verifier: SessionVerifier = {
+    async verify(token) {
+      const claims = tokens.get(token);
+      return claims ? { ok: true, claims } : { ok: false };
+    },
+  };
+  const handlers = makeBrainHandlers(() => ({
+    verifier,
+    storeFor: (session) => storeFor(db, session),
+    connectionsFor: () => ({}),
+  }));
+  const snapshotIds = async (token: string): Promise<string[]> => {
+    const response = await handlers.snapshot(
+      new Request('https://app.example.test/api/brain', { headers: { [SESSION_HEADER]: token } }),
+    );
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { ok: boolean; notes: Array<{ note_id: string }> };
+    assert.equal(body.ok, true);
+    return body.notes.map((note) => note.note_id);
+  };
+  assert.deepEqual(
+    await snapshotIds('token-a'),
+    [OWN_ME_NOTE, OTHER_COMPANY_NOTE, NOTE_A],
+    'the snapshot shows the asker own me note and every company note',
+  );
+  assert.deepEqual(
+    await snapshotIds('token-a2'),
+    [OTHER_ME_NOTE, OTHER_COMPANY_NOTE, NOTE_A],
+    'the snapshot hides the other person me note from a different person in the same company',
   );
 });
 
