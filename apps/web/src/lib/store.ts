@@ -213,6 +213,14 @@ function assertRowCompany<T extends Row>(row: T, session: StoreSession, entity: 
   return row;
 }
 
+function assertNoteVisible(row: NoteRow, session: StoreSession, rowId: string | null): NoteRow {
+  if (row.scope === 'me' && row.author_id !== session.userId) {
+    const label = rowId ? `note ${rowId}` : 'note';
+    throw new StoreRefusal(`${label} belongs to another person`, 'note', rowId);
+  }
+  return row;
+}
+
 function storeError(entity: Entity, rowId: string | null, error: { message?: unknown } | null): StoreRefusal {
   const message = error && typeof error.message === 'string' ? error.message : 'refused';
   return new StoreRefusal(`${entity} request was refused: ${message}`, entity, rowId);
@@ -225,12 +233,14 @@ async function selectList<T>(
   entity: Entity,
   orderColumn: string,
   ascending: boolean,
+  filters: Record<string, unknown> = {},
 ): Promise<T[]> {
-  const { data, error } = await clientFor(client)
+  let query = clientFor(client)
     .from(table)
     .select('*')
-    .eq('company_id', session.companyId)
-    .order(orderColumn, { ascending });
+    .eq('company_id', session.companyId);
+  for (const [column, value] of Object.entries(filters)) query = query.eq(column, value);
+  const { data, error } = await query.order(orderColumn, { ascending });
   if (error) throw storeError(entity, null, error);
   const rows: Row[] = Array.isArray(data) ? (data as Row[]) : [];
   for (const row of rows) {
@@ -401,11 +411,17 @@ export function createStore(client: SupabaseClient, session: StoreSession) {
     },
 
     async listNotes(): Promise<NoteRow[]> {
-      return selectList<NoteRow>(client, 'notes', bound, 'note', 'created_at', false);
+      const [companyNotes, myNotes] = await Promise.all([
+        selectList<NoteRow>(client, 'notes', bound, 'note', 'created_at', false, { scope: 'company' }),
+        selectList<NoteRow>(client, 'notes', bound, 'note', 'created_at', false, { scope: 'me', author_id: bound.userId }),
+      ]);
+      const notes = [...companyNotes, ...myNotes].map((row) => assertNoteVisible(row, bound, row.id));
+      return notes.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
     },
 
     async getNote(noteId: string): Promise<NoteRow> {
-      return selectOne<NoteRow>(client, 'notes', bound, 'note', checkId(noteId, 'note'));
+      const id = checkId(noteId, 'note');
+      return assertNoteVisible(await selectOne<NoteRow>(client, 'notes', bound, 'note', id), bound, id);
     },
 
     async createNote(input: NoteCreate): Promise<NoteRow> {
@@ -428,12 +444,18 @@ export function createStore(client: SupabaseClient, session: StoreSession) {
       const values: Row = {};
       if (raw.scope !== undefined) values.scope = noteScope(raw.scope);
       if (raw.text !== undefined) values.text = noteText(raw.text);
+      const existing = assertNoteVisible(await selectOne<NoteRow>(client, 'notes', bound, 'note', id), bound, id);
+      if (values.scope === 'me' && existing.author_id !== bound.userId) {
+        throw new StoreRefusal(`note ${id} belongs to another person`, 'note', id);
+      }
       return updateRow<NoteRow>(client, 'notes', bound, 'note', id, values);
     },
 
     async deleteNote(noteId: string): Promise<void> {
       requireWriter(bound, 'note');
-      return deleteRow(client, 'notes', bound, 'note', checkId(noteId, 'note'));
+      const id = checkId(noteId, 'note');
+      assertNoteVisible(await selectOne<NoteRow>(client, 'notes', bound, 'note', id), bound, id);
+      return deleteRow(client, 'notes', bound, 'note', id);
     },
   };
 }
