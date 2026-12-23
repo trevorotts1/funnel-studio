@@ -42,6 +42,13 @@ export type MembershipRow = {
   role: 'owner' | 'member';
 };
 
+// The company record the frame needs for its gate and switch (F96 fix 1).
+export type CompanyRecord = {
+  company_id: string;
+  company_name: string;
+  app_on: boolean;
+};
+
 // The guard for the direct sign-in (F96-A6, Design 9). Keyed by the email's
 // hash, never the email itself.
 export type SignInGuard = {
@@ -69,14 +76,23 @@ export interface AuthStore {
   }): Promise<PairedBoxRow>;
   listPairedBoxes(): Promise<PairedBoxRow[]>;
   getPairedBox(boxId: string): Promise<PairedBoxRow | null>;
+  getCompanyRecord(companyId: string): Promise<CompanyRecord | null>;
+  getLiveBoxAddress(companyId: string): Promise<string | null>;
   // Atomic: the unique pass_id makes a pass trade once.
   recordUsedPass(row: UsedPassRow): Promise<{ ok: true } | { ok: false; reason: 'used' }>;
   getMembership(companyId: string, userId: string): Promise<MembershipRow | null>;
   getMembershipsForUser(userId: string): Promise<MembershipRow[]>;
+  findUserId(email: string): Promise<string | null>;
   // `email` is the normalised address; the store keys its guard by its hash
   // and never keeps or returns the plain address.
   readSignInGuard(email: string): Promise<SignInGuard>;
   writeSignInGuard(email: string, guard: SignInGuard): Promise<void>;
+  // Atomic: one statement adds the wrong code and locks at the limit.
+  recordWrongSignInCode(
+    email: string,
+    nowIso: string,
+    lockUntilIso: string,
+  ): Promise<{ wrong_codes: number; locked_until: string | null }>;
 }
 
 export class MemoryAuthStore implements AuthStore {
@@ -84,7 +100,19 @@ export class MemoryAuthStore implements AuthStore {
   codes: PairingCodeRow[] = [];
   usedPasses: UsedPassRow[] = [];
   memberships: MembershipRow[] = [];
+  companies: CompanyRecord[] = [];
+  users = new Map<string, string>();
   guards = new Map<string, SignInGuard>();
+
+  addCompany(input: CompanyRecord): CompanyRecord {
+    const row = { ...input };
+    this.companies.push(row);
+    return { ...row };
+  }
+
+  addUser(email: string, userId: string): void {
+    this.users.set(email.trim().toLowerCase(), userId);
+  }
 
   addBox(input: {
     company_id: string;
@@ -154,6 +182,18 @@ export class MemoryAuthStore implements AuthStore {
     return box ? { ...box } : null;
   }
 
+  async getCompanyRecord(companyId: string): Promise<CompanyRecord | null> {
+    const row = this.companies.find((candidate) => candidate.company_id === companyId);
+    return row ? { ...row } : null;
+  }
+
+  async getLiveBoxAddress(companyId: string): Promise<string | null> {
+    const live = this.boxes
+      .filter((box) => box.company_id === companyId && box.revoked_at === null)
+      .sort((a, b) => Date.parse(a.paired_at) - Date.parse(b.paired_at));
+    return live[0]?.box_address ?? null;
+  }
+
   async recordUsedPass(row: UsedPassRow): Promise<{ ok: true } | { ok: false; reason: 'used' }> {
     if (this.usedPasses.some((candidate) => candidate.pass_id === row.pass_id)) {
       return { ok: false, reason: 'used' };
@@ -170,6 +210,10 @@ export class MemoryAuthStore implements AuthStore {
     return this.memberships.filter((row) => row.user_id === userId).map((row) => ({ ...row }));
   }
 
+  async findUserId(email: string): Promise<string | null> {
+    return this.users.get(email.trim().toLowerCase()) ?? null;
+  }
+
   async readSignInGuard(email: string): Promise<SignInGuard> {
     const guard = this.guards.get(emailHash(email));
     return guard ? { ...guard, codes_sent: [...guard.codes_sent] } : { ...EMPTY_GUARD, codes_sent: [] };
@@ -177,6 +221,19 @@ export class MemoryAuthStore implements AuthStore {
 
   async writeSignInGuard(email: string, guard: SignInGuard): Promise<void> {
     this.guards.set(emailHash(email), { ...guard, codes_sent: [...guard.codes_sent] });
+  }
+
+  async recordWrongSignInCode(
+    email: string,
+    _nowIso: string,
+    lockUntilIso: string,
+  ): Promise<{ wrong_codes: number; locked_until: string | null }> {
+    const key = emailHash(email);
+    const current = this.guards.get(key) ?? { ...EMPTY_GUARD, codes_sent: [] };
+    const wrong = current.wrong_codes + 1;
+    const locked = wrong >= 3 ? lockUntilIso : current.locked_until;
+    this.guards.set(key, { ...current, codes_sent: [...current.codes_sent], wrong_codes: wrong, locked_until: locked });
+    return { wrong_codes: wrong, locked_until: locked };
   }
 }
 

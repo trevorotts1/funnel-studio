@@ -20,7 +20,8 @@ export function isPublicApiMethod(pathname: string, method: string): boolean {
 }
 
 export function isPublicPagePath(pathname: string): boolean {
-  return PUBLIC_PAGE_PATHS.includes(normalizePathname(pathname));
+  const path = normalizePathname(pathname);
+  return PUBLIC_PAGE_PATHS.includes(path) || path.startsWith('/embed/');
 }
 
 export function isStaticAssetPath(pathname: string): boolean {

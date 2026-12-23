@@ -2,29 +2,49 @@ import { verifyDirectSignIn, requestSignInCode } from './direct';
 import type { AuthDeps } from './deps';
 import { authenticateRequest, jsonResponse } from './http';
 import { tradePass } from './pass';
-import { readSessionHeader, serializeSessionCookie } from './session';
+import { readSessionCookieToken, readSessionHeader, serializeSessionCookie } from './session';
 
 // POST /api/session:
-//   JSON { pass }               trade a pass (framed path; no cookie set or read)
+//   JSON { pass, origin }       trade a pass (framed path; no cookie set or read)
 //   JSON { email }              send a direct sign-in code
 //   JSON { email, code }        check the code, give a session and one cookie
 //   form post with pass field   top-page pass with a paired Referer, sets one cookie
 // GET /api/session:
-//   the framed path reads the session from the x-ufa-session header only.
+//   the top page reads its first-party cookie; a framed request (x-fs-frame: 1)
+//   reads the x-ufa-session header only and never a cookie.
 
 export function makeSessionRoute(getDeps: () => AuthDeps | null) {
   async function GET(request: Request): Promise<Response> {
-    const headerToken = readSessionHeader(request);
-    if (!headerToken) {
+    const framed = request.headers.get('x-fs-frame') === '1';
+    // No token at all is refused before settings are read; a token may be a
+    // header on the framed path or the first-party cookie on the top page.
+    const hasToken = Boolean(readSessionHeader(request) || (!framed && readSessionCookieToken(request)));
+    if (!hasToken) {
       return jsonResponse({ ok: false, refusal: 'no_session', message: 'A session is needed.' }, 401);
     }
     const deps = getDeps();
     if (!deps) {
       return jsonResponse({ ok: false, refusal: 'session_unavailable', message: 'Sign-in is not available right now.' }, 503);
     }
-    const found = await authenticateRequest(request, deps.verifier, { allowCookie: false });
+    const found = await authenticateRequest(request, deps.verifier, { allowCookie: !framed });
     if (!found.ok) {
       return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
+    }
+    let company;
+    try {
+      const record = await deps.store.getCompanyRecord(found.claims.company_id);
+      if (!record) {
+        return jsonResponse({ ok: false, refusal: 'invalid_session', message: 'The session is not valid.' }, 401);
+      }
+      const liveBox = await deps.store.getLiveBoxAddress(found.claims.company_id);
+      company = {
+        company_id: record.company_id,
+        company_name: record.company_name,
+        app_on: record.app_on,
+        paired_command_center_url: liveBox,
+      };
+    } catch {
+      return jsonResponse({ ok: false, refusal: 'invalid_session', message: 'The session is not valid.' }, 401);
     }
     return jsonResponse({
       ok: true,
@@ -34,6 +54,8 @@ export function makeSessionRoute(getDeps: () => AuthDeps | null) {
         role: found.claims.role,
         expires_at: found.claims.expires_at,
       },
+      company,
+      frame: framed,
     });
   }
 
@@ -64,7 +86,7 @@ export function makeSessionRoute(getDeps: () => AuthDeps | null) {
         const result = await tradePass(
           deps.store,
           deps.issuer,
-          { pass: fields.pass, appAddress: deps.appAddress },
+          { pass: fields.pass, appAddress: deps.appAddress, origin: fields.origin },
           nowMs,
         );
         if (!result.ok) {

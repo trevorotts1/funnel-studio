@@ -1,13 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import * as React from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { httpsOrigin } from '../../lib/auth/address';
+import { setMemorySession } from '../../lib/auth/client';
 import {
   msUntilFreshPass,
-  parseFrameMessage,
+  passFromMessage,
   requestPassMessage,
   requestPassTarget,
   readyMessage,
-  type FrameBox,
 } from '../../lib/auth/frame';
 import { frameRequestHeaders } from '../../lib/auth/session-constants';
 import type { Session } from '../../lib/auth/session';
@@ -19,7 +21,7 @@ import type { Session } from '../../lib/auth/session';
 
 type Status = 'waiting' | 'trading' | 'signed_in' | 'expired' | 'failed';
 
-export function EmbedFrame({ boxes }: { boxes: FrameBox[] }) {
+export function EmbedFrame({ children }: { children?: ReactNode }) {
   const [status, setStatus] = useState<Status>('waiting');
   const [message, setMessage] = useState('Waiting for Command Center to send the sign-in pass.');
   const sessionRef = useRef<Session | null>(null);
@@ -36,9 +38,10 @@ export function EmbedFrame({ boxes }: { boxes: FrameBox[] }) {
 
   const askForFreshPass = useCallback(() => {
     if (typeof window === 'undefined' || window.parent === window) return;
-    const target = requestPassTarget(parentOriginRef.current, boxes);
-    window.parent.postMessage(requestPassMessage(), target);
-  }, [boxes]);
+    const remembered = parentOriginRef.current;
+    if (!remembered) return;
+    window.parent.postMessage(requestPassMessage(), requestPassTarget(remembered));
+  }, []);
 
   const trade = useCallback(
     async (pass: unknown, senderOrigin: string) => {
@@ -49,7 +52,7 @@ export function EmbedFrame({ boxes }: { boxes: FrameBox[] }) {
         const response = await fetch('/api/session', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ pass }),
+          body: JSON.stringify({ pass, origin: senderOrigin }),
           credentials: 'omit',
           cache: 'no-store',
         });
@@ -65,6 +68,7 @@ export function EmbedFrame({ boxes }: { boxes: FrameBox[] }) {
         }
         const session = data.session;
         sessionRef.current = session;
+        setMemorySession(session);
         clearTimers();
         // Confirm the session rides on a request as a header (never a cookie).
         await fetch('/api/session', {
@@ -82,6 +86,7 @@ export function EmbedFrame({ boxes }: { boxes: FrameBox[] }) {
         const expiresIn = Math.max(0, Date.parse(session.expires_at) - nowMs);
         expiryTimer.current = setTimeout(() => {
           sessionRef.current = null;
+          setMemorySession(null);
           setStatus('expired');
           setMessage('Your session has ended. Reopen Funnel Studio from Command Center.');
           askForFreshPass();
@@ -96,14 +101,17 @@ export function EmbedFrame({ boxes }: { boxes: FrameBox[] }) {
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (window.parent !== window && event.source !== window.parent) return;
-      const parsed = parseFrameMessage(event.origin, event.data, boxes);
-      if (parsed.kind === 'ignored') return; // any other origin is ignored
-      void trade(parsed.pass, parsed.origin);
+      if (typeof window === 'undefined' || window.parent === window || event.source !== window.parent) return;
+      const origin = httpsOrigin(event.origin);
+      if (!origin) return;
+      const pass = passFromMessage(event.data);
+      if (!pass) return;
+      parentOriginRef.current = origin;
+      void trade(pass, origin);
     };
     window.addEventListener('message', onMessage);
     if (window.parent !== window) {
-      window.parent.postMessage(readyMessage(), requestPassTarget(null, boxes));
+      window.parent.postMessage(readyMessage(), '*');
     } else {
       setStatus('failed');
       setMessage('Open Funnel Studio from Command Center to sign in.');
@@ -112,12 +120,18 @@ export function EmbedFrame({ boxes }: { boxes: FrameBox[] }) {
       window.removeEventListener('message', onMessage);
       clearTimers();
     };
-  }, [boxes, clearTimers, trade]);
+  }, [clearTimers, trade]);
 
   return (
     <main data-embed="funnel-studio" data-status={status}>
-      <h1>Funnel Studio</h1>
-      <p role="status">{message}</p>
+      {status === 'signed_in' ? (
+        children ?? null
+      ) : (
+        <>
+          <h1>Funnel Studio</h1>
+          <p role="status">{message}</p>
+        </>
+      )}
     </main>
   );
 }

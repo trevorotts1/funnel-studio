@@ -36,13 +36,13 @@ export function isPairedFrameOrigin(boxes: readonly FrameBox[], origin: string):
 }
 
 export type ParsedFrameMessage =
-  | { kind: 'pass'; pass: Pass; box: FrameBox; origin: string }
+  | { kind: 'pass'; pass: Pass; origin: string }
   | { kind: 'ignored' };
 
-function passFromMessage(data: unknown): Pass | null {
+export function passFromMessage(data: unknown): Pass | null {
   if (data === null || typeof data !== 'object') return null;
   // The pass may come bare or inside { type, pass }. Both are checked against
-  // the frozen pass schema; the origin check below is the gate.
+  // the frozen pass schema; the server checks the origin against the box.
   const bare = passSchema.safeParse(data);
   if (bare.success) return bare.data;
   const wrapped = passSchema.safeParse((data as { pass?: unknown }).pass);
@@ -50,25 +50,24 @@ function passFromMessage(data: unknown): Pass | null {
   return null;
 }
 
-// A message from any origin that is not a paired address is ignored. A message
-// from paired box B that carries a pass naming box A is ignored too: a pass is
-// accepted only from the paired address of the box that signs it.
-export function parseFrameMessage(origin: string, data: unknown, boxes: readonly FrameBox[]): ParsedFrameMessage {
+// A message is accepted only from an https origin and only when it carries a
+// pass. The server trades the pass only when the origin is the box's address.
+export function parseFrameMessage(origin: string, data: unknown): ParsedFrameMessage {
   const originNorm = httpsOrigin(origin);
   if (!originNorm) return { kind: 'ignored' };
-  const box = boxes.find((candidate) => httpsOrigin(candidate.box_address) === originNorm);
-  if (!box) return { kind: 'ignored' };
   const pass = passFromMessage(data);
-  if (!pass || pass.box_id !== box.id) return { kind: 'ignored' };
-  return { kind: 'pass', pass, box, origin: originNorm };
+  if (!pass) return { kind: 'ignored' };
+  return { kind: 'pass', pass, origin: originNorm };
 }
 
-// When the frame asks Command Center for a fresh pass, it targets the paired
-// origin it accepted its last pass from; never a wildcard once known.
-export function requestPassTarget(establishedOrigin: string | null, boxes: readonly FrameBox[]): string {
-  if (establishedOrigin && isPairedFrameOrigin(boxes, establishedOrigin)) return establishedOrigin;
-  const origins = pairedOrigins(boxes);
-  return origins.length === 1 ? origins[0] : '*';
+// When the frame asks Command Center for a fresh pass, it targets the origin
+// it accepted its last pass from; never a wildcard once remembered.
+export function requestPassTarget(establishedOrigin: string | null): string {
+  if (establishedOrigin) {
+    const origin = httpsOrigin(establishedOrigin);
+    if (origin) return origin;
+  }
+  return '*';
 }
 
 export function requestPassMessage(): { type: string } {

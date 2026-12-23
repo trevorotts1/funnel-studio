@@ -1,9 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { IssueOwnerResult, SessionIssuer, SessionVerifier, VerifySignInResult } from './issuer';
+import { emailHash } from './keys';
 import { isoSeconds, jwtExpSeconds, type RawIssuedSession, type SessionClaims } from './session';
 import {
   EMPTY_GUARD,
   type AuthStore,
+  type CompanyRecord,
   type MembershipRow,
   type PairedBoxRow,
   type PairingCodeRow,
@@ -42,18 +44,6 @@ function toPairedBoxRow(row: Record<string, unknown>): PairedBoxRow {
     paired_at: String(row.paired_at),
     revoked_at: row.revoked_at === null || row.revoked_at === undefined ? null : String(row.revoked_at),
   };
-}
-
-function guardFromMetadata(meta: Record<string, unknown> | undefined): SignInGuard {
-  const raw = meta?.sign_in_guard;
-  if (!raw || typeof raw !== 'object') return { ...EMPTY_GUARD, codes_sent: [] };
-  const candidate = raw as Record<string, unknown>;
-  const wrong = typeof candidate.wrong_codes === 'number' && candidate.wrong_codes >= 0 ? Math.floor(candidate.wrong_codes) : 0;
-  const locked = typeof candidate.locked_until === 'string' ? candidate.locked_until : null;
-  const sent = Array.isArray(candidate.codes_sent)
-    ? candidate.codes_sent.filter((value): value is string => typeof value === 'string')
-    : [];
-  return { wrong_codes: wrong, locked_until: locked, codes_sent: sent };
 }
 
 const PAIRING_COLUMNS = 'company_id, code_hash, created_by, created_at, expires_at, used_at, used_by_box_id';
@@ -127,6 +117,36 @@ export class SupabaseAuthStore implements AuthStore {
     return data ? toPairedBoxRow(data as Record<string, unknown>) : null;
   }
 
+  async getCompanyRecord(companyId: string): Promise<CompanyRecord | null> {
+    const { data, error } = await this.client
+      .from('companies')
+      .select('company_id, company_name, app_on')
+      .eq('company_id', companyId)
+      .maybeSingle();
+    if (error) throw new Error('company could not be read');
+    if (!data) return null;
+    const row = data as Record<string, unknown>;
+    return {
+      company_id: String(row.company_id),
+      company_name: String(row.company_name),
+      app_on: row.app_on === true,
+    };
+  }
+
+  async getLiveBoxAddress(companyId: string): Promise<string | null> {
+    const { data, error } = await this.client
+      .from('paired_boxes')
+      .select('box_address')
+      .eq('company_id', companyId)
+      .is('revoked_at', null)
+      .order('paired_at', { ascending: true })
+      .limit(1);
+    if (error) throw new Error('paired box could not be read');
+    const rows = (Array.isArray(data) ? data : data ? [data] : []) as Record<string, unknown>[];
+    const address = rows[0]?.box_address;
+    return typeof address === 'string' && address.length > 0 ? address : null;
+  }
+
   async recordUsedPass(row: UsedPassRow): Promise<{ ok: true } | { ok: false; reason: 'used' }> {
     const { error } = await this.client.from('used_passes').insert(row);
     if (!error) return { ok: true };
@@ -158,6 +178,13 @@ export class SupabaseAuthStore implements AuthStore {
     }));
   }
 
+  async findUserId(email: string): Promise<string | null> {
+    const user = await this.findUserByEmail(email);
+    return user?.id ?? null;
+  }
+
+  // shortcut: finds a user by paging auth.users; add an email lookup if the
+  // user count grows large enough for a page scan to matter.
   private async findUserByEmail(email: string): Promise<{ id: string; app_metadata: Record<string, unknown> } | null> {
     const wanted = email.toLowerCase();
     let page = 1;
@@ -176,24 +203,49 @@ export class SupabaseAuthStore implements AuthStore {
     return null;
   }
 
-  // The guard lives in Supabase's server-owned app_metadata, so it survives a
-  // restart and is shared by every server instance without a new table.
-  // shortcut: finds a user by paging auth.users; add an indexed guard table if
-  // the user count grows large enough for a page scan to matter.
+  // The guard lives in the private app_private.sign_in_guard table, reached
+  // only through security-definer functions the server role alone may run.
   async readSignInGuard(email: string): Promise<SignInGuard> {
-    const user = await this.findUserByEmail(email);
-    if (!user) return { ...EMPTY_GUARD, codes_sent: [] };
-    return guardFromMetadata(user.app_metadata);
+    const { data, error } = await this.client.rpc('app_read_sign_in_guard', {
+      p_email_hash: emailHash(email),
+    });
+    if (error) throw new Error('sign-in guard could not be read');
+    const rows = (Array.isArray(data) ? data : data ? [data] : []) as Record<string, unknown>[];
+    if (rows.length === 0) return { ...EMPTY_GUARD, codes_sent: [] };
+    const row = rows[0];
+    const wrong = typeof row.wrong_codes === 'number' && row.wrong_codes >= 0 ? Math.floor(row.wrong_codes) : 0;
+    const locked = row.locked_until === null || row.locked_until === undefined ? null : String(row.locked_until);
+    const sent = Array.isArray(row.codes_sent)
+      ? row.codes_sent.filter((value): value is string => typeof value === 'string')
+      : [];
+    return { wrong_codes: wrong, locked_until: locked, codes_sent: sent };
   }
 
   async writeSignInGuard(email: string, guard: SignInGuard): Promise<void> {
-    const user = await this.findUserByEmail(email);
-    // An unknown email has no account to guard; nothing is stored or revealed.
-    if (!user) return;
-    const { error } = await this.client.auth.admin.updateUserById(user.id, {
-      app_metadata: { ...user.app_metadata, sign_in_guard: guard },
+    const { error } = await this.client.rpc('app_write_sign_in_guard', {
+      p_email_hash: emailHash(email),
+      p_wrong_codes: guard.wrong_codes,
+      p_locked_until: guard.locked_until,
+      p_codes_sent: guard.codes_sent,
     });
     if (error) throw new Error('sign-in guard could not be stored');
+  }
+
+  async recordWrongSignInCode(
+    email: string,
+    nowIso: string,
+    _lockUntilIso: string,
+  ): Promise<{ wrong_codes: number; locked_until: string | null }> {
+    const { data, error } = await this.client.rpc('app_record_wrong_sign_in_code', {
+      p_email_hash: emailHash(email),
+      p_now: nowIso,
+    });
+    if (error) throw new Error('sign-in guard could not be stored');
+    const rows = (Array.isArray(data) ? data : data ? [data] : []) as Record<string, unknown>[];
+    const row = rows[0] ?? {};
+    const wrong = typeof row.wrong_codes === 'number' ? row.wrong_codes : Number(row.wrong_codes ?? 0);
+    const locked = row.locked_until === null || row.locked_until === undefined ? null : String(row.locked_until);
+    return { wrong_codes: wrong, locked_until: locked };
   }
 }
 
@@ -220,11 +272,20 @@ export class SupabaseSessionIssuer implements SessionIssuer {
 
   // Design 12 lesson 6: the server makes a one-time code for the owner and
   // checks it to get a normal Supabase session for that owner in that company.
-  async issueForOwner(ownerId: string): Promise<IssueOwnerResult> {
+  async setChosenCompany(ownerId: string, companyId: string): Promise<void> {
+    const { error } = await this.client.auth.admin.updateUserById(ownerId, {
+      app_metadata: { chosen_company_id: companyId },
+    });
+    if (error) throw new Error('company choice could not be stored');
+  }
+
+  async issueForOwner(ownerId: string, companyId: string): Promise<IssueOwnerResult> {
     try {
       const { data: got, error: getError } = await this.client.auth.admin.getUserById(ownerId);
       const email = got?.user?.email;
       if (getError || !email) return { ok: false, reason: 'unknown_owner' };
+      // The access token hook stamps the chosen company, checked against memberships.
+      await this.setChosenCompany(ownerId, companyId);
       const { data: link, error: linkError } = await this.client.auth.admin.generateLink({ type: 'magiclink', email });
       const hashed = link?.properties?.hashed_token;
       if (linkError || !hashed) return { ok: false, reason: 'unavailable' };
@@ -287,21 +348,36 @@ export class SupabaseSessionVerifier implements SessionVerifier {
       if (!ownerId || !companyId) return { ok: false };
       const exp = typeof claims.exp === 'number' ? claims.exp : jwtExpSeconds(token);
       if (!exp || exp * 1000 <= Date.now()) return { ok: false };
-      let role: 'owner' | 'member' | null = meta.role === 'owner' || meta.role === 'member' ? meta.role : null;
+      let role: 'owner' | 'member' | null =
+        meta.company_role === 'owner' || meta.company_role === 'member'
+          ? meta.company_role
+          : meta.role === 'owner' || meta.role === 'member'
+            ? meta.role
+            : null;
       if (!role) {
-        const { data: membership } = await this.client
+        const { data: membership, error: membershipError } = await this.client
           .from('memberships')
           .select('role')
           .eq('company_id', companyId)
           .eq('user_id', ownerId)
           .maybeSingle();
+        if (membershipError) return { ok: false };
         const found = (membership as { role?: unknown } | null)?.role;
         if (found === 'owner' || found === 'member') role = found;
       }
       if (!role) return { ok: false };
+      const { data: company, error: companyError } = await this.client
+        .from('companies')
+        .select('app_on')
+        .eq('company_id', companyId)
+        .maybeSingle();
+      if (companyError || !company || typeof (company as { app_on?: unknown }).app_on !== 'boolean') {
+        return { ok: false };
+      }
+      const appOn = (company as { app_on: boolean }).app_on;
       return {
         ok: true,
-        claims: { company_id: companyId, owner_id: ownerId, role, expires_at: isoSeconds(exp * 1000) },
+        claims: { company_id: companyId, owner_id: ownerId, role, expires_at: isoSeconds(exp * 1000), app_on: appOn },
       };
     } catch {
       return { ok: false };
