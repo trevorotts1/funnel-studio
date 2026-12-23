@@ -578,6 +578,42 @@ class TestConductorStopsOnEngineApproval(BridgeTestCase):
         read = self.module.read(COMPANY_A, approval_id)
         self.assertEqual((read["approval_id"], read["client_id"], read["status"]), (approval_id, COMPANY_A, "pending"))
 
+    def test_a_decided_turn_goes_on_from_its_stored_steps_and_asks_nothing_twice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            instructions = Path(folder) / "86-ultimate-funnel-ai" / "INSTRUCTIONS.md"
+            instructions.parent.mkdir(parents=True)
+            instructions.write_text("# Skill 86 stand-in\n", encoding="utf-8")
+            engine, states, seen = BridgeEngine(self.module), MemoryTurnStateStore(), []
+            ask = {"id": "call_1", "name": "approval.ask", "arguments": {"request": plan_request()}}
+
+            class Model(FakeModel):
+                def turn(self, company_id, role, messages, tools=(), *, max_tokens=4096):
+                    seen.append(json.dumps(messages))
+                    return super().turn(company_id, role, messages, tools, max_tokens=max_tokens)
+
+            model = Model([{"state": "done", "text": "", "tool_calls": [ask]},
+                           {"state": "done", "text": "It is being built.", "tool_calls": []}])
+            conductor = Conductor(model=model, engine=engine, emit=lambda event: event, state_store=states, clock=self.clock)
+            request = {"company_id": COMPANY_A, "chat_id": "chat_demo_1", "turn_id": "turn_bridge_2", "run_id": RUN,
+                       "working_mode": "do_it_for_me", "pack_dir": folder, "owner_message": "Build it.",
+                       "conversation": [], "notes": []}
+            stopped = conductor.run_turn(request)
+            self.assertEqual((stopped["state"], stopped["waiting_on"]), ("waiting", "approval"))
+
+            # What decidedTurnState() in apps/web/src/lib/approvals.ts writes on the owner's yes.
+            key = f"{COMPANY_A}:turn:turn_bridge_2"
+            state = states.load(key)
+            self.assertEqual((state["turn_id"], state["outcome"]["approval_id"]), ("turn_bridge_2", stopped["approval_id"]))
+            result = state["steps"][0]["result"]
+            result["message"] = "The owner said yes to campaign.build. The engine is carrying it out now."
+            result["details"]["status"] = "approved"
+            states.save(key, {**state, "done": False, "outcome": None})
+
+            resumed = conductor.run_turn(request)
+        self.assertEqual((resumed["state"], resumed["final_text"]), ("done", "It is being built."))
+        self.assertIn("The owner said yes to campaign.build.", seen[1])
+        self.assertEqual(len(engine.calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
