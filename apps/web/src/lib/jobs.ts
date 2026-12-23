@@ -8,7 +8,7 @@ import { jobStateSchema } from './contract/cloud';
 // F98 — jobs and the keeper (Design 3, Design 9, Design 10).
 //
 // A job is one durable row in the jobs table. The keeper runs every minute
-// (and when a job is queued): it queues due timed engine work once per period,
+// (and when a job is queued): it queues due timed engine work once per quarter hour,
 // starts what can run, takes back running jobs whose lease ran out, and leaves
 // everything alone while the kill switch reports "paused".
 //
@@ -60,6 +60,7 @@ export type JobPatch = Partial<
     | 'attempts'
     | 'updated_at'
     | 'stop_requested'
+    | 'payload'
   >
 >;
 
@@ -113,6 +114,7 @@ export interface JobStore {
   ): Promise<JobRow | null>;
   getDailyUsage(companyId: string, day: string): Promise<DailyUsageRow>;
   bumpDailyUsage(companyId: string, day: string, delta: DailyUsageDelta): Promise<void>;
+  deleteFinishedTimedJobs(companyId: string, before: string): Promise<void>;
 }
 
 export const DEFAULT_GLOBAL_SANDBOX_CAP = 10;
@@ -122,6 +124,11 @@ export const REASON_FREE_BUILDER = 'waiting for a free builder';
 export const REASON_PICKED_UP = 'picked up after a restart';
 export const DAILY_LIMIT_LINE = "You have reached today's limit. It resets at midnight Eastern.";
 export const TIMED_ENGINE_PREFIX = 'engine_tick:';
+// The engine's own table (its scheduler's schedule.json) has a check every 15 minutes; its
+// morning import and weekly report are local times, which fall on the same quarter hours.
+export const TIMED_ENGINE_MINUTES = 15;
+// The Health page counts the failures of the last hour; older finished rows only pile up, 96 a day.
+const TIMED_JOB_KEPT_SECONDS = 60 * 60;
 
 export type CreateJobInput = {
   company_id: string;
@@ -222,10 +229,15 @@ export function easternDay(date: Date): string {
 }
 
 export function defaultTimedEngineSchedule(companies: CompanyAppFlag[], now: Date): TimedEngineDue[] {
-  const day = easternDay(now);
+  const step = TIMED_ENGINE_MINUTES * 60_000;
+  const period = utcSeconds(new Date(Math.floor(now.getTime() / step) * step));
   return companies
     .filter((company) => company.app_on)
-    .map((company) => ({ company_id: company.company_id, period_key: day }));
+    .map((company) => ({ company_id: company.company_id, period_key: period }));
+}
+
+function isTimedEngineJob(job: JobRow): boolean {
+  return job.kind === 'light' && job.request_key.startsWith(TIMED_ENGINE_PREFIX);
 }
 
 export function timedEngineRequestKey(periodKey: string): string {
@@ -495,8 +507,16 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     const schedule = deps.timedEngine ?? defaultTimedEngineSchedule;
     const nowDate = clock();
     const due = await schedule(companies, nowDate);
+    // One run at a time per company: while one is open, the next is queued by the keeper after it ends.
+    const open = new Set(
+      due.length === 0
+        ? []
+        : (await store.listJobs({ states: ['queued', 'running'], kind: 'light' }))
+            .filter(isTimedEngineJob)
+            .map((job) => job.company_id),
+    );
     for (const tick of due) {
-      if (appOn.get(tick.company_id) !== true) continue;
+      if (appOn.get(tick.company_id) !== true || open.has(tick.company_id)) continue;
       const key = timedEngineRequestKey(tick.period_key);
       const { job, created } = await createJob(
         store,
@@ -508,7 +528,11 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
         },
         nowDate,
       );
-      if (created) result.timed_queued.push(job.job_id);
+      if (!created) continue;
+      result.timed_queued.push(job.job_id);
+      await store
+        .deleteFinishedTimedJobs(tick.company_id, utcSeconds(plusSeconds(nowDate, -TIMED_JOB_KEPT_SECONDS)))
+        .catch(() => undefined); // the next period tries again
     }
   }
 
@@ -605,7 +629,9 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       continue;
     }
 
-    if (await dailyCapReached(job.company_id, job.kind)) {
+    // The app's own timed work uses up none of the owner's daily jobs and does not stop at their limit.
+    const timed = isTimedEngineJob(job);
+    if (!timed && (await dailyCapReached(job.company_id, job.kind))) {
       await markWaiting(job, DAILY_LIMIT_LINE);
       continue;
     }
@@ -659,9 +685,11 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       companyHeavy.add(claimed.company_id);
       runningHeavy += 1;
     }
-    await store.bumpDailyUsage(claimed.company_id, day, { jobs: 1 });
-    const cachedUsage = usageCache.get(claimed.company_id);
-    if (cachedUsage) cachedUsage.jobs_started += 1;
+    if (!timed) {
+      await store.bumpDailyUsage(claimed.company_id, day, { jobs: 1 });
+      const cachedUsage = usageCache.get(claimed.company_id);
+      if (cachedUsage) cachedUsage.jobs_started += 1;
+    }
 
     let finalState: JobStatus = 'running';
     try {
@@ -887,6 +915,15 @@ export class InMemoryJobStore implements JobStore {
     this.usageRows.set(key, row);
   }
 
+  async deleteFinishedTimedJobs(companyId: string, before: string): Promise<void> {
+    for (const job of await this.listJobs({ company_id: companyId, states: ['done', 'failed', 'stopped'] })) {
+      if (!isTimedEngineJob(job) || Date.parse(job.updated_at) >= Date.parse(before)) continue;
+      this.rows.delete(job.job_id);
+      this.seqOf.delete(job.job_id);
+      this.uniqueKeyOf.delete(`${job.company_id}|${job.request_key}`);
+    }
+  }
+
   heartbeatsFor(jobId: string): Array<{ company_id: string; job_id: string; beat_at: string; lease_expires_at: string }> {
     return this.heartbeatRows.filter((row) => row.job_id === jobId).map((row) => ({ ...row }));
   }
@@ -1067,6 +1104,7 @@ export class SupabaseJobStore implements JobStore {
       'attempts',
       'updated_at',
       'stop_requested',
+      'payload',
     ] as const) {
       if (patch[key] !== undefined) update[key] = patch[key];
     }
@@ -1156,6 +1194,18 @@ export class SupabaseJobStore implements JobStore {
       p_pictures: Math.max(0, delta.pictures ?? 0),
     });
     if (error) throw new Error(`could not update daily usage: ${error.message}`);
+  }
+
+  async deleteFinishedTimedJobs(companyId: string, before: string): Promise<void> {
+    const { error } = await this.client
+      .from('jobs')
+      .delete()
+      .eq('company_id', companyId)
+      .eq('kind', 'light')
+      .eq('payload->>engine_tick', 'true')
+      .in('state', ['done', 'failed', 'stopped'])
+      .lt('updated_at', before);
+    if (error) throw new Error(`could not clear finished timed jobs: ${error.message}`);
   }
 }
 
