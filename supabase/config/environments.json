@@ -1,6 +1,9 @@
 {
   "version": 1,
-  "note": "Names only. No value is stored here: every value is typed by Trevor, or a person Trevor names, into Vercel's, Supabase's or GitHub's own settings pages (Design 9). A preview build holds only the preview names (Test values); a name that exists only in Live is never allowed outside a production build. See docs/RELEASING.md.",
+  "note": "Names only. No value is stored here: every value is typed by Trevor, or a person Trevor names, into Vercel's, Supabase's or GitHub's own settings pages (Design 9). A preview build holds only the preview names (Test values); a name that exists only in Live is never allowed outside a production build. Names in server_only_names are server-only: read on the server, never exposed to a browser. See docs/RELEASING.md.",
+  "server_only_names": [
+    "UFA_OWNER_LINK_SECRET"
+  ],
   "environments": {
     "checks": {
       "where": "GitHub check runner",
@@ -19,6 +22,7 @@
         "SUPABASE_SERVICE_ROLE_KEY",
         "SUPABASE_SECRET_KEY",
         "CRON_SECRET",
+        "UFA_OWNER_LINK_SECRET",
         "TEST_SUPABASE_DB_URL"
       ],
       "preview_names": [
@@ -29,7 +33,8 @@
         "SUPABASE_URL",
         "SUPABASE_SERVICE_ROLE_KEY",
         "SUPABASE_SECRET_KEY",
-        "CRON_SECRET"
+        "CRON_SECRET",
+        "UFA_OWNER_LINK_SECRET"
       ]
     },
     "live": {
@@ -44,6 +49,7 @@
         "SUPABASE_SERVICE_ROLE_KEY",
         "SUPABASE_SECRET_KEY",
         "CRON_SECRET",
+        "UFA_OWNER_LINK_SECRET",
         "LIVE_SUPABASE_DB_URL"
       ]
     }

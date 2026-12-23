@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { z } from 'zod';
 import { canonicalJson, idSchema } from './contract/common';
@@ -37,7 +37,7 @@ export const DOOR_SIGNATURE_HEADER = 'x-ufa-door-signature';
 
 export const DOOR_CALL_WINDOW_MS = 5 * 60_000;
 export const DOOR_FUTURE_SKEW_MS = 60_000;
-export const DOOR_RATE_LIMIT_PER_MINUTE = 60;
+export const DOOR_RATE_LIMIT_PER_MINUTE = 20;
 export const DOOR_RATE_WINDOW_MS = 60_000;
 export const DOOR_OWNER_LINK_TTL_MS = 10 * 60_000;
 export const KEEPER_STALE_MS = 2 * 60_000;
@@ -141,6 +141,7 @@ export type DoorsDeps = {
   store: DoorStore;
   jobs: JobStore;
   appAddress: string;
+  ownerLinkSecret?: string;
   issuer?: SessionIssuer;
   now?: () => number;
   rateLimiter?: RateLimiter;
@@ -185,8 +186,8 @@ export function chatIdForRequest(companyId: string, requestKey: string): string 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-function ownerLinkToken(companyId: string, boxId: string, requestKey: string): string {
-  return createHash('sha256')
+function ownerLinkToken(companyId: string, boxId: string, requestKey: string, secret: string): string {
+  return createHmac('sha256', secret)
     .update(`ufa-owner-link-token:1:${companyId}:${boxId}:${requestKey}`, 'utf8')
     .digest('base64url');
 }
@@ -203,8 +204,13 @@ function ownerLinkId(companyId: string, boxId: string, requestKey: string): stri
 }
 
 // ---------------------------------------------------------------------------
-// Rate limit: sliding window per company and door (60 calls a minute, Design 9)
+// Rate limit: sliding window per company and door in one server copy
 // ---------------------------------------------------------------------------
+
+// shortcut: the count lives in one server copy's memory, so the total across
+// copies is copies x 20 a minute; lowered from Design 9's 60 so up to three
+// copies stay within 60. Replace with a database counter if the cross-copy
+// total must be exact.
 
 export class SlidingWindowRateLimiter implements RateLimiter {
   private readonly hits = new Map<string, number[]>();
@@ -898,6 +904,7 @@ export function getDoorsDeps(): DoorsDeps | null {
     store: new SupabaseDoorStore(client),
     jobs: new SupabaseJobStore({ client }),
     appAddress: auth.appAddress,
+    ownerLinkSecret: process.env.UFA_OWNER_LINK_SECRET,
     issuer: auth.issuer,
     now: auth.now,
   };
@@ -1223,7 +1230,9 @@ type OwnerLinkCall = Extract<z.infer<typeof interfaceCallSchema>, { call: 'owner
 
 async function handleOwnerLink(ctx: CallContext, call: OwnerLinkCall): Promise<Response> {
   const { deps, companyId, box, nowMs, nowIso } = ctx;
-  const token = ownerLinkToken(companyId, box.id, call.request_key);
+  const secret = deps.ownerLinkSecret;
+  if (!secret) return refuse('door_unavailable', 'Owner links are not available right now.', 503);
+  const token = ownerLinkToken(companyId, box.id, call.request_key, secret);
   const linkHash = ownerLinkHash(token);
   let row = await deps.store.getOwnerLinkByHash(linkHash);
   if (!row) {
@@ -1528,7 +1537,7 @@ export function makeOpenLinkHandler(getDeps: () => DoorsDeps | null): OpenLinkHa
       if (!ownerId) return refuse('door_link_unknown', 'This link is not known.', 401);
       let issued;
       try {
-        issued = await deps.issuer.issueForOwner(ownerId);
+        issued = await deps.issuer.issueForOwner(ownerId, consumed.link.company_id);
       } catch {
         return refuse('door_unavailable', 'Sign-in is not available right now.', 503);
       }

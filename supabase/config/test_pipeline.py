@@ -355,6 +355,18 @@ def test_a2_names_per_environment_keep_live_out_of_preview():
     assert "TEST_SUPABASE_DB_URL" not in live_names
 
 
+def test_a2_owner_link_secret_is_a_server_only_name():
+    config = environments()
+    names = config["environments"]
+    server_only = config.get("server_only_names")
+    assert isinstance(server_only, list)
+    assert "UFA_OWNER_LINK_SECRET" in server_only
+    assert set(server_only) <= set(names["test"]["names"])
+    assert set(server_only) <= set(names["live"]["names"])
+    assert "UFA_OWNER_LINK_SECRET" in names["test"]["preview_names"]
+    assert all(not name.startswith("NEXT_PUBLIC_") for name in server_only)
+
+
 def test_a2_guard_accepts_only_previews_without_live_values(tmp_path):
     config = environments()
     script = guard_script()

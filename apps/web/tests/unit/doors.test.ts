@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -27,6 +28,7 @@ import {
   OPEN_LINK_ROUTE,
   SLOW_DOWN_WORDS,
   SlidingWindowRateLimiter,
+  SupabaseDoorStore,
   defaultKeeperStatus,
   doorSigningText,
   makeDoorHandler,
@@ -49,6 +51,8 @@ const CC_B = 'https://cc-b.example.test';
 const T0 = Date.parse('2026-12-23T12:00:00Z');
 const COMPANY_A = 'company_demo_a';
 const COMPANY_B = 'company_demo_b';
+const OWNER_LINK_SECRET_A = 'fixture-owner-link-alpha';
+const OWNER_LINK_SECRET_B = 'fixture-owner-link-beta';
 
 function iso(ms: number): string {
   return utcSeconds(new Date(ms));
@@ -79,20 +83,24 @@ class StandInIssuer implements SessionIssuer {
     this.accounts.set(ownerId, { company_id: companyId });
   }
 
-  async issueForOwner(ownerId: string): Promise<IssueOwnerResult> {
+  async issueForOwner(ownerId: string, companyId: string): Promise<IssueOwnerResult> {
     const acct = this.accounts.get(ownerId);
-    if (!acct) return { ok: false, reason: 'unknown_owner' };
+    if (!acct || acct.company_id !== companyId) return { ok: false, reason: 'unknown_owner' };
     this.issued.push(ownerId);
     const nowSec = Math.floor(this.nowMs() / 1000);
     const raw: RawIssuedSession = {
-      access_token: fakeAccessToken(ownerId, acct.company_id, nowSec),
+      access_token: fakeAccessToken(ownerId, companyId, nowSec),
       refresh_token: 'standin-refresh',
       token_type: 'bearer',
       expires_in: 3600,
       expires_at: nowSec + 3600,
-      user: { id: ownerId, app_metadata: { company_id: acct.company_id, role: 'owner' } },
+      user: { id: ownerId, app_metadata: { company_id: companyId, role: 'owner' } },
     };
     return { ok: true, raw };
+  }
+
+  async setChosenCompany(_ownerId: string, _companyId: string): Promise<void> {
+    return;
   }
 
   async sendSignInCode(_email: string): Promise<{ ok: true } | { ok: false; reason: 'unavailable' }> {
@@ -129,6 +137,7 @@ function makeHarness(over: Partial<DoorsDeps> = {}) {
     store,
     jobs,
     appAddress: APP,
+    ownerLinkSecret: OWNER_LINK_SECRET_A,
     issuer,
     now: () => clock.now,
     rateLimiter: new SlidingWindowRateLimiter(),
@@ -274,6 +283,227 @@ function walkFiles(dir: string): string[] {
     else found.push(full);
   }
   return found;
+}
+
+// A small recording stand-in for the Supabase client: it keeps rows in memory
+// and records the table, operation, payload and filters of every query the
+// production store sends. No network and no real database.
+type StoredRow = Record<string, unknown>;
+type RecordingFilter = { kind: 'eq' | 'is' | 'gt'; column: string; value: unknown };
+type RecordedQuery = {
+  table: string;
+  op: 'select' | 'insert' | 'update';
+  columns: string | null;
+  payload: unknown;
+  filters: RecordingFilter[];
+  order: Array<{ column: string; ascending: boolean }>;
+  limit: number | null;
+  mode: 'many' | 'maybeSingle' | 'single';
+};
+type RecordingResult = { data: unknown; error: { code?: string; message?: string } | null };
+
+function filterMatches(row: StoredRow, filters: RecordingFilter[]): boolean {
+  for (const filter of filters) {
+    const value = row[filter.column];
+    if (filter.kind === 'eq' || filter.kind === 'is') {
+      if (value !== filter.value) return false;
+    } else {
+      const left = typeof value === 'string' ? Date.parse(value) : value;
+      const right = typeof filter.value === 'string' ? Date.parse(filter.value) : filter.value;
+      if (!(typeof left === 'number' && typeof right === 'number' && left > right)) return false;
+    }
+  }
+  return true;
+}
+
+class RecordingQuery implements PromiseLike<RecordingResult> {
+  op: RecordedQuery['op'] = 'select';
+  columns: string | null = null;
+  payload: unknown = null;
+  filters: RecordingFilter[] = [];
+  orderBy: Array<{ column: string; ascending: boolean }> = [];
+  limitCount: number | null = null;
+  mode: RecordedQuery['mode'] = 'many';
+  private executed: RecordingResult | null = null;
+
+  constructor(private readonly client: RecordingClient, private readonly table: string) {}
+
+  select(columns: string): this {
+    this.columns = columns;
+    return this;
+  }
+  insert(payload: unknown): this {
+    this.op = 'insert';
+    this.payload = payload;
+    return this;
+  }
+  update(payload: unknown): this {
+    this.op = 'update';
+    this.payload = payload;
+    return this;
+  }
+  eq(column: string, value: unknown): this {
+    this.filters.push({ kind: 'eq', column, value });
+    return this;
+  }
+  is(column: string, value: unknown): this {
+    this.filters.push({ kind: 'is', column, value });
+    return this;
+  }
+  gt(column: string, value: unknown): this {
+    this.filters.push({ kind: 'gt', column, value });
+    return this;
+  }
+  order(column: string, options?: { ascending?: boolean }): this {
+    this.orderBy.push({ column, ascending: options?.ascending ?? true });
+    return this;
+  }
+  limit(count: number): this {
+    this.limitCount = count;
+    return this;
+  }
+  maybeSingle(): this {
+    this.mode = 'maybeSingle';
+    return this;
+  }
+  single(): this {
+    this.mode = 'single';
+    return this;
+  }
+
+  private snapshot(): RecordedQuery {
+    return {
+      table: this.table,
+      op: this.op,
+      columns: this.columns,
+      payload: this.payload,
+      filters: this.filters.map((filter) => ({ ...filter })),
+      order: this.orderBy.map((entry) => ({ ...entry })),
+      limit: this.limitCount,
+      mode: this.mode,
+    };
+  }
+
+  private execute(): RecordingResult {
+    if (!this.executed) this.executed = this.client.run(this.snapshot());
+    return this.executed;
+  }
+
+  then<TResult1 = RecordingResult, TResult2 = never>(
+    onfulfilled?: ((value: RecordingResult) => TResult1 | PromiseLike<TResult1>) | null,
+    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+  ): Promise<TResult1 | TResult2> {
+    return Promise.resolve()
+      .then(() => this.execute())
+      .then(onfulfilled, onrejected);
+  }
+}
+
+class RecordingClient {
+  readonly queries: RecordedQuery[] = [];
+  private readonly tables = new Map<string, StoredRow[]>();
+  private idSeq = 0;
+
+  from(table: string): RecordingQuery {
+    return new RecordingQuery(this, table);
+  }
+
+  rows(table: string): StoredRow[] {
+    return (this.tables.get(table) ?? []).map((row) => ({ ...row }));
+  }
+
+  private tableRows(table: string): StoredRow[] {
+    let rows = this.tables.get(table);
+    if (!rows) {
+      rows = [];
+      this.tables.set(table, rows);
+    }
+    return rows;
+  }
+
+  run(query: RecordedQuery): RecordingResult {
+    this.queries.push(query);
+    if (query.op === 'select') return this.runSelect(query);
+    if (query.op === 'insert') return this.runInsert(query);
+    return this.runUpdate(query);
+  }
+
+  private resultFor(rows: StoredRow[], mode: RecordedQuery['mode']): RecordingResult {
+    const copies = rows.map((row) => ({ ...row }));
+    if (mode === 'maybeSingle') return { data: copies[0] ?? null, error: null };
+    if (mode === 'single') {
+      if (copies.length === 0) return { data: null, error: { code: 'PGRST116', message: 'no row' } };
+      return { data: copies[0], error: null };
+    }
+    return { data: copies, error: null };
+  }
+
+  private runSelect(query: RecordedQuery): RecordingResult {
+    const rows = this.tableRows(query.table)
+      .filter((row) => filterMatches(row, query.filters))
+      .sort((a, b) => {
+        for (const entry of query.order) {
+          const left = a[entry.column];
+          const right = b[entry.column];
+          let cmp: number;
+          if (typeof left === 'number' && typeof right === 'number') cmp = left - right;
+          else cmp = String(left ?? '').localeCompare(String(right ?? ''));
+          if (cmp !== 0) return entry.ascending ? cmp : -cmp;
+        }
+        return 0;
+      });
+    const limited = query.limit === null ? rows : rows.slice(0, query.limit);
+    return this.resultFor(limited, query.mode);
+  }
+
+  private violatesUnique(table: string, row: StoredRow, rows: StoredRow[]): boolean {
+    if (rows.some((existing) => existing.id === row.id)) return true;
+    if (table === 'pairing_codes' && rows.some((existing) => existing.code_hash === row.code_hash)) return true;
+    if (table === 'turns') {
+      if (rows.some((existing) => existing.chat_id === row.chat_id && existing.seq === row.seq)) return true;
+      if (
+        row.request_key !== null &&
+        row.request_key !== undefined &&
+        rows.some((existing) => existing.company_id === row.company_id && existing.request_key === row.request_key)
+      ) {
+        return true;
+      }
+    }
+    if (
+      table === 'chat_campaign_links' &&
+      rows.some((existing) => existing.chat_id === row.chat_id && existing.run_id === row.run_id)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private runInsert(query: RecordedQuery): RecordingResult {
+    const rows = this.tableRows(query.table);
+    const incoming = Array.isArray(query.payload) ? (query.payload as StoredRow[]) : [query.payload as StoredRow];
+    const inserted: StoredRow[] = [];
+    for (const raw of incoming) {
+      const row: StoredRow = { ...raw };
+      if (row.id === undefined) row.id = `${query.table}_${++this.idSeq}`;
+      if (this.violatesUnique(query.table, row, rows)) {
+        return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+      }
+      rows.push(row);
+      inserted.push({ ...row });
+    }
+    return this.resultFor(inserted, query.mode);
+  }
+
+  private runUpdate(query: RecordedQuery): RecordingResult {
+    const patch = query.payload as StoredRow;
+    const changed: StoredRow[] = [];
+    for (const row of this.tableRows(query.table)) {
+      if (!filterMatches(row, query.filters)) continue;
+      Object.assign(row, patch);
+      changed.push({ ...row });
+    }
+    return this.resultFor(changed, query.mode);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -681,7 +911,7 @@ test('F97-A4: events after a point come back in order, for the caller company on
 // ---------------------------------------------------------------------------
 
 test('F97-A5: over the rate limit the answer is a plain slow down and nothing is lost or half done', async () => {
-  // The limiter itself: 60 calls a minute, then slow down, then open again.
+  // The limiter itself: 20 calls a minute per copy, then slow down, then open again.
   const limiter = new SlidingWindowRateLimiter();
   for (let i = 0; i < DOOR_RATE_LIMIT_PER_MINUTE; i += 1) {
     assert.equal(limiter.hit(`${COMPANY_A}|chat`, T0 + i, DOOR_RATE_LIMIT_PER_MINUTE, 60_000).allowed, true);
@@ -1217,6 +1447,276 @@ test('transfer_campaign exports and imports a company move file with its digest,
 });
 
 // ---------------------------------------------------------------------------
+// F97G-D1 — the owner link is keyed with a server-only secret, the rate limit
+// is stated per server copy, and the production store is tested against a
+// recording stand-in client.
+// ---------------------------------------------------------------------------
+
+test('F97G-D1a: an owner link cannot be worked out without the server secret', async () => {
+  const h = makeHarness();
+  const call = { version: 1, call: 'owner_link', request_key: 'req_link_hmac_1', door: 'chat' };
+  const first = await callA(h, call);
+  assert.equal(first.res.status, 200);
+  const link = String(first.json?.link);
+  const token = new URL(link).searchParams.get('link') ?? '';
+  const knownText = `ufa-owner-link-token:1:${COMPANY_A}:box_a:req_link_hmac_1`;
+  const plainToken = createHash('sha256').update(knownText, 'utf8').digest('base64url');
+  const expected = createHmac('sha256', OWNER_LINK_SECRET_A).update(knownText, 'utf8').digest('base64url');
+  assert.equal(token, expected, 'the token is a keyed hash using the server secret');
+  assert.notEqual(token, plainToken, 'the token is not a plain hash of the three known values');
+
+  // Same request key and secret: the same link comes back.
+  const replay = await callA(h, call);
+  assert.equal(replay.json?.link, link);
+  assert.equal(new URL(String(replay.json?.link)).searchParams.get('link'), token);
+
+  // A different secret gives a different token for the same company, box and key.
+  const otherSecret = makeHarness({ ownerLinkSecret: OWNER_LINK_SECRET_B });
+  const other = await callA(otherSecret, call);
+  assert.equal(other.res.status, 200);
+  const otherToken = new URL(String(other.json?.link)).searchParams.get('link') ?? '';
+  assert.notEqual(otherToken, token, 'a different secret changes the link');
+  assert.notEqual(otherToken, plainToken);
+
+  // The plain SHA-256 token is not accepted by the open-link target.
+  const plainOpen = await h.open(new Request(`${APP}${OPEN_LINK_ROUTE}?link=${plainToken}`, { method: 'GET' }));
+  assert.equal(plainOpen.status, 401);
+  assert.equal((await readJson(plainOpen))?.refusal, 'door_link_unknown');
+  assert.equal(plainOpen.headers.getSetCookie().length, 0);
+});
+
+test('F97G-D1b: owner_link answers 503 when the owner link secret is missing', async () => {
+  const call = { version: 1, call: 'owner_link', request_key: 'req_link_no_secret', door: 'chat' };
+  for (const secret of [undefined, '']) {
+    const h = makeHarness({ ownerLinkSecret: secret });
+    const r = await callA(h, call);
+    assert.equal(r.res.status, 503);
+    assert.equal(r.json?.ok, false);
+    assert.equal(r.json?.refusal, 'door_unavailable');
+    assert.equal(h.store.allOwnerLinks().length, 0, 'no link row is written');
+  }
+  const source = readFileSync(join(webRoot, 'src/lib/doors.ts'), 'utf8');
+  assert.ok(source.includes('process.env.UFA_OWNER_LINK_SECRET'), 'the secret is read from the server environment');
+});
+
+test('F97G-D1d: the rate limit is per server copy and lowered to match', () => {
+  assert.equal(DOOR_RATE_LIMIT_PER_MINUTE, 20);
+  assert.ok(DOOR_RATE_LIMIT_PER_MINUTE < 60);
+  const doc = readFileSync(docsFile, 'utf8');
+  assert.ok(doc.includes('per server copy'));
+  assert.ok(doc.includes('20 calls a minute'));
+  assert.ok(doc.includes('UFA_OWNER_LINK_SECRET'));
+
+  const limiter = new SlidingWindowRateLimiter();
+  for (let i = 0; i < DOOR_RATE_LIMIT_PER_MINUTE; i += 1) {
+    assert.equal(limiter.hit(`${COMPANY_A}|chat`, T0 + i, DOOR_RATE_LIMIT_PER_MINUTE, 60_000).allowed, true);
+  }
+  const blocked = limiter.hit(`${COMPANY_A}|chat`, T0 + DOOR_RATE_LIMIT_PER_MINUTE, DOOR_RATE_LIMIT_PER_MINUTE, 60_000);
+  assert.equal(blocked.allowed, false);
+  if (!blocked.allowed) assert.ok(blocked.retry_after_seconds >= 1);
+
+  const env = JSON.parse(readFileSync(join(repoRoot, 'supabase/config/environments.json'), 'utf8')) as {
+    server_only_names?: unknown;
+    environments?: Record<string, { names?: unknown }>;
+  };
+  const serverOnly = env.server_only_names;
+  if (!Array.isArray(serverOnly)) assert.fail('server_only_names is a list');
+  assert.ok(serverOnly.includes('UFA_OWNER_LINK_SECRET'));
+  const testNames = env.environments?.test?.names;
+  if (!Array.isArray(testNames)) assert.fail('test names is a list');
+  assert.ok(testNames.includes('UFA_OWNER_LINK_SECRET'));
+  const liveNames = env.environments?.live?.names;
+  if (!Array.isArray(liveNames)) assert.fail('live names is a list');
+  assert.ok(liveNames.includes('UFA_OWNER_LINK_SECRET'));
+});
+
+test('F97G-D1c: SupabaseDoorStore inserts an owner link and uses it once against a recording client', async () => {
+  const client = new RecordingClient();
+  const store = new SupabaseDoorStore(client as unknown as SupabaseClient);
+  const row = {
+    link_id: 'ol_demo_sb_1',
+    company_id: COMPANY_A,
+    box_id: 'box_a',
+    link_hash: 'a'.repeat(64),
+    created_at: iso(T0),
+    expires_at: iso(T0 + DOOR_OWNER_LINK_TTL_MS),
+    used_at: null,
+  };
+  const inserted = await store.insertOwnerLink(row);
+  assert.equal(inserted.created, true);
+  assert.equal(inserted.link.company_id, COMPANY_A);
+  assert.equal(inserted.link.box_id, 'box_a');
+  assert.equal(inserted.link.link_hash, row.link_hash);
+  assert.equal(inserted.link.expires_at, row.expires_at);
+  assert.equal(inserted.link.used_at, null);
+  const insertQuery = client.queries[0];
+  assert.equal(insertQuery.table, 'pairing_codes');
+  assert.equal(insertQuery.op, 'insert');
+  assert.equal(insertQuery.columns, '*');
+  assert.equal(insertQuery.mode, 'single');
+  assert.deepEqual(insertQuery.payload, {
+    company_id: COMPANY_A,
+    code_hash: row.link_hash,
+    created_by: 'box_a',
+    created_at: row.created_at,
+    expires_at: row.expires_at,
+    used_at: null,
+    used_by_box_id: null,
+  });
+
+  // A second insert of the same hash hits the unique rule and returns the first row.
+  const duplicate = await store.insertOwnerLink({ ...row, box_id: 'box_other' });
+  assert.equal(duplicate.created, false);
+  assert.equal(duplicate.link.box_id, 'box_a');
+  assert.equal(client.rows('pairing_codes').length, 1);
+  assert.equal(client.queries[1].op, 'insert');
+  assert.equal(client.queries[2].op, 'select');
+  assert.deepEqual(client.queries[2].filters, [{ kind: 'eq', column: 'code_hash', value: row.link_hash }]);
+  assert.equal(client.queries[2].mode, 'maybeSingle');
+
+  const claimedAt = iso(T0 + 1000);
+  const claimed = await store.consumeOwnerLink(row.link_hash, claimedAt);
+  assert.equal(claimed.ok, true);
+  if (claimed.ok) {
+    assert.equal(claimed.link.link_hash, row.link_hash);
+    assert.equal(claimed.link.used_at, claimedAt);
+  }
+  const claimQuery = client.queries[3];
+  assert.equal(claimQuery.table, 'pairing_codes');
+  assert.equal(claimQuery.op, 'update');
+  assert.deepEqual(claimQuery.payload, { used_at: claimedAt });
+  assert.deepEqual(claimQuery.filters, [
+    { kind: 'eq', column: 'code_hash', value: row.link_hash },
+    { kind: 'is', column: 'used_at', value: null },
+    { kind: 'gt', column: 'expires_at', value: claimedAt },
+  ]);
+  assert.equal(claimQuery.columns, '*');
+  assert.equal(claimQuery.mode, 'many');
+
+  const second = await store.consumeOwnerLink(row.link_hash, iso(T0 + 2000));
+  assert.equal(second.ok, false);
+  if (!second.ok) assert.equal(second.reason, 'used');
+  assert.equal(client.rows('pairing_codes')[0].used_at, claimedAt, 'the first claim time is kept');
+  const reread = client.queries[5];
+  assert.equal(reread.op, 'select');
+  assert.equal(reread.table, 'pairing_codes');
+  assert.equal(reread.mode, 'maybeSingle');
+});
+
+test('F97G-D1c: SupabaseDoorStore writes chats and turns and handles unique violations', async () => {
+  const client = new RecordingClient();
+  const store = new SupabaseDoorStore(client as unknown as SupabaseClient);
+  const chatRow = {
+    chat_id: 'chat_demo_sb_1',
+    company_id: COMPANY_A,
+    title: 'Plan my next move',
+    state: 'working' as const,
+    last_activity_at: iso(T0),
+    hidden: false,
+    created_at: iso(T0),
+  };
+  const created = await store.createChat(chatRow);
+  assert.equal(created.created, true);
+  assert.equal(created.chat.chat_id, chatRow.chat_id);
+  const chatInsert = client.queries[0];
+  assert.equal(chatInsert.table, 'chats');
+  assert.equal(chatInsert.op, 'insert');
+  assert.equal(chatInsert.mode, 'single');
+  assert.deepEqual(chatInsert.payload, {
+    id: chatRow.chat_id,
+    company_id: COMPANY_A,
+    title: chatRow.title,
+    state: 'working',
+    last_activity_at: chatRow.last_activity_at,
+    hidden: false,
+    created_at: chatRow.created_at,
+    updated_at: chatRow.created_at,
+  });
+
+  // The same chat id again is a unique violation; the store reads and returns the first row.
+  const conflict = await store.createChat({ ...chatRow, title: 'Another title' });
+  assert.equal(conflict.created, false);
+  assert.equal(conflict.chat.title, chatRow.title);
+  assert.equal(client.rows('chats').length, 1);
+  const chatQueries = client.queries.filter((query) => query.table === 'chats');
+  assert.equal(chatQueries.length, 3);
+  assert.equal(chatQueries[1].op, 'insert');
+  assert.equal(chatQueries[2].op, 'select');
+  assert.deepEqual(chatQueries[2].filters, [
+    { kind: 'eq', column: 'company_id', value: COMPANY_A },
+    { kind: 'eq', column: 'id', value: chatRow.chat_id },
+  ]);
+
+  const later = iso(T0 + 2000);
+  const updated = await store.updateChat(COMPANY_A, chatRow.chat_id, { state: 'idle', last_activity_at: later });
+  assert.equal(updated?.state, 'idle');
+  assert.equal(updated?.last_activity_at, later);
+  const chatUpdate = client.queries[client.queries.length - 1];
+  assert.equal(chatUpdate.op, 'update');
+  assert.deepEqual(chatUpdate.payload, { state: 'idle', last_activity_at: later, updated_at: later });
+  assert.deepEqual(chatUpdate.filters, [
+    { kind: 'eq', column: 'company_id', value: COMPANY_A },
+    { kind: 'eq', column: 'id', value: chatRow.chat_id },
+  ]);
+
+  const turnInput = {
+    turn_id: 'turn_demo_sb_1',
+    company_id: COMPANY_A,
+    chat_id: chatRow.chat_id,
+    role: 'owner' as const,
+    text: 'Make me a page.',
+    page_ref: null,
+    request_key: 'req_sb_turn_1',
+    edited_from_id: null,
+    origin_tag: originTagForChat(chatRow.chat_id),
+    created_at: iso(T0),
+  };
+  const firstTurn = await store.appendTurn(turnInput);
+  assert.equal(firstTurn.created, true);
+  assert.equal(firstTurn.turn.seq, 1);
+  let turnQueries = client.queries.filter((query) => query.table === 'turns');
+  assert.equal(turnQueries.length, 2);
+  assert.equal(turnQueries[0].op, 'select');
+  assert.deepEqual(turnQueries[0].filters, [
+    { kind: 'eq', column: 'company_id', value: COMPANY_A },
+    { kind: 'eq', column: 'chat_id', value: chatRow.chat_id },
+  ]);
+  assert.deepEqual(turnQueries[0].order, [{ column: 'seq', ascending: true }]);
+  assert.equal(turnQueries[1].op, 'insert');
+  assert.equal(turnQueries[1].mode, 'single');
+  assert.deepEqual(turnQueries[1].payload, {
+    id: turnInput.turn_id,
+    company_id: COMPANY_A,
+    chat_id: chatRow.chat_id,
+    seq: 1,
+    role: 'owner',
+    text: turnInput.text,
+    page_ref: null,
+    request_key: turnInput.request_key,
+    edited_from_id: null,
+    origin_tag: turnInput.origin_tag,
+    created_at: turnInput.created_at,
+  });
+
+  // The same request key with a new turn id is a unique violation; the first turn comes back.
+  const replay = await store.appendTurn({ ...turnInput, turn_id: 'turn_demo_sb_2', text: 'Different words.' });
+  assert.equal(replay.created, false);
+  assert.equal(replay.turn.turn_id, turnInput.turn_id);
+  assert.equal(replay.turn.text, turnInput.text);
+  assert.equal(client.rows('turns').length, 1);
+  turnQueries = client.queries.filter((query) => query.table === 'turns');
+  assert.equal(turnQueries.length, 5);
+  assert.equal(turnQueries[2].op, 'select');
+  assert.equal(turnQueries[3].op, 'insert');
+  assert.equal(turnQueries[4].op, 'select');
+  assert.deepEqual(turnQueries[4].filters, [
+    { kind: 'eq', column: 'company_id', value: COMPANY_A },
+    { kind: 'eq', column: 'request_key', value: turnInput.request_key },
+  ]);
+  assert.equal(turnQueries[4].mode, 'maybeSingle');
+});
+
+// ---------------------------------------------------------------------------
 // Builder checks: owned paths exist, no operator path, contract and docs agree.
 // ---------------------------------------------------------------------------
 
@@ -1244,7 +1744,9 @@ test('builder checks: owned paths exist, hold no operator path, and docs/INTERFA
   }
   for (const name of INTERFACE_CALLS) assert.ok(doc.includes(`\`${name}\``), `call ${name} is documented`);
   assert.match(doc, /no call[^.]*decid[^.]*approval/i);
-  assert.ok(doc.includes('60 calls a minute'));
+  assert.ok(doc.includes(`${DOOR_RATE_LIMIT_PER_MINUTE} calls a minute`));
+  assert.ok(doc.includes('per server copy'));
+  assert.ok(doc.includes('UFA_OWNER_LINK_SECRET'));
   assert.ok(doc.includes('five minutes') || doc.includes('5 minutes'));
   assert.ok(doc.includes('one-use') && doc.includes('ten minutes') || doc.includes('10 minutes'));
   assert.ok(doc.includes(KEEPER_STOPPED_WORDS) || doc.includes('keeper is stopped'));
