@@ -25,17 +25,56 @@ exist only in the production scope; a preview build holds Test values only.
 environment. It holds no value, and `supabase/config/environments.mjs` reads it
 for the build guard and the tests.
 
-| Environment | Names |
-| --- | --- |
-| Checks (GitHub) | none: the checks use stand-ins and a throwaway database, and hold no secret |
-| Test | `UFA_ENVIRONMENT`, `APP_ADDRESS`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, `CRON_SECRET`, `TEST_SUPABASE_DB_URL` |
-| Preview (inside Test) | all Test names except `TEST_SUPABASE_DB_URL`; a preview build never runs a database migration |
-| Live | the same runtime names as Test, plus `LIVE_SUPABASE_DB_URL` |
+Three kinds of names are in that file:
 
-`LIVE_SUPABASE_DB_URL` is the one name that exists only in Live. In Vercel,
-the Preview scope holds Test values and the Production scope holds Live
-values; `UFA_ENVIRONMENT` is `test` in Preview and `live` in Production.
-Trevor sets that scoping in Vercel's settings page.
+- **Typed by a person** (the table below). Checks on GitHub hold none of them.
+- **`names_nobody_types`**: read by the code, but set by Vercel, GitHub, the
+  worker image or one job. Do not type these.
+- **Database addresses for releasing**: `TEST_SUPABASE_DB_URL` and
+  `LIVE_SUPABASE_DB_URL`. They go into GitHub, never into Vercel.
+
+`supabase/config/test_settings_named.py` fails when the code reads a setting
+that is in none of these lists, or when a typed one has no row in this table.
+
+In Vercel, open the project, then Settings, then Environment Variables. Type
+each name exactly as written. Type it twice: once for **Preview** with the Test
+value, once for **Production** with the Live value. Choose "Sensitive" for
+every value marked SECRET. Vercel uses a changed value only from the next
+deployment, so redeploy after a change.
+
+"Make one up" means a new random password of 64 letters and numbers from a
+password manager. Make a different one for each setting, and different ones for
+Test and Live. Never send one by chat or email.
+
+| Setting | Needed? | What to type |
+| --- | --- | --- |
+| `UFA_ENVIRONMENT` | yes | `test` in Preview, `live` in Production |
+| `APP_ADDRESS` | yes | the app's web address, starting with https, with nothing after the name (Test and Live have different addresses) |
+| `NEXT_PUBLIC_APP_URL` | yes | the same address again |
+| `NEXT_PUBLIC_SUPABASE_URL` | yes | the Supabase project's address (Supabase, Connect) |
+| `SUPABASE_URL` | yes | the same Supabase address again |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | yes, or the next one | Supabase's public key, named "anon". It is meant to be public |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | only without the one above | Supabase's newer public key, named "publishable" |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes, or the next one | SECRET. Supabase's server key, named "service_role". It opens every company's data |
+| `SUPABASE_SECRET_KEY` | only without the one above | SECRET. Supabase's newer server key, named "secret" |
+| `CRON_SECRET` | yes | SECRET. Make one up. Vercel shows it when it wakes the keeper every minute |
+| `UFA_OWNER_LINK_SECRET` | yes | SECRET. Make one up. It signs the "let me drive" links |
+| `FILES_LINK_SECRET` | yes | SECRET. Make one up. It signs links to private files. Left empty, the app signs them with the Supabase server key instead |
+| `UFA_ENGINE_SECRET` | yes | SECRET. Make one up. It lets only the app itself call its engine |
+| `UFA_WORKER_DB_URL` | yes | SECRET. The database address for the user `worker`: Supabase, Connect, Transaction pooler, port 6543, with the user name changed from `postgres.` to `worker.` and the worker's own password (handoff, section 10, step 5) |
+| `UFA_SANDBOX_IMAGE` | yes | the name of the worker image, given by the person who builds it (handoff, section 10, step 6) |
+| `UFA_PACK_SOURCE` | no | leave empty: the app then uses the release named by `engine/pin.json`. Otherwise the address of the pack file |
+| `UFA_PACK_TOKEN` | yes while the onboarding repository is private | SECRET. A GitHub key that can only read the onboarding repository |
+| `UFA_ENGINE_COMMAND_URL` | no | leave empty: the app then finds its engine at its own address |
+| `CAF_SIGNIN_URL` | yes | the address of Convert & Flow's own sign-in page, starting with https |
+| `BLACKCEO_SUPPORT_ACCOUNTS` | yes | who may open the admin console: the "User UID" of each person from Supabase (Authentication, Users), with commas between them. Empty means nobody |
+| `BLACKCEO_SUPPORT_IDS` | yes | who may open the Health page: the same kind of list |
+| `FUNNEL_STUDIO_PAUSED` | no | the stop switch. Leave empty. Type `1` and redeploy to stop all new work for every company; remove it and redeploy to start again |
+| `TEST_SUPABASE_DB_URL` | yes, in GitHub | SECRET. GitHub environment `test`: the Test project's database address (Supabase, Connect, Session pooler, port 5432) |
+| `LIVE_SUPABASE_DB_URL` | yes, in GitHub | SECRET. GitHub environment `live` only: the Live project's database address, same place |
+
+`LIVE_SUPABASE_DB_URL` is the one name that exists only in Live; a preview
+build that holds it is refused.
 
 `apps/web/next.config.mjs` calls `assertBuildEnvironment` while Next loads the
 configuration, before a page or route is built:
@@ -139,16 +178,16 @@ no push can reach either Live job.
 
 ## What Trevor sets up (names and choices only)
 
+The steps, in order and in plain words, are in `docs/FUNNEL-STUDIO-HANDOFF.md`,
+section 10. For the pipeline itself they come down to this:
+
 1. In GitHub, one environment `test` and one environment `live`. Set a
    required reviewer for `live` (Trevor, or a person Trevor names). This is
    what makes the named approval step wait for a person.
 2. In GitHub, the environment secret `TEST_SUPABASE_DB_URL` on `test` and
-   `LIVE_SUPABASE_DB_URL` on `live` (each a supabase Postgres connection
-   string). No other secret is read by the pipeline.
-3. In Vercel, the runtime settings listed in `supabase/config/environments.json`
-   with Preview scope holding Test values and Production scope holding Live
-   values, `UFA_ENVIRONMENT=test` in Preview and `UFA_ENVIRONMENT=live` in
-   Production. Never add `LIVE_SUPABASE_DB_URL` to Preview or Development.
+   `LIVE_SUPABASE_DB_URL` on `live`. No other secret is read by the pipeline.
+3. In Vercel, the settings in the table above. Never put
+   `LIVE_SUPABASE_DB_URL` in Vercel.
 4. In Supabase, the Test and Live projects named in Design 9. No value is
    stored in this repository and no value is ever printed by a check or a log.
 

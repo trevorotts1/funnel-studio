@@ -1,9 +1,33 @@
 {
   "version": 1,
-  "note": "Names only. No value is stored here: every value is typed by Trevor, or a person Trevor names, into Vercel's, Supabase's or GitHub's own settings pages (Design 9). A preview build holds only the preview names (Test values); a name that exists only in Live is never allowed outside a production build. Names in server_only_names are server-only: read on the server, never exposed to a browser. See docs/RELEASING.md.",
+  "note": "Names only. No value is stored here: every value is typed by Trevor, or a person Trevor names, into Vercel's, Supabase's or GitHub's own settings pages (Design 9). A preview build holds only the preview names (Test values); a name that exists only in Live is never allowed outside a production build. Names in server_only_names are server-only: read on the server, never exposed to a browser. Names in names_nobody_types are read by the code but set by a machine, never typed by a person. supabase/config/test_settings_named.py fails when the code reads a setting that is in neither list. See docs/RELEASING.md.",
   "server_only_names": [
-    "UFA_OWNER_LINK_SECRET"
+    "UFA_OWNER_LINK_SECRET",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_SECRET_KEY",
+    "CRON_SECRET",
+    "FILES_LINK_SECRET",
+    "UFA_ENGINE_SECRET",
+    "UFA_WORKER_DB_URL",
+    "UFA_PACK_TOKEN"
   ],
+  "names_nobody_types": {
+    "VERCEL_ENV": "Vercel, on every build",
+    "VERCEL_URL": "Vercel, on every build",
+    "CI": "GitHub, on every check",
+    "FS_BASE_URL": "the browser test only",
+    "FS_BROWSER_PORT": "the browser test only",
+    "PATH": "the computer the engine runs on",
+    "PYTHONPATH": "the worker image (engine/image/Dockerfile)",
+    "UFA_PACK_ROOT": "the worker image; empty in a Vercel function, which fetches the pack itself",
+    "UFA_PACK_DIR": "nobody: engine/api/turn.py reads this name where the rest of the engine reads UFA_PACK_ROOT",
+    "UFA_JOB_FILES_TOKEN": "the app, for one job, inside that job's sandbox",
+    "UFA_PAGE_WORKER_WRITER_ROUTE": "the page job, inside its sandbox",
+    "UFA_PAGE_WORKER_CHECKER_ROUTE": "the page job, inside its sandbox",
+    "UFA_PAGE_WORKER_AUTHOR_SESSION": "the page job, inside its sandbox",
+    "UFA_SKILL71_ROOT": "the page job, inside its sandbox; empty means the pack's own Skill 71",
+    "SKILL71_ROOT": "the page job, inside its sandbox; empty means the pack's own Skill 71"
+  },
   "environments": {
     "checks": {
       "where": "GitHub check runner",
@@ -23,6 +47,19 @@
         "SUPABASE_SECRET_KEY",
         "CRON_SECRET",
         "UFA_OWNER_LINK_SECRET",
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+        "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+        "FILES_LINK_SECRET",
+        "UFA_ENGINE_SECRET",
+        "UFA_WORKER_DB_URL",
+        "UFA_SANDBOX_IMAGE",
+        "UFA_PACK_SOURCE",
+        "UFA_PACK_TOKEN",
+        "UFA_ENGINE_COMMAND_URL",
+        "CAF_SIGNIN_URL",
+        "BLACKCEO_SUPPORT_ACCOUNTS",
+        "BLACKCEO_SUPPORT_IDS",
+        "FUNNEL_STUDIO_PAUSED",
         "TEST_SUPABASE_DB_URL"
       ],
       "preview_names": [
@@ -34,7 +71,20 @@
         "SUPABASE_SERVICE_ROLE_KEY",
         "SUPABASE_SECRET_KEY",
         "CRON_SECRET",
-        "UFA_OWNER_LINK_SECRET"
+        "UFA_OWNER_LINK_SECRET",
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+        "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+        "FILES_LINK_SECRET",
+        "UFA_ENGINE_SECRET",
+        "UFA_WORKER_DB_URL",
+        "UFA_SANDBOX_IMAGE",
+        "UFA_PACK_SOURCE",
+        "UFA_PACK_TOKEN",
+        "UFA_ENGINE_COMMAND_URL",
+        "CAF_SIGNIN_URL",
+        "BLACKCEO_SUPPORT_ACCOUNTS",
+        "BLACKCEO_SUPPORT_IDS",
+        "FUNNEL_STUDIO_PAUSED"
       ]
     },
     "live": {
@@ -50,6 +100,19 @@
         "SUPABASE_SECRET_KEY",
         "CRON_SECRET",
         "UFA_OWNER_LINK_SECRET",
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+        "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+        "FILES_LINK_SECRET",
+        "UFA_ENGINE_SECRET",
+        "UFA_WORKER_DB_URL",
+        "UFA_SANDBOX_IMAGE",
+        "UFA_PACK_SOURCE",
+        "UFA_PACK_TOKEN",
+        "UFA_ENGINE_COMMAND_URL",
+        "CAF_SIGNIN_URL",
+        "BLACKCEO_SUPPORT_ACCOUNTS",
+        "BLACKCEO_SUPPORT_IDS",
+        "FUNNEL_STUDIO_PAUSED",
         "LIVE_SUPABASE_DB_URL"
       ]
     }
