@@ -890,6 +890,12 @@ test('cloud shapes: six interface calls, a pass good for 60 seconds, a verifiabl
   parseFails(contract.approvalSchema, { ...approval, request: { ...followUp, kind: 'publish' } }, 'follow-up answers on another kind');
   parseFails(contract.approvalSchema, { ...approval, publish_detail: null, request: { ...followUp, plan_answers: { publish: 'LIVE', reentry: 'ONCE' } } }, 'a follow-up that is not a draft');
   parseFails(contract.approvalSchema, { ...approval, request: { ...(approval.request as Record<string, unknown>), kind: 'plan_build' } }, 'non-publish with publish detail');
+  // The engine's plan holds 2500 whole characters; an emoji is one of them. The other lines stay at 300.
+  const planOf = (plan: string, audience = 'Solo owners') => ({ ...approval, publish_detail: null, request: { ...followUp, plan, audience } });
+  parseOk(contract.approvalSchema, planOf('🙂'.repeat(2500), '🙂'.repeat(300)));
+  parseFails(contract.approvalSchema, planOf('x'.repeat(2501)), 'a plan of 2501 characters');
+  parseFails(contract.approvalSchema, planOf('two\nlines'), 'a plan of two lines');
+  parseFails(contract.approvalSchema, planOf('ok', 'x'.repeat(301)), 'an audience of 301 characters');
 
   parseFails(contract.turnSchema, { ...(readFixture('turn') as Record<string, unknown>), origin_tag: 'studio:another_chat' }, 'turn origin tag');
   const job = readFixture('job-state') as Record<string, unknown>;
