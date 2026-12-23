@@ -69,7 +69,7 @@ Test and Live. Never send one by chat or email.
 | `UFA_PACK_TOKEN` | yes while the onboarding repository is private | SECRET. A GitHub key that can only read the onboarding repository |
 | `UFA_ENGINE_COMMAND_URL` | no | leave empty: the app then finds its engine at its own address |
 | `CAF_SIGNIN_URL` | yes | the address of Convert & Flow's own sign-in page, starting with https |
-| `BLACKCEO_SUPPORT_ACCOUNTS` | yes | who may open the admin console: the "User UID" of each person from Supabase (Authentication, Users), with commas between them. Empty means nobody |
+| `BLACKCEO_SUPPORT_ACCOUNTS` | yes | who may open the admin console: the "User UID" of each person from Supabase (Authentication, Users), with commas between them. Empty means nobody. See "BlackCEO support accounts" below |
 | `BLACKCEO_SUPPORT_IDS` | yes | who may open the Health page: the same kind of list |
 | `FUNNEL_STUDIO_PAUSED` | no | the stop switch. Leave empty. Type `1` and redeploy to stop all new work for every company; remove it and redeploy to start again |
 | `TEST_SUPABASE_DB_URL` | yes, in GitHub | SECRET. GitHub environment `test`: the Test project's database address (Supabase, Connect, Session pooler, port 5432) |
@@ -93,6 +93,46 @@ configuration, before a page or route is built:
 `environments.json` and proves the preview list contains no Live-only name; it
 also runs the guard and the real `next.config.mjs` with stand-in settings and
 checks that a preview build holding a Live-only name fails (F110-A2).
+
+## BlackCEO support accounts
+
+A support account opens only the admin console, `/admin`. That is where a
+company and its pairing code are made. It belongs to no company and sees no
+client screen.
+
+**Making the first one** (and every later one). Do it once in Test and once in
+Live:
+
+1. In Supabase, open Authentication, then Users, then Add user. Make a user
+   with the person's own work email and mark the email as confirmed. No
+   password is needed: the app sends a code by email.
+2. Open that user and copy the "User UID".
+3. In Vercel, add the UID to `BLACKCEO_SUPPORT_ACCOUNTS` (commas between
+   several) and redeploy.
+4. The same day, the person opens the app's address with `/sign-in` after it,
+   types the email and then the code from the email. The first time, the app
+   shows a picture to scan with an authenticator app on the phone, and the same
+   key as text. The person types the 6 numbers the authenticator app shows, and
+   `/admin` opens. Do not leave this for later: until it is done, the email
+   inbox alone is enough to set it up.
+
+Every later sign-in asks for the emailed code and then the 6 numbers. A sign-in
+lasts as long as Supabase's access token, one hour unless that was changed.
+Three wrong codes lock that email for an hour. In Supabase, authenticator apps
+("TOTP" under Authentication, Multi-Factor) must stay on; they are on unless
+somebody turns them off.
+
+**Someone loses their phone.** The app has no way around the second step, on
+purpose. Another named person who can open the Supabase project, or its owner,
+first checks by voice or in person that it is really them. Then, in Supabase:
+Authentication, Users, that user, "Remove MFA factors". At the next sign-in the
+app shows a new picture to scan. If the phone was stolen, also do the next
+paragraph first, and put the name back afterwards.
+
+**Someone leaves.** Take the UID out of `BLACKCEO_SUPPORT_ACCOUNTS` and out of
+`BLACKCEO_SUPPORT_IDS`, and redeploy. The app reads the list again at every
+request, so from the moment the new deployment is live the door is shut, even
+for somebody still signed in. Then delete the user in Supabase.
 
 ## Checks on every pull request
 
