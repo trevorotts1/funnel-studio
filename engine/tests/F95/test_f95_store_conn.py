@@ -82,6 +82,18 @@ class TestF95A3CloudConnection(unittest.TestCase):
         self.assertEqual((row["text"], row[0], row["seq"], row[1]), ("hello", "hello", 3, 3))
         self.assertEqual(list(row), ["hello", 3])
 
+    def test_adapt_sql_casts_a_parameter_compared_only_with_null(self):
+        sql = ("SELECT text FROM jobs WHERE client_id = ? AND state = 'queued' "
+               "AND (? IS NULL OR run_id = ?) AND (? IS NOT NULL OR doer = ?) ORDER BY seq LIMIT 1")
+        adapted, values = adapt_sql(sql, ("company-a", None, None, None, None))
+        self.assertEqual(
+            adapted,
+            "SELECT text FROM jobs WHERE client_id = %s AND state = 'queued' "
+            "AND (CAST(%s AS TEXT) IS NULL OR run_id = %s) AND (CAST(%s AS TEXT) IS NOT NULL OR doer = %s) "
+            "ORDER BY seq LIMIT 1",
+        )
+        self.assertEqual(values, ("company-a", None, None, None, None))
+
     def test_fixed_company_connection_sets_the_company_and_the_wall_holds(self):
         admin = _admin_fake()
         admin.execute('CREATE SCHEMA "ufa_wall"')
