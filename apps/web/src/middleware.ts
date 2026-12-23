@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { frameAncestorsHeader } from './lib/auth/frame';
-import { fetchPairedFrameBoxes } from './lib/auth/frame-boxes';
+import { frameAncestorsHeader, type FrameBox } from './lib/auth/frame';
+import { fetchPairedFrameBoxesResult } from './lib/auth/frame-boxes';
 import { decideRequest, hasSessionTokenFor, requiresPageSession } from './lib/auth/route-policy';
 import { SESSION_COOKIE, SESSION_HEADER } from './lib/auth/session-constants';
 
@@ -9,8 +9,26 @@ import { SESSION_COOKIE, SESSION_HEADER } from './lib/auth/session-constants';
 // to /sign-in. Framed endpoints (/embed, /api/session pass trade) never read a
 // cookie: the token check runs only on pages that need a session.
 
+export const PAIRED_BOXES_CACHE_MS = 60_000;
+let pairedBoxesCache: { boxes: FrameBox[]; checkedAt: number } | null = null;
+
+// Keeps the paired addresses in one module-level cache for a minute. A failed
+// read serves the last good list for that minute, or 'none' when there is none.
+export async function pairedBoxesForFrame(nowMs: number = Date.now()): Promise<FrameBox[]> {
+  if (pairedBoxesCache && nowMs - pairedBoxesCache.checkedAt < PAIRED_BOXES_CACHE_MS) {
+    return pairedBoxesCache.boxes;
+  }
+  const read = await fetchPairedFrameBoxesResult();
+  if (read.ok) {
+    pairedBoxesCache = { boxes: read.boxes, checkedAt: nowMs };
+    return read.boxes;
+  }
+  pairedBoxesCache = { boxes: pairedBoxesCache?.boxes ?? [], checkedAt: nowMs };
+  return pairedBoxesCache.boxes;
+}
+
 export async function middleware(request: NextRequest): Promise<NextResponse> {
-  const boxes = await fetchPairedFrameBoxes();
+  const boxes = await pairedBoxesForFrame();
   const csp = frameAncestorsHeader(boxes);
   const pathname = request.nextUrl.pathname;
   const method = request.method.toUpperCase();

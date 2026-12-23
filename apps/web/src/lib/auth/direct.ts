@@ -126,6 +126,20 @@ export async function verifyDirectSignIn(
     return refusal('code_not_requested', 'Request a sign-in code first.', 400);
   }
 
+  // Find the person and pick the company before the code is checked, and store
+  // that choice so the token the check mints carries the company.
+  let foundUserId: string | null = null;
+  let membership: MembershipRow | null = null;
+  try {
+    foundUserId = await store.findUserId(email);
+    if (foundUserId) {
+      membership = pickMembership(await store.getMembershipsForUser(foundUserId), requestedCompany);
+      if (membership) await issuer.setChosenCompany(foundUserId, membership.company_id);
+    }
+  } catch {
+    return refusal('sign_in_unavailable', 'Sign-in is not available right now.', 503);
+  }
+
   let verified;
   try {
     verified = await issuer.verifySignInCode(email, code);
@@ -136,19 +150,20 @@ export async function verifyDirectSignIn(
     if (verified.reason === 'unavailable') {
       return refusal('sign_in_unavailable', 'Sign-in is not available right now.', 503);
     }
-    guard.wrong_codes += 1;
-    if (guard.wrong_codes >= WRONG_CODE_LIMIT) {
-      guard.locked_until = isoSeconds(nowMs + LOCK_MS);
-      await store.writeSignInGuard(email, guard);
+    let counted: { wrong_codes: number; locked_until: string | null };
+    try {
+      counted = await store.recordWrongSignInCode(email, isoSeconds(nowMs), isoSeconds(nowMs + LOCK_MS));
+    } catch {
+      return refusal('sign_in_unavailable', 'Sign-in is not available right now.', 503);
+    }
+    if (counted.wrong_codes >= WRONG_CODE_LIMIT) {
       return refusal('sign_in_locked', 'Three wrong codes lock this email for an hour.', 423);
     }
-    await store.writeSignInGuard(email, guard);
     return refusal('wrong_code', 'That sign-in code is not right.', 401);
   }
 
   const ownerId = verified.raw.user.id;
-  const membership = pickMembership(await store.getMembershipsForUser(ownerId), requestedCompany);
-  if (!membership) {
+  if (!membership || foundUserId !== ownerId) {
     return refusal('not_member', 'This sign-in is not linked to that company.', 403);
   }
 

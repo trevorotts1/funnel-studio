@@ -81,5 +81,9 @@ export async function requireSession(
       ),
     };
   }
+  // The company's switch is checked on the server before every data route runs.
+  if (found.claims.app_on !== true) {
+    return { ok: false, response: jsonResponse({ ok: false, refusal: 'not_found', message: 'Not found.' }, 404) };
+  }
   return { ok: true, claims: found.claims, token: found.token };
 }

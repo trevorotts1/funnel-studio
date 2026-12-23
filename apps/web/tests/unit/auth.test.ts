@@ -4,21 +4,38 @@ import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:cr
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { AuthDeps } from '../../src/lib/auth/deps';
+import { apiFetch, onMemorySession, setMemorySession } from '../../src/lib/auth/client';
 import { requestSignInCode, verifyDirectSignIn } from '../../src/lib/auth/direct';
 import { frameAncestorsHeader, msUntilFreshPass, pairedOrigins, parseFrameMessage, requestPassTarget } from '../../src/lib/auth/frame';
-import { jsonResponse } from '../../src/lib/auth/http';
+import { jsonResponse, requireSession } from '../../src/lib/auth/http';
 import type { IssueOwnerResult, SessionIssuer, SessionVerifier, VerifySignInResult } from '../../src/lib/auth/issuer';
 import { pairingCodeHash } from '../../src/lib/auth/keys';
 import { issuePairingCode, pairBox } from '../../src/lib/auth/pairing';
 import { makePairRoute } from '../../src/lib/auth/pair-route';
 import { passSigningText, tradePass } from '../../src/lib/auth/pass';
 import { passSchema, type Pass } from '../../src/lib/auth/schema';
-import { SESSION_COOKIE, SESSION_HEADER, sessionSchema, type RawIssuedSession, type Session, type SessionClaims } from '../../src/lib/auth/session';
+import {
+  SESSION_COOKIE,
+  SESSION_HEADER,
+  buildSession,
+  encodeSessionCookie,
+  sessionSchema,
+  type RawIssuedSession,
+  type Session,
+  type SessionClaims,
+} from '../../src/lib/auth/session';
 import { makeSessionRoute } from '../../src/lib/auth/session-route';
+import { frameSessionAnswerSchema, sessionAnswerSchema } from '../../src/lib/auth/session-answer';
 import { MemoryAuthStore } from '../../src/lib/auth/store';
 import { decideRequest, hasSessionTokenFor, isPublicApiMethod, isPublicPagePath, requiresPageSession } from '../../src/lib/auth/route-policy';
+import { parseFrameSession } from '../../src/components/frame/session';
+import { makeChatsHandlers } from '../../src/app/api/chats/route-factory';
+import EmbedPage from '../../src/app/embed/[[...path]]/page';
+import { EmbedFrame } from '../../src/app/embed/embed-frame';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -69,24 +86,33 @@ function signPass(fields: Record<string, unknown>, privateKey: KeyObject): Pass 
   return passSchema.parse({ ...payload, signature });
 }
 
-function fakeAccessToken(ownerId: string, companyId: string, role: string, nowSec: number): string {
+function fakeAccessToken(ownerId: string, companyId: string | null, role: string, nowSec: number): string {
   const b64 = (value: object) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
-  return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: ownerId, exp: nowSec + 3600, app_metadata: { company_id: companyId, role } })}.standin`;
+  // The real hook (0002_walls.sql) writes company_role, never role.
+  const app_metadata = companyId === null ? { company_role: role } : { company_id: companyId, company_role: role };
+  return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: ownerId, exp: nowSec + 3600, app_metadata })}.standin`;
 }
 
-function rawSession(ownerId: string, companyId: string, role: 'owner' | 'member', nowSec: number): RawIssuedSession {
+function rawSession(
+  ownerId: string,
+  companyId: string | null,
+  role: 'owner' | 'member',
+  nowSec: number,
+): RawIssuedSession {
+  const app_metadata = companyId === null ? { company_role: role } : { company_id: companyId, company_role: role };
   return {
     access_token: fakeAccessToken(ownerId, companyId, role, nowSec),
     refresh_token: 'standin-refresh',
     token_type: 'bearer',
     expires_in: 3600,
     expires_at: nowSec + 3600,
-    user: { id: ownerId, app_metadata: { company_id: companyId, role } },
+    user: { id: ownerId, app_metadata },
   };
 }
 
 class StandInIssuer implements SessionIssuer {
-  accounts = new Map<string, { email: string; company_id: string; role: 'owner' | 'member' }>();
+  accounts = new Map<string, { email: string; memberships: Map<string, 'owner' | 'member'> }>();
+  chosen = new Map<string, string>();
   codes = new Map<string, string>();
   sent: string[] = [];
   verifyCalls = 0;
@@ -94,10 +120,23 @@ class StandInIssuer implements SessionIssuer {
   nowSec: () => number = () => Math.floor(Date.now() / 1000);
 
   addAccount(ownerId: string, email: string, companyId: string, role: 'owner' | 'member' = 'owner'): void {
-    this.accounts.set(ownerId, { email, company_id: companyId, role });
+    const existing = this.accounts.get(ownerId);
+    const memberships = existing?.memberships ?? new Map<string, 'owner' | 'member'>();
+    memberships.set(companyId, role);
+    this.accounts.set(ownerId, { email, memberships });
   }
 
-  private accountByEmail(email: string): [string, { email: string; company_id: string; role: 'owner' | 'member' }] | null {
+  addMembership(ownerId: string, companyId: string, role: 'owner' | 'member'): void {
+    const acct = this.accounts.get(ownerId);
+    if (!acct) throw new Error(`stand-in account ${ownerId} was not added`);
+    acct.memberships.set(companyId, role);
+  }
+
+  async setChosenCompany(ownerId: string, companyId: string): Promise<void> {
+    this.chosen.set(ownerId, companyId);
+  }
+
+  private accountByEmail(email: string): [string, { email: string; memberships: Map<string, 'owner' | 'member'> }] | null {
     const wanted = email.toLowerCase();
     for (const entry of this.accounts.entries()) {
       if (entry[1].email.toLowerCase() === wanted) return entry;
@@ -105,10 +144,32 @@ class StandInIssuer implements SessionIssuer {
     return null;
   }
 
-  async issueForOwner(ownerId: string): Promise<IssueOwnerResult> {
+  // Mirrors the access token hook: only a stored choice that is a membership,
+  // or a single membership, gets a company and its role.
+  private stamped(ownerId: string): { companyId: string; role: 'owner' | 'member' } | null {
     const acct = this.accounts.get(ownerId);
-    if (!acct) return { ok: false, reason: 'unknown_owner' };
-    return { ok: true, raw: rawSession(ownerId, this.forceCompany ?? acct.company_id, acct.role, this.nowSec()) };
+    if (!acct) return null;
+    if (this.forceCompany) {
+      const firstRole = acct.memberships.values().next().value ?? 'owner';
+      return { companyId: this.forceCompany, role: firstRole };
+    }
+    const chosen = this.chosen.get(ownerId);
+    if (chosen) {
+      const role = acct.memberships.get(chosen);
+      if (role) return { companyId: chosen, role };
+    }
+    if (acct.memberships.size === 1) {
+      const [[companyId, role]] = [...acct.memberships.entries()];
+      return { companyId, role };
+    }
+    return null;
+  }
+
+  async issueForOwner(ownerId: string, companyId: string): Promise<IssueOwnerResult> {
+    if (!this.accounts.has(ownerId)) return { ok: false, reason: 'unknown_owner' };
+    await this.setChosenCompany(ownerId, companyId);
+    const stamp = this.stamped(ownerId);
+    return { ok: true, raw: rawSession(ownerId, stamp?.companyId ?? null, stamp?.role ?? 'owner', this.nowSec()) };
   }
 
   async sendSignInCode(email: string): Promise<{ ok: true } | { ok: false; reason: 'unavailable' }> {
@@ -127,20 +188,26 @@ class StandInIssuer implements SessionIssuer {
     const [ownerId, acct] = entry;
     const expected = this.codes.get(acct.email.toLowerCase());
     if (!expected || expected !== code) return { ok: false, reason: 'wrong_code' };
-    return { ok: true, raw: rawSession(ownerId, this.forceCompany ?? acct.company_id, acct.role, this.nowSec()) };
+    const stamp = this.stamped(ownerId);
+    return { ok: true, raw: rawSession(ownerId, stamp?.companyId ?? null, stamp?.role ?? 'owner', this.nowSec()) };
   }
 }
 
 class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>();
 
-  register(session: Session): void {
+  register(session: Session, appOn = true): void {
     this.tokens.set(session.token, {
       company_id: session.company_id,
       owner_id: session.owner_id,
       role: session.role,
       expires_at: session.expires_at,
+      app_on: appOn,
     });
+  }
+
+  registerClaims(token: string, claims: SessionClaims): void {
+    this.tokens.set(token, { ...claims });
   }
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -172,10 +239,14 @@ function seedBoxes(h: ReturnType<typeof makeHarness>) {
   const keyB = newKeyPair();
   h.store.addBox({ id: 'box_a', company_id: 'company_a', public_key: keyA.publicKeyPem, box_address: CC_A });
   h.store.addBox({ id: 'box_b', company_id: 'company_b', public_key: keyB.publicKeyPem, box_address: CC_B });
+  h.store.addCompany({ company_id: 'company_a', company_name: 'Company A', app_on: true });
+  h.store.addCompany({ company_id: 'company_b', company_name: 'Company B', app_on: true });
   h.store.addMembership('company_a', 'owner_a', 'owner');
   h.store.addMembership('company_b', 'owner_b', 'owner');
   h.issuer.addAccount('owner_a', 'owner_a@example.test', 'company_a', 'owner');
   h.issuer.addAccount('owner_b', 'owner_b@example.test', 'company_b', 'owner');
+  h.store.addUser('owner_a@example.test', 'owner_a');
+  h.store.addUser('owner_b@example.test', 'owner_b');
   return { keyA, keyB };
 }
 
@@ -185,11 +256,21 @@ async function postJson(
   body: unknown,
   headers: Record<string, string> = {},
 ): Promise<{ res: Response; json: Record<string, unknown> | null }> {
+  // A pass trade must name its sender origin; the stand-in box address matches box_id.
+  let payload = body;
+  if (body && typeof body === 'object' && !Array.isArray(body) && 'pass' in body) {
+    const fields = body as Record<string, unknown>;
+    const pass = fields.pass;
+    const boxId =
+      pass && typeof pass === 'object' && !Array.isArray(pass) ? (pass as Record<string, unknown>).box_id : undefined;
+    const origin = fields.origin ?? (boxId === 'box_b' ? CC_B : CC_A);
+    payload = { ...fields, origin };
+  }
   const res = await handler(
     new Request(`${APP}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     }),
   );
   return { res, json: (await readJson(res)) };
@@ -224,7 +305,7 @@ function walkFiles(dir: string, skip: string[] = []): string[] {
 
 function routePathFromFile(file: string): string {
   const rel = relative(appDir, dirname(file)).split('\\').join('/');
-  return '/' + rel.replace(/\[[^\]]+\]/g, 'test');
+  return '/' + rel.replace(/\[\[[^\]]+\]\]|\[[^\]]+\]/g, 'test');
 }
 
 // ---------------------------------------------------------------------------
@@ -421,20 +502,32 @@ test('F96-A3: the framed path sets and reads no cookie; every framed answer has 
   assert.equal(r.res.status, 400);
   assertNoSetCookie(r.res, 'framed malformed');
 
-  // GET reads the header only; a planted cookie with no header is not read.
+  // GET reads the header on the framed path; a planted cookie with no header is
+  // not read there (the top page reads its cookie and is covered below).
   const getWithHeader = await h.sessionRoute.GET(
-    new Request(`${APP}/api/session`, { method: 'GET', headers: { [SESSION_HEADER]: session.token } }),
+    new Request(`${APP}/api/session`, {
+      method: 'GET',
+      headers: { [SESSION_HEADER]: session.token, 'x-fs-frame': '1' },
+    }),
   );
   assert.equal(getWithHeader.status, 200);
   assertNoSetCookie(getWithHeader, 'framed session read');
   const read = await readJson(getWithHeader);
   assert.equal(read?.ok, true);
+  assert.equal(read?.frame, true);
   assert.equal((read?.session as Record<string, unknown>).company_id, 'company_a');
+
+  const cookieHeader = `${SESSION_COOKIE}=${encodeSessionCookie(session)}`;
+  const getCookieTop = await h.sessionRoute.GET(
+    new Request(`${APP}/api/session`, { method: 'GET', headers: { cookie: cookieHeader } }),
+  );
+  assert.equal(getCookieTop.status, 200, 'top page reads its first-party cookie');
+  assertNoSetCookie(getCookieTop, 'top-page session read');
 
   const getCookieOnly = await h.sessionRoute.GET(
     new Request(`${APP}/api/session`, {
       method: 'GET',
-      headers: { cookie: `${SESSION_COOKIE}=${encodeURIComponent(session.token)}` },
+      headers: { cookie: cookieHeader, 'x-fs-frame': '1' },
     }),
   );
   assert.equal(getCookieOnly.status, 401, 'framed GET does not read a cookie');
@@ -451,13 +544,16 @@ test('F96-A3: the framed path sets and reads no cookie; every framed answer has 
   assert.equal(/\bdocument\.cookie\b|localStorage|sessionStorage|indexedDB|cookieStore/.test(frameSource), false, 'frame keeps no cookie and no page storage');
   assert.match(frameSource, /credentials:\s*'omit'/, 'frame requests send no credentials');
   assert.match(frameSource, /frameRequestHeaders\(/, 'session rides on requests as a header');
-  assert.match(frameSource, /parseFrameMessage\(/, 'frame validates the message origin');
+  assert.match(frameSource, /passFromMessage\(/, 'frame takes the pass only from a parent message');
+  assert.match(frameSource, /httpsOrigin\(event\.origin\)/, 'frame accepts only an https parent origin');
+  assert.match(frameSource, /setMemorySession\(/, 'the traded session is shared with the app');
   assert.match(frameSource, /requestPassMessage\(/, 'frame asks for a fresh pass');
   assert.match(frameSource, /useRef<Session/, 'session lives in page memory');
   assert.match(frameSource, /window\.parent\.postMessage/, 'frame talks to Command Center');
-  const embedPage = readFileSync(join(appDir, 'embed/page.tsx'), 'utf8');
+  const embedPage = readFileSync(join(appDir, 'embed/[[...path]]/page.tsx'), 'utf8');
   assert.equal(/cookies\s*\(/.test(embedPage), false, 'embed page reads no cookie');
-  assert.match(embedPage, /fetchPairedFrameBoxes\(/);
+  assert.equal(/fetchPairedFrameBoxes/.test(embedPage), false, 'embed page reads no box list');
+  assert.equal(/boxes/.test(embedPage), false, 'embed page passes no boxes to the browser');
 });
 
 // ---------------------------------------------------------------------------
@@ -488,26 +584,25 @@ test('F96-A4: the frame rule names only paired addresses and a message from any 
     'an address is reduced to its https origin',
   );
 
-  // Browser messages: only the paired address of the signing box is accepted.
+  // Browser messages: only an https parent origin carrying a pass is accepted;
+  // the server decides whether that origin is the signing box's address.
   const passA = signPass(passInput({ issued_at: h.clock.now }), keyA.privateKey);
-  const good = parseFrameMessage(CC_A, { type: 'ufa:pass', pass: passA }, frameBoxes);
+  const good = parseFrameMessage(CC_A, { type: 'ufa:pass', pass: passA });
   assert.equal(good.kind, 'pass');
-  if (good.kind === 'pass') assert.equal(good.box.id, 'box_a');
+  if (good.kind === 'pass') assert.equal(good.origin, CC_A);
 
-  const bare = parseFrameMessage(CC_A, passA, frameBoxes);
-  assert.equal(bare.kind, 'pass', 'a bare pass object from the paired address is accepted');
+  const bare = parseFrameMessage(CC_A, passA);
+  assert.equal(bare.kind, 'pass', 'a bare pass object from an https parent is accepted');
 
-  assert.equal(parseFrameMessage('https://evil.example', { type: 'ufa:pass', pass: passA }, frameBoxes).kind, 'ignored');
-  assert.equal(parseFrameMessage('https://evil.example', passA, frameBoxes).kind, 'ignored');
-  assert.equal(parseFrameMessage('http://cc-a.example.com', passA, frameBoxes).kind, 'ignored', 'not https');
-  assert.equal(parseFrameMessage(CC_B, { type: 'ufa:pass', pass: passA }, frameBoxes).kind, 'ignored', 'paired box B cannot send box A\'s pass');
-  assert.equal(parseFrameMessage(CC_A, { type: 'ufa:pass', pass: { nonsense: true } }, frameBoxes).kind, 'ignored');
-  assert.equal(parseFrameMessage(CC_A, 'hello', frameBoxes).kind, 'ignored');
+  assert.equal(parseFrameMessage('http://cc-a.example.com', passA).kind, 'ignored', 'not https');
+  assert.equal(parseFrameMessage('not-a-url', passA).kind, 'ignored');
+  assert.equal(parseFrameMessage(CC_A, { type: 'ufa:pass', pass: { nonsense: true } }).kind, 'ignored');
+  assert.equal(parseFrameMessage(CC_A, 'hello').kind, 'ignored');
 
-  // Fresh pass target: never a wildcard once a paired origin is known.
-  assert.equal(requestPassTarget(CC_A, frameBoxes), CC_A);
-  assert.equal(requestPassTarget('https://evil.example', frameBoxes), '*');
-  assert.equal(requestPassTarget(null, frameBoxes), '*');
+  // Fresh pass target: never a wildcard once an origin is remembered.
+  assert.equal(requestPassTarget(CC_A), CC_A);
+  assert.equal(requestPassTarget(null), '*');
+  assert.equal(requestPassTarget('http://cc-a.example.com'), '*');
 
   // The time the frame waits before asking for a fresh pass.
   const session = sessionSchema.parse({
@@ -537,7 +632,9 @@ test('F96-A4: the frame rule names only paired addresses and a message from any 
 
   const middlewareSource = readFileSync(join(webRoot, 'src/middleware.ts'), 'utf8');
   assert.match(middlewareSource, /frameAncestorsHeader\(boxes\)/);
-  assert.match(middlewareSource, /fetchPairedFrameBoxes\(\)/);
+  assert.match(middlewareSource, /pairedBoxesForFrame\(/);
+  assert.match(middlewareSource, /fetchPairedFrameBoxesResult\(/);
+  assert.match(middlewareSource, /PAIRED_BOXES_CACHE_MS = 60_000/);
   assert.match(middlewareSource, /response\.headers\.set\('Content-Security-Policy', csp\)/);
   assert.match(middlewareSource, /NextResponse\.redirect\(url, 307\)/);
   assert.match(middlewareSource, /hasSessionTokenFor\(/);
@@ -673,7 +770,12 @@ test('F96-A5: a pairing code works once, for ten minutes, for one company', asyn
     const rawPass = signPass(passInput({ issued_at: h.clock.now, box_id: rawPairResult.box.id, owner_id: 'owner_a' }), rawPair.privateKey);
     h.store.addMembership('company_a', 'owner_a', 'owner');
     h.issuer.addAccount('owner_a', 'owner_a@example.test', 'company_a', 'owner');
-    const traded = await tradePass(h.store, h.issuer, { pass: rawPass, appAddress: APP }, h.clock.now);
+    const traded = await tradePass(
+      h.store,
+      h.issuer,
+      { pass: rawPass, appAddress: APP, origin: CC_A },
+      h.clock.now,
+    );
     assert.equal(traded.ok, true, 'a pass signed with the paired raw key trades');
   }
 
@@ -696,6 +798,8 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
   const { keyA } = seedBoxes(h);
   h.issuer.addAccount('owner_a', 'owner@example.test', 'company_a', 'owner');
   h.issuer.addAccount('other_a', 'other@example.test', 'company_a', 'owner');
+  h.store.addUser('owner@example.test', 'owner_a');
+  h.store.addUser('other@example.test', 'other_a');
 
   // Direct: email, then a one-time code.
   let r = await postJson(h.sessionRoute.POST, '/api/session', { email: 'owner@example.test' });
@@ -717,6 +821,7 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
   assert.equal(r.res.status, 200);
   assert.equal(r.json?.ok, true);
   const directSession = sessionSchema.parse(r.json?.session);
+  assert.equal(directSession.refresh_token, null, 'direct sign-in sends no refresh token');
 
   // One first-party cookie: HttpOnly, Secure, SameSite=Lax, path only.
   const cookies = r.res.headers.getSetCookie();
@@ -747,6 +852,7 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
   // A member sign-in gets the member role in the same shape.
   h.store.addMembership('company_a', 'member_a', 'member');
   h.issuer.addAccount('member_a', 'member@example.test', 'company_a', 'member');
+  h.store.addUser('member@example.test', 'member_a');
   const sent = await requestSignInCode(h.store, h.issuer, { email: 'member@example.test' }, T0);
   assert.equal(sent.ok, true);
   const verified = await verifyDirectSignIn(h.store, h.issuer, { email: 'member@example.test', code: '246810' }, T0);
@@ -760,6 +866,8 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
   const limited = makeHarness();
   limited.issuer.addAccount('owner_a', 'owner@example.test', 'company_a', 'owner');
   limited.issuer.addAccount('other_a', 'other@example.test', 'company_a', 'owner');
+  limited.store.addUser('owner@example.test', 'owner_a');
+  limited.store.addUser('other@example.test', 'other_a');
   for (let i = 0; i < 3; i += 1) {
     const sentOne = await requestSignInCode(limited.store, limited.issuer, { email: 'owner@example.test' }, T0 + i * 1000);
     assert.equal(sentOne.ok, true);
@@ -779,6 +887,9 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
   const lock = makeHarness();
   lock.issuer.addAccount('owner_a', 'owner@example.test', 'company_a', 'owner');
   lock.issuer.addAccount('other_a', 'other@example.test', 'company_a', 'owner');
+  lock.store.addUser('owner@example.test', 'owner_a');
+  lock.store.addUser('other@example.test', 'other_a');
+  lock.store.addCompany({ company_id: 'company_a', company_name: 'Company A', app_on: true });
   lock.store.addMembership('company_a', 'owner_a', 'owner');
   lock.store.addMembership('company_a', 'other_a', 'owner');
   let sentCode = await postJson(lock.sessionRoute.POST, '/api/session', { email: 'owner@example.test' });
@@ -992,7 +1103,11 @@ test('F96-A7: no route in the app answers with company data to a caller with no 
     }
   }
   assert.ok(seenPages.has('/sign-in'));
-  assert.ok(seenPages.has('/embed'));
+  assert.ok(seenPages.has('/embed/test'), 'the catch-all framed entry is walked as a public page');
+  assert.equal(isPublicPagePath('/embed'), true);
+  assert.equal(isPublicPagePath('/embed/team'), true);
+  assert.equal(requiresPageSession('/embed/team'), false);
+  assert.equal(decideRequest({ pathname: '/embed/team', method: 'GET', hasSessionToken: false }).kind, 'next');
 
   // The route policy covers every API route: only the two public entry points.
   for (const entry of seen) {
@@ -1019,6 +1134,432 @@ test('F96-A7: no route in the app answers with company data to a caller with no 
       !isPublicPagePath(pagePath),
       `${pagePath} token handling in middleware`,
     );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// F96 repair — the join to the frame, the server switch, one client call,
+// paired origins, the role claim, two companies, the private guard and the
+// public framed entry.
+// ---------------------------------------------------------------------------
+
+test('F96-FIX-1a JOIN: GET /api/session reads the top-page cookie and returns the company record parseFrameSession accepts', async () => {
+  const h = makeHarness();
+  seedBoxes(h);
+  const session = sessionSchema.parse({
+    session_id: 'sess_cookie',
+    company_id: 'company_a',
+    owner_id: 'owner_a',
+    role: 'owner',
+    issued_at: iso(T0),
+    expires_at: iso(T0 + 3_600_000),
+    token: 'good-cookie-token',
+    refresh_token: null,
+  });
+  h.verifier.register(session);
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie(session)}`;
+  const get = () =>
+    h.sessionRoute.GET(new Request(`${APP}/api/session`, { method: 'GET', headers: { cookie } }));
+
+  let res = await get();
+  assert.equal(res.status, 200);
+  assertNoSetCookie(res, 'top-page session read');
+  let body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.ok, true);
+  assert.equal(body.frame, false);
+  assert.equal(sessionAnswerSchema.safeParse(body).success, true);
+  assert.equal(frameSessionAnswerSchema.safeParse(body).success, true);
+  let parsed = parseFrameSession(body);
+  assert.ok(parsed?.company, 'F65 parser accepts the real answer');
+  assert.equal(parsed?.company?.company_id, 'company_a');
+  assert.equal(parsed?.company?.app_on, true);
+  assert.equal(parsed?.company?.paired_command_center_url, CC_A);
+
+  // app_on is read from the company row, not baked into the token.
+  const record = h.store.companies.find((row) => row.company_id === 'company_a');
+  assert.ok(record);
+  record.app_on = false;
+  res = await get();
+  assert.equal(res.status, 200);
+  body = (await res.json()) as Record<string, unknown>;
+  parsed = parseFrameSession(body);
+  assert.equal(parsed?.company?.app_on, false, 'app_on comes from the store');
+  record.app_on = true;
+
+  // A token naming a company with no row is refused.
+  const missing = sessionSchema.parse({ ...session, session_id: 'sess_missing', company_id: 'company_missing', token: 'missing-company-token' });
+  h.verifier.register(missing);
+  res = await h.sessionRoute.GET(
+    new Request(`${APP}/api/session`, {
+      method: 'GET',
+      headers: { cookie: `${SESSION_COOKIE}=${encodeSessionCookie(missing)}` },
+    }),
+  );
+  assert.equal(res.status, 401);
+  assert.equal((await readJson(res))?.refusal, 'invalid_session');
+});
+
+test('F96-FIX-1b framed GET with only a cookie answers 401 and sets no cookie', async () => {
+  const h = makeHarness();
+  seedBoxes(h);
+  const session = sessionSchema.parse({
+    session_id: 'sess_framed_cookie',
+    company_id: 'company_a',
+    owner_id: 'owner_a',
+    role: 'owner',
+    issued_at: iso(T0),
+    expires_at: iso(T0 + 3_600_000),
+    token: 'framed-cookie-token',
+    refresh_token: null,
+  });
+  h.verifier.register(session);
+  const res = await h.sessionRoute.GET(
+    new Request(`${APP}/api/session`, {
+      method: 'GET',
+      headers: { cookie: `${SESSION_COOKIE}=${encodeSessionCookie(session)}`, 'x-fs-frame': '1' },
+    }),
+  );
+  assert.equal(res.status, 401);
+  assertNoSetCookie(res, 'framed GET ignores cookie');
+  assert.equal((await readJson(res))?.refusal, 'no_session');
+});
+
+test('F96-FIX-2 requireSession answers 404 for an app-off company and the handler never runs', async () => {
+  const session = sessionSchema.parse({
+    session_id: 'sess_off',
+    company_id: 'company_a',
+    owner_id: 'owner_a',
+    role: 'owner',
+    issued_at: iso(T0),
+    expires_at: iso(T0 + 3_600_000),
+    token: 'app-off-token',
+    refresh_token: null,
+  });
+  const verifier = new StandInVerifier();
+  verifier.register(session, false);
+  const request = new Request(`${APP}/api/chats`, { method: 'GET', headers: { [SESSION_HEADER]: session.token } });
+
+  const checked = await requireSession(request, verifier);
+  assert.equal(checked.ok, false);
+  if (!checked.ok) {
+    assert.equal(checked.response.status, 404);
+    const body = (await checked.response.json()) as Record<string, unknown>;
+    assert.equal(body.ok, false);
+    assert.equal(body.refusal, 'not_found');
+    assert.equal(body.message, 'Not found.');
+  }
+
+  let storeCalls = 0;
+  const handlers = makeChatsHandlers(() => ({
+    verifier,
+    storeFor: () => {
+      storeCalls += 1;
+      throw new Error('store must not be reached while the app is off');
+    },
+  }));
+  const response = await handlers.list(request);
+  assert.equal(response.status, 404);
+  assert.equal((await readJson(response))?.refusal, 'not_found');
+  assert.equal(storeCalls, 0, 'handler never reached the store');
+});
+
+test('F96-FIX-4/5/6 two memberships: company_role claim, pass A/B and direct sign-in with company_id', async () => {
+  const h = makeHarness();
+  const { keyA, keyB } = seedBoxes(h);
+  h.store.addMembership('company_a', 'owner_both', 'owner');
+  h.store.addMembership('company_b', 'owner_both', 'owner');
+  h.issuer.addAccount('owner_both', 'both@example.test', 'company_a', 'owner');
+  h.issuer.addMembership('owner_both', 'company_b', 'owner');
+  h.store.addUser('both@example.test', 'owner_both');
+
+  // The stand-in token writes company_role, exactly as 0002_walls.sql does and
+  // buildSession reads it before any fallback role.
+  const raw = rawSession('owner_both', 'company_a', 'owner', Math.floor(T0 / 1000));
+  const tokenPayload = JSON.parse(Buffer.from(raw.access_token.split('.')[1], 'base64url').toString('utf8')) as {
+    app_metadata: Record<string, unknown>;
+  };
+  assert.equal(tokenPayload.app_metadata.company_role, 'owner');
+  assert.equal('role' in tokenPayload.app_metadata, false, 'the hook writes company_role, not role');
+  const built = buildSession({ raw, companyId: 'company_a', ownerId: 'owner_both', fallbackRole: 'member', nowMs: T0 });
+  assert.equal(built.ok, true);
+  if (built.ok) assert.equal(built.session.role, 'owner', 'company_role claim is used');
+
+  // Pass from box A makes a session for company A; pass from box B for company B.
+  const passA = signPass(passInput({ issued_at: h.clock.now, box_id: 'box_a', company_id: 'company_a', owner_id: 'owner_both' }), keyA.privateKey);
+  let r = await postJson(h.sessionRoute.POST, '/api/session', { pass: passA });
+  assert.equal(r.res.status, 200);
+  assert.equal(sessionSchema.parse(r.json?.session).company_id, 'company_a');
+
+  const passB = signPass(passInput({ issued_at: h.clock.now, box_id: 'box_b', company_id: 'company_b', owner_id: 'owner_both' }), keyB.privateKey);
+  r = await postJson(h.sessionRoute.POST, '/api/session', { pass: passB });
+  assert.equal(r.res.status, 200);
+  const sessionB = sessionSchema.parse(r.json?.session);
+  assert.equal(sessionB.company_id, 'company_b');
+  assert.equal(sessionB.owner_id, 'owner_both');
+
+  // Direct sign-in naming company B mints a session in company B.
+  r = await postJson(h.sessionRoute.POST, '/api/session', { email: 'both@example.test' });
+  assert.equal(r.res.status, 200);
+  r = await postJson(h.sessionRoute.POST, '/api/session', {
+    email: 'both@example.test',
+    code: '246810',
+    company_id: 'company_b',
+  });
+  assert.equal(r.res.status, 200);
+  const direct = sessionSchema.parse(r.json?.session);
+  assert.equal(direct.company_id, 'company_b');
+  assert.equal(direct.owner_id, 'owner_both');
+  assert.equal(h.issuer.chosen.get('owner_both'), 'company_b');
+});
+
+test('F96-FIX-3 apiFetch sends the memory session and omits credentials when framed; top page uses same-origin and no session header', async () => {
+  const savedFetch = globalThis.fetch;
+  const calls: Array<{ input: RequestInfo | URL; init: RequestInit }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ input, init: init ?? {} });
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  setMemorySession(null);
+  const events: Array<string | null> = [];
+  const off = onMemorySession((session) => events.push(session?.token ?? null));
+  try {
+    await apiFetch('/api/chats', { method: 'GET', headers: { accept: 'application/json' } });
+    assert.equal(calls.length, 1);
+    let headers = new Headers(calls[0].init.headers);
+    assert.equal(headers.get('x-fs-frame'), '0');
+    assert.equal(headers.get('x-ufa-session'), null);
+    assert.equal(headers.get('accept'), 'application/json');
+    assert.equal(calls[0].init.credentials, 'same-origin');
+    assert.equal(calls[0].init.cache, 'no-store');
+
+    setMemorySession({ token: 'mem-token-1' });
+    await apiFetch('/api/chats', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"title":"x"}',
+    });
+    headers = new Headers(calls[1].init.headers);
+    assert.equal(headers.get('x-fs-frame'), '1');
+    assert.equal(headers.get('x-ufa-session'), 'mem-token-1');
+    assert.equal(headers.get('content-type'), 'application/json');
+    assert.equal(calls[1].init.credentials, 'omit', 'framed path sends no cookie');
+    assert.equal(calls[1].init.cache, 'no-store');
+    assert.equal(calls[1].init.body, '{"title":"x"}');
+
+    setMemorySession(null);
+    assert.deepEqual(events, ['mem-token-1', null]);
+    off();
+    setMemorySession({ token: 'after-off' });
+    assert.deepEqual(events, ['mem-token-1', null], 'unsubscribe stops further events');
+  } finally {
+    off();
+    setMemorySession(null);
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('F96-FIX-4 route policy: /embed and every /embed/... path are public and never redirect', () => {
+  for (const path of ['/embed', '/embed/', '/embed/team', '/embed/c/chat_1', '/sign-in']) {
+    assert.equal(isPublicPagePath(path), true, `${path} is public`);
+    assert.equal(requiresPageSession(path), false, `${path} needs no page session`);
+    assert.equal(decideRequest({ pathname: path, method: 'GET', hasSessionToken: false }).kind, 'next', `${path} never redirects`);
+    assert.equal(hasSessionTokenFor({ pathname: path, headerToken: null, cookieToken: 'planted' }), false);
+  }
+  assert.equal(decideRequest({ pathname: '/embed/team', method: 'GET', hasSessionToken: false }).kind, 'next');
+  assert.equal(isPublicPagePath('/team'), false);
+  assert.equal(requiresPageSession('/team'), true);
+  assert.equal(decideRequest({ pathname: '/team', method: 'GET', hasSessionToken: false }).kind, 'redirect');
+});
+
+test('F96-FIX-8 refresh token: a session carries none and the cookie holds only the access token', async () => {
+  const h = makeHarness();
+  const { keyA } = seedBoxes(h);
+  const pass = signPass(passInput({ issued_at: h.clock.now }), keyA.privateKey);
+  const r = await postJson(h.sessionRoute.POST, '/api/session', { pass });
+  assert.equal(r.res.status, 200);
+  const session = sessionSchema.parse(r.json?.session);
+  assert.equal(session.refresh_token, null, 'session never carries the refresh token');
+  assert.equal(JSON.stringify(r.json).includes('standin-refresh'), false);
+  const encoded = encodeSessionCookie(session);
+  const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<string, unknown>;
+  assert.deepEqual(payload, { access_token: session.token }, 'cookie carries only the access token');
+});
+
+test('F96-FIX-9 two wrong codes started at once count to 2, not 1 (atomic guard)', async () => {
+  const g = makeHarness();
+  g.issuer.addAccount('owner_a', 'owner@example.test', 'company_a', 'owner');
+  g.store.addUser('owner@example.test', 'owner_a');
+  g.store.addMembership('company_a', 'owner_a', 'owner');
+  const sent = await requestSignInCode(g.store, g.issuer, { email: 'owner@example.test' }, T0);
+  assert.equal(sent.ok, true);
+  const [first, second] = await Promise.all([
+    verifyDirectSignIn(g.store, g.issuer, { email: 'owner@example.test', code: '000001' }, T0),
+    verifyDirectSignIn(g.store, g.issuer, { email: 'owner@example.test', code: '000002' }, T0),
+  ]);
+  assert.equal(first.ok, false);
+  assert.equal(second.ok, false);
+  if (!first.ok) assert.equal(first.refusal, 'wrong_code');
+  if (!second.ok) assert.equal(second.refusal, 'wrong_code');
+  const guard = await g.store.readSignInGuard('owner@example.test');
+  assert.equal(guard.wrong_codes, 2, 'both wrong codes were counted');
+  assert.equal(guard.locked_until, null);
+});
+
+test('F96-FIX-2/5 SupabaseSessionVerifier reads companies.app_on and company_role, failing closed on a missing company', async () => {
+  const { SupabaseSessionVerifier } = await import('../../src/lib/auth/supabase-store');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const token = fakeAccessToken('owner_a', 'company_a', 'owner', nowSec);
+  const claims = {
+    sub: 'owner_a',
+    exp: nowSec + 3600,
+    app_metadata: { company_id: 'company_a', company_role: 'owner' },
+  };
+  let companyRow: { app_on: boolean } | null = { app_on: true };
+  let companyError: { message: string } | null = null;
+  let membershipCalls = 0;
+  const client = {
+    auth: {
+      async getClaims() {
+        return { data: { claims }, error: null };
+      },
+    },
+    from(table: string) {
+      return {
+        select() {
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        async maybeSingle() {
+          if (table === 'companies') return { data: companyRow, error: companyError };
+          if (table === 'memberships') {
+            membershipCalls += 1;
+            return { data: { role: 'owner' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+    },
+  };
+  const verifier = new SupabaseSessionVerifier(client as never);
+  const on = await verifier.verify(token);
+  assert.equal(on.ok, true);
+  if (on.ok) {
+    assert.equal(on.claims.app_on, true);
+    assert.equal(on.claims.role, 'owner');
+  }
+  assert.equal(membershipCalls, 0, 'company_role claim avoids the memberships fallback read');
+
+  companyRow = { app_on: false };
+  const off = await verifier.verify(token);
+  assert.equal(off.ok, true);
+  if (off.ok) assert.equal(off.claims.app_on, false, 'app_on is returned for the gate');
+
+  companyRow = null;
+  const missing = await verifier.verify(token);
+  assert.equal(missing.ok, false, 'a missing company row fails closed');
+  companyRow = { app_on: true };
+  companyError = { message: 'store down' };
+  const failed = await verifier.verify(token);
+  assert.equal(failed.ok, false, 'a company read error fails closed');
+});
+
+test('F96-FIX-4b public embed page leaks no box or company and draws children only after sign-in', () => {
+  const h = makeHarness();
+  seedBoxes(h);
+  assert.equal(existsSync(join(appDir, 'embed/page.tsx')), false, 'the old embed page is gone');
+  const html = renderToStaticMarkup(createElement(EmbedPage));
+  for (const secret of [CC_A, CC_B, 'box_a', 'box_b', 'company_a', 'company_b', 'Company A', 'Company B']) {
+    assert.equal(html.includes(secret), false, `embed HTML does not contain ${secret}`);
+  }
+  assert.match(html, /Waiting for Command Center/);
+  const shell = renderToStaticMarkup(createElement(EmbedFrame, null, createElement('p', null, 'Home stand-in')));
+  assert.equal(shell.includes('Home stand-in'), false, 'children are drawn only once signed in');
+  const pageSource = readFileSync(join(appDir, 'embed/[[...path]]/page.tsx'), 'utf8');
+  assert.equal(pageSource.includes('fetchPairedFrameBoxes'), false);
+  assert.equal(pageSource.includes('boxes'), false);
+});
+
+test('F96-FIX-4b a pass from an unpaired origin is refused wrong_origin and makes no session', async () => {
+  const h = makeHarness();
+  const { keyA } = seedBoxes(h);
+  const good = signPass(passInput({ issued_at: h.clock.now }), keyA.privateKey);
+
+  const wrong = await tradePass(h.store, h.issuer, { pass: good, appAddress: APP, origin: CC_B }, h.clock.now);
+  assert.equal(wrong.ok, false);
+  if (!wrong.ok) {
+    assert.equal(wrong.refusal, 'wrong_origin');
+    assert.equal(wrong.status, 403);
+  }
+  assert.equal(h.store.usedPasses.length, 0, 'wrong origin consumes nothing');
+  assert.equal(h.store.guards.size, 0, 'wrong origin makes no session');
+
+  // Through the route: wrong origin and a missing origin are both refused.
+  let r = await postJson(h.sessionRoute.POST, '/api/session', { pass: good, origin: CC_B });
+  assert.equal(r.res.status, 403);
+  assert.equal(r.json?.refusal, 'wrong_origin');
+  assert.equal(r.json?.session, undefined);
+  const missingOrigin = await h.sessionRoute.POST(
+    new Request(`${APP}/api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pass: good }),
+    }),
+  );
+  assert.equal(missingOrigin.status, 403);
+  assert.equal((await readJson(missingOrigin))?.refusal, 'wrong_origin');
+
+  // The box's own paired address signs in.
+  const right = await tradePass(
+    h.store,
+    h.issuer,
+    { pass: good, appAddress: APP, origin: `${CC_A}/funnel-studio` },
+    h.clock.now,
+  );
+  assert.equal(right.ok, true);
+  if (right.ok) {
+    assert.equal(right.session.company_id, 'company_a');
+    assert.equal(right.session.refresh_token, null);
+  }
+  assert.equal(h.store.usedPasses.length, 1);
+});
+
+test('F96-FIX-7 middleware caches paired boxes for 60 seconds and keeps the last good list on a failed read', async () => {
+  const { pairedBoxesForFrame, PAIRED_BOXES_CACHE_MS } = await import('../../src/middleware');
+  const savedUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const savedKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const savedFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let mode: 'ok' | 'fail' = 'ok';
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://standin.supabase.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'standin-key-for-test';
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    if (mode === 'fail') return new Response('no', { status: 500 });
+    return new Response(JSON.stringify([{ id: 'box_a', company_id: 'company_a', box_address: CC_A }]), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  const base = 10_000_000;
+  try {
+    const first = await pairedBoxesForFrame(base);
+    assert.deepEqual(first, [{ id: 'box_a', company_id: 'company_a', box_address: CC_A }]);
+    assert.equal(fetchCalls, 1);
+    assert.deepEqual(await pairedBoxesForFrame(base + PAIRED_BOXES_CACHE_MS - 1), first);
+    assert.equal(fetchCalls, 1, 'the list is kept for a minute');
+    mode = 'fail';
+    assert.deepEqual(await pairedBoxesForFrame(base + PAIRED_BOXES_CACHE_MS), first, 'a failed read keeps the last good list');
+    assert.equal(fetchCalls, 2);
+    assert.deepEqual(await pairedBoxesForFrame(base + 2 * PAIRED_BOXES_CACHE_MS), first);
+    assert.equal(fetchCalls, 3, 'one retry per minute while the store is down');
+  } finally {
+    globalThis.fetch = savedFetch;
+    if (savedUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = savedUrl;
+    if (savedKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = savedKey;
   }
 });
 

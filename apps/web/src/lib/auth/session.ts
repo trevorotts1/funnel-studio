@@ -28,6 +28,7 @@ export type SessionClaims = {
   owner_id: string;
   role: 'owner' | 'member';
   expires_at: string;
+  app_on: boolean;
 };
 
 export type SessionBuildRefusal = 'session_wrong_owner' | 'session_wrong_company' | 'session_unavailable';
@@ -94,7 +95,13 @@ export function buildSession(input: {
   if (meta.company_id !== companyId) {
     return { ok: false, refusal: 'session_wrong_company', message: 'The session was stamped for another company.' };
   }
-  const role = meta.role === 'owner' || meta.role === 'member' ? meta.role : fallbackRole;
+  const claimedRole =
+    meta.company_role === 'owner' || meta.company_role === 'member'
+      ? meta.company_role
+      : meta.role === 'owner' || meta.role === 'member'
+        ? meta.role
+        : null;
+  const role = claimedRole ?? fallbackRole;
   if (role !== 'owner' && role !== 'member') {
     return { ok: false, refusal: 'session_unavailable', message: 'The session carries no role.' };
   }
@@ -111,7 +118,9 @@ export function buildSession(input: {
     issued_at: isoSeconds(nowMs),
     expires_at: isoSeconds(expiresAtSec * 1000),
     token: raw.access_token,
-    refresh_token: raw.refresh_token ?? null,
+    // The frame asks Command Center for a fresh pass; no refresh token is sent
+    // to the browser.
+    refresh_token: null,
   });
   if (!parsed.success) {
     return { ok: false, refusal: 'session_unavailable', message: 'The session could not be issued.' };
@@ -119,22 +128,18 @@ export function buildSession(input: {
   return { ok: true, session: parsed.data };
 }
 
-export function encodeSessionCookie(session: Pick<Session, 'token' | 'refresh_token'>): string {
-  const payload = JSON.stringify({ access_token: session.token, refresh_token: session.refresh_token });
+export function encodeSessionCookie(session: { token: string; refresh_token?: string | null }): string {
+  const payload = JSON.stringify({ access_token: session.token });
   return Buffer.from(payload, 'utf8').toString('base64url');
 }
 
-export function decodeSessionCookie(value: string): { access_token: string; refresh_token: string | null } | null {
+export function decodeSessionCookie(value: string): { access_token: string; refresh_token: null } | null {
   try {
     const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as {
       access_token?: unknown;
-      refresh_token?: unknown;
     };
     if (typeof parsed?.access_token !== 'string' || parsed.access_token.length === 0) return null;
-    return {
-      access_token: parsed.access_token,
-      refresh_token: typeof parsed.refresh_token === 'string' ? parsed.refresh_token : null,
-    };
+    return { access_token: parsed.access_token, refresh_token: null };
   } catch {
     return null;
   }

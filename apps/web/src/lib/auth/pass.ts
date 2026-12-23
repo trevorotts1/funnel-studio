@@ -21,6 +21,7 @@ export type PassRefusalReason =
   | 'pass_late'
   | 'pass_used'
   | 'pass_sender_not_paired'
+  | 'wrong_origin'
   | 'pass_owner_not_member'
   | 'pass_owner_not_owner'
   | 'pass_session_refused'
@@ -54,7 +55,7 @@ function refusal(refusal: PassRefusalReason, message: string, status: number): P
 
 export async function verifyPass(
   store: AuthStore,
-  input: { pass: unknown; appAddress: string },
+  input: { pass: unknown; appAddress: string; origin?: unknown; formPost?: boolean },
   nowMs: number,
 ): Promise<VerifiedPass | PassRefusal> {
   const parsed = passSchema.safeParse(input.pass);
@@ -66,6 +67,16 @@ export async function verifyPass(
   const box = await store.getPairedBox(pass.box_id);
   if (!box || box.revoked_at !== null) {
     return refusal('pass_box_not_paired', 'The pass names a box that is not paired with the app.', 403);
+  }
+
+  // The sender's origin must be the paired address of the box that signed the
+  // pass. The server decides this, not the framed page. The top-page form post
+  // is checked against its Referer in tradePass instead.
+  if (input.formPost !== true) {
+    const sender = typeof input.origin === 'string' ? httpsOrigin(input.origin) : null;
+    if (!sender || sender !== httpsOrigin(box.box_address)) {
+      return refusal('wrong_origin', 'The pass did not come from the box\'s paired address.', 403);
+    }
   }
 
   // The signature must be this box's. Record which fault it is: another paired
@@ -105,10 +116,15 @@ export type TradeResult = { ok: true; session: Session } | PassRefusal;
 export async function tradePass(
   store: AuthStore,
   issuer: SessionIssuer,
-  input: { pass: unknown; appAddress: string; senderOrigin?: string | null },
+  input: { pass: unknown; appAddress: string; origin?: unknown; senderOrigin?: string | null },
   nowMs: number,
 ): Promise<TradeResult> {
-  const verified = await verifyPass(store, input, nowMs);
+  const formPost = input.senderOrigin !== undefined;
+  const verified = await verifyPass(
+    store,
+    { pass: input.pass, appAddress: input.appAddress, origin: input.origin, formPost },
+    nowMs,
+  );
   if (!verified.ok) return verified;
   const { pass, box } = verified;
 
@@ -150,7 +166,7 @@ export async function tradePass(
 
   let issued;
   try {
-    issued = await issuer.issueForOwner(pass.owner_id);
+    issued = await issuer.issueForOwner(pass.owner_id, box.company_id);
   } catch {
     return refusal('pass_unavailable', 'The sign-in service is not available right now.', 503);
   }
