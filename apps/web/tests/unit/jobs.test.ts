@@ -13,11 +13,13 @@ import {
   connectJobRunner,
   createInMemoryJobStore,
   createJob,
+  createKeeperHandler,
   currentJobRunner,
   defaultTimedEngineSchedule,
   easternDay,
   finishJob,
   heartbeatJob,
+  isVercelScheduler,
   keeperRun,
   requestJobStop,
   resumeWaitingJob,
@@ -32,7 +34,7 @@ import {
   type KeeperDeps,
   type TimedEngineSchedule,
 } from '../../src/lib/jobs';
-import { GET, POST, createKeeperHandler, isVercelScheduler } from '../../src/app/api/keeper/route';
+import { GET, POST } from '../../src/app/api/keeper/route';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -793,4 +795,41 @@ test('the keeper route takes the runner its engine pieces connect', () => {
   assert.equal(currentJobRunner(), runner);
   connectJobRunner(null);
   assert.equal(currentJobRunner(), null);
+});
+
+test('F98-A1: the keeper route exports only GET and POST, the exports Next.js allows in a route file', async () => {
+  const allowed = new Set([
+    'GET',
+    'POST',
+    'PUT',
+    'PATCH',
+    'DELETE',
+    'HEAD',
+    'OPTIONS',
+    'dynamic',
+    'dynamicParams',
+    'revalidate',
+    'fetchCache',
+    'runtime',
+    'preferredRegion',
+    'maxDuration',
+    'generateStaticParams',
+  ]);
+  const source = readFileSync(
+    join(repoRoot, 'apps/web/src/app/api/keeper/route.ts'),
+    'utf8',
+  );
+  const exported: string[] = [];
+  for (const match of source.matchAll(
+    /^export\s+(?:async\s+)?(?:function|const|let|var|type|interface|class)\s+([A-Za-z_$][\w$]*)/gm,
+  )) {
+    exported.push(match[1]);
+  }
+  assert.deepEqual(exported.sort(), ['GET', 'POST'], 'the route source exports GET and POST only');
+  for (const name of exported) {
+    assert.ok(allowed.has(name), `Next.js route files cannot export ${name}`);
+  }
+  const routeModule = (await import('../../src/app/api/keeper/route')) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(routeModule).sort(), ['GET', 'POST'], 'the route module leaks no helper');
+  assert.equal(routeModule.GET, routeModule.POST);
 });
