@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { idSchema, timeSchema } from './contract/common';
+import { ENGINE_SCHEMA } from './engine-store';
 import { validateSession, type StoreSession } from './store';
 
 export const LIVE_CHANNEL_PREFIX = 'company:';
@@ -134,10 +135,8 @@ export function normalizeLiveEvent(raw: unknown, expectedCompanyId: string): Liv
   }) as LiveEvent;
 }
 
-function tableClient(client: SupabaseClient, schema?: string): { from(table: string): any } {
-  const candidate: unknown = schema
-    ? (client as unknown as { schema(name: string): unknown }).schema(schema)
-    : client;
+function tableClient(client: SupabaseClient, schema: string): { from(table: string): any } {
+  const candidate: unknown = (client as unknown as { schema(name: string): unknown }).schema(schema);
   const scoped = candidate as { from?: unknown } | null;
   if (!scoped || typeof scoped.from !== 'function') {
     throw new Error('a database client is needed to read events');
@@ -157,7 +156,7 @@ export function createSupabaseEventLoader(
   // The pinned engine's events table names the company client_id; the app's
   // own shape names it company_id, so either can be passed.
   const companyColumn = options.companyColumn ?? 'client_id';
-  const scope = () => tableClient(client, options.schema);
+  const scope = () => tableClient(client, options.schema ?? ENGINE_SCHEMA);
 
   return async (sessionInput, afterEventId, query = {}) => {
     const session = validateSession(sessionInput);

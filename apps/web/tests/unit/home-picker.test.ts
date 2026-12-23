@@ -55,6 +55,10 @@ function fakeRecordsClient(rows: FakeRow[], error: unknown = null) {
     },
   };
   const client = {
+    schema(name: string) {
+      calls.push(`schema:${name}`);
+      return client;
+    },
     from(table: string) {
       calls.push(`from:${table}`);
       return query;
@@ -161,6 +165,7 @@ test("ICC-8: campaign presence reads only the signed-in company's campaign recor
   const a = fakeRecordsClient(rows);
   assert.equal(await hasCampaignForCaller(ownerOf(COMPANY_A), a.client), true);
   assert.deepEqual(a.calls, [
+    'schema:ufa',
     'from:records',
     'select:record_id',
     `eq:client_id=${COMPANY_A}`,
