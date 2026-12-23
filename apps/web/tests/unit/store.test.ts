@@ -373,7 +373,7 @@ test('F94-A6 every read and write is filtered by the session company, and no cal
   await store.updateNote(note.id as string, { text: 'Own note edited' });
   await store.deleteNote(note.id as string);
 
-  assert.equal(db.calls.length, 15, 'every call reached the database exactly once');
+  assert.equal(db.calls.length, 18, 'every call reached the database (listNotes and note update/delete make two each)');
   for (const call of db.calls) {
     if (call.op === 'insert') {
       assert.equal(call.payload?.company_id, COMPANY_A, 'insert writes the session company, never another');
@@ -556,6 +556,53 @@ test('F94-A6 support sessions read only; member sessions write their own company
   await assert.rejects(otherStore.getChat(CHAT_A), refusal('chat', /not in this company/), 'company B cannot read company A');
 });
 
+test("F94 notes: a 'me' note of another author is not listed and is refused", async () => {
+  const db = seeded();
+  const OTHER_ME_NOTE = '10000008-1111-4000-8000-00000000000b';
+  const OWN_ME_NOTE = '10000008-1111-4000-8000-00000000000c';
+  db.seed('notes', {
+    id: OTHER_ME_NOTE, company_id: COMPANY_A, scope: 'me', text: 'Private note of another author', author_id: USER_B,
+    created_at: '2026-12-22T15:00:00Z', updated_at: '2026-12-22T15:00:00Z',
+  });
+  db.seed('notes', {
+    id: OWN_ME_NOTE, company_id: COMPANY_A, scope: 'me', text: 'My own private note', author_id: USER_A,
+    created_at: '2026-12-22T16:00:00Z', updated_at: '2026-12-22T16:00:00Z',
+  });
+  const store = storeFor(db, SESSION_A);
+
+  const notes = await store.listNotes();
+  assert.deepEqual(
+    notes.map((row) => row.id),
+    [OWN_ME_NOTE, NOTE_A],
+    'the list holds company notes plus only this person own me notes, newest first',
+  );
+  assert.equal(notes.some((row) => row.id === OTHER_ME_NOTE), false, 'another author me note is not listed');
+
+  const own = await store.getNote(OWN_ME_NOTE);
+  assert.equal(own.text, 'My own private note', 'a person reads their own me note');
+  await assert.rejects(store.getNote(OTHER_ME_NOTE), refusal('note', /belongs to another person/));
+  await assert.rejects(store.updateNote(OTHER_ME_NOTE, { text: 'Taken over' }), refusal('note', /belongs to another person/));
+  await assert.rejects(store.deleteNote(OTHER_ME_NOTE), refusal('note', /belongs to another person/));
+  const otherRow = db.rows('notes').find((row) => row.id === OTHER_ME_NOTE) as Row;
+  assert.equal(otherRow.text, 'Private note of another author', 'another author me note is unchanged');
+  assert.equal(otherRow.author_id, USER_B);
+
+  const listCalls = db.calls.filter((call) => call.table === 'notes' && call.op === 'select' && call.order !== null);
+  assert.equal(listCalls.length, 2, 'listNotes asks for company notes and own me notes');
+  assert.ok(
+    listCalls.some((call) => call.filters.some((filter) => filter.col === 'scope' && filter.val === 'company')),
+    'one query asks for company notes',
+  );
+  assert.ok(
+    listCalls.some(
+      (call) =>
+        call.filters.some((filter) => filter.col === 'scope' && filter.val === 'me') &&
+        call.filters.some((filter) => filter.col === 'author_id' && filter.val === USER_A),
+    ),
+    'one query asks for this person me notes only',
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Schema, wall test and workflow: what can be proven about the SQL without a
 // PostgreSQL server on this Mac (the throwaway database runs it on GitHub).
@@ -601,6 +648,16 @@ test('F94-A3/A5 migration: session hook, worker user, approvals owner-only rule 
   assert.ok(migration.includes('grant select, insert on public.approvals to worker;'));
   assert.ok(!/grant[^;]*delete[^;]*on public\.approvals/i.test(migration), 'nobody deletes an approval');
   assert.ok(!/grant[^;]*update[^;]*on public\.approvals[^;]*to worker/i.test(migration), 'the worker cannot update an approval');
+
+  // The table loop is a function later migrations call; the five ownership
+  // and sign-in tables are read-only to every signed-in session.
+  assert.ok(migration.includes('create or replace function public.app_apply_walls()'));
+  assert.ok(migration.includes('select public.app_apply_walls();'));
+  assert.ok(migration.includes('revoke execute on function public.app_apply_walls() from public;'));
+  assert.ok(migration.includes('revoke insert, update, delete, truncate on public.%I from authenticated'));
+  assert.ok(migration.includes("'_server_only_insert'"));
+  assert.ok(migration.includes("'_server_only_update'"));
+  assert.ok(migration.includes("'_server_only_delete'"));
 
   // Signed-in writes are owners and members only; support is read-only.
   assert.ok(migration.includes("as restrictive for insert to authenticated with check (public.app_role() in (''owner'', ''member''))"));
@@ -659,15 +716,35 @@ test('F94-A1/A2/A3 wall test: both companies, every table, every side, audit pro
   assert.ok(wallTest.trimEnd().endsWith("\\echo 'WALL TEST PASS'"));
   assert.ok(wallTest.includes('\nrollback;'), 'the wall test leaves nothing behind');
 
+  // Fix 1: SET ROLE is checked against the session user, so the worker's
+  // inability to become another role is proven by membership facts.
+  assert.ok(wallTest.includes("from pg_auth_members where member = 'worker'::regrole) = 0"));
+  assert.ok(wallTest.includes("not pg_has_role('worker', 'authenticated', 'MEMBER')"));
+  // Fixes 5, 7 and 8: the audit checks write and worker rules; the probes and
+  // server-only checks are present.
+  for (const needle of [
+    'has no owner-or-member write rule for',
+    'has no worker rule',
+    'has no wall fixture',
+    'wall_probe_no_write_rule',
+    'wall_probe_no_worker_rule',
+    'savepoint default_grants',
+    'owner switches its own company app on',
+    'member promotes itself to owner',
+    'support inserts a job',
+  ]) {
+    assert.ok(wallTest.includes(needle), `wall test covers ${needle}`);
+  }
+
   const fixturesBlock = /insert into wall_test\.fixtures[\s\S]*?;/i.exec(wallTest)?.[0] ?? '';
   const fixtureNames = [...fixturesBlock.matchAll(/^\s*\('([a-z_]+)'/gm)].map((match) => match[1]);
-  assert.equal(fixtureNames.length, 15, 'one fixture row per app table');
+  assert.equal(fixtureNames.length, 18, 'one fixture row per app table');
   assert.deepEqual(new Set(fixtureNames), new Set([
     'companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes', 'chats', 'turns',
     'chat_campaign_links', 'dashboards', 'notes', 'screen_prefs', 'answer_marks', 'knowledge_files',
-    'queued_messages', 'approvals',
+    'queued_messages', 'approvals', 'jobs', 'job_heartbeats', 'daily_usage',
   ]));
-  assert.ok(wallTest.includes('F94-A1 %s session: 15 tables and 2 views'));
+  assert.ok(wallTest.includes('F94-A1 %s session: 18 tables and 2 views'));
 });
 
 test('F94 workflow: runs on pull requests, applies every migration to a throwaway database, no Docker, no failing allowed', () => {
@@ -679,6 +756,8 @@ test('F94 workflow: runs on pull requests, applies every migration to a throwawa
   assert.ok(workflow.includes('supabase/tests/walls.test.sql'));
   assert.ok(workflow.includes('tests/unit/store.test.ts'));
   assert.ok(workflow.includes('ON_ERROR_STOP=1'));
+  assert.ok(workflow.includes('-U worker'), 'a real worker login is tried');
+  assert.ok(workflow.includes('ok - a worker login can become no other role'));
   assert.ok(!workflow.includes('continue-on-error'), 'no check may fail without failing the run');
   assert.ok(!/services:|container:/i.test(workflow), 'no container is used');
   assert.ok(!/\bdocker\b/i.test(workflow), 'no Docker is used');

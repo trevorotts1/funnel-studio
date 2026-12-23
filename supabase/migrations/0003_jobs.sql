@@ -169,3 +169,6 @@ as $$
     pictures = public.daily_usage.pictures + greatest(p_pictures, 0),
     updated_at = now();
 $$;
+
+-- F94: give the tables created above the write-role and worker wall rules.
+select public.app_apply_walls();
