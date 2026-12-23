@@ -31,6 +31,7 @@ import {
   publishDetailSchema,
 } from './contract/cloud';
 import { StoreRefusal, validateSession, type StoreSession } from './store';
+import { createJob, SupabaseJobStore, type JobStore } from './jobs';
 
 export const APPROVALS_ROUTE = '/api/approvals';
 
@@ -149,8 +150,239 @@ export class MemoryPublishRecordSource implements PublishRecordSource {
   }
 }
 
-// The stored-records reader is connected at fold-in (F95's cloud connection
-// supplies stored page publication records); tests pass one directly.
+// Stored engine records of a page that can go live: Skill 6's current install
+// and publish records, and Skill 71's page revisions (look and pictures).
+const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision']);
+
+function storedLine(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = value.replace(/[\r\n]+/g, ' ').trim();
+  return clean.length > 0 ? clean.slice(0, 300) : null;
+}
+
+function storedIdOrNull(value: unknown): string | null {
+  return typeof value === 'string' && idSchema.safeParse(value).success ? value : null;
+}
+
+function storedRecordBody(text: unknown): Record<string, unknown> | null {
+  if (typeof text !== 'string') return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return isObject(parsed) && isObject(parsed.body) ? parsed.body : null;
+  } catch {
+    return null;
+  }
+}
+
+function storedLookValue(receipt: Record<string, unknown> | null): 'passed' | 'round 2 of 3' | 'blocked' | 'not looked at' {
+  if (!receipt) return 'not looked at';
+  const status = typeof receipt.status === 'string' ? receipt.status : '';
+  const round = typeof receipt.round === 'number' && Number.isFinite(receipt.round) ? receipt.round : 1;
+  if (status === 'passed') return round >= 2 ? 'round 2 of 3' : 'passed';
+  if (status === 'no_sight' || status === '') return 'not looked at';
+  return 'blocked';
+}
+
+// Reads stored page publication records (the engine's `records` rows) and
+// copies their fields into the publish detail unchanged. Records of another
+// company are refused; records of another location are skipped.
+export function publishPagesFromStoredRecords(
+  rows: readonly unknown[],
+  companyId: string,
+  locationId: string,
+  runId: string,
+): StoredPublishPage[] {
+  type Latest = { revision: number; body: Record<string, unknown> };
+  const latest = new Map<string, Latest>();
+  for (const raw of rows) {
+    if (!isObject(raw)) continue;
+    if (typeof raw.client_id === 'string' && raw.client_id !== companyId) {
+      throw new ApprovalsError('publish_records_missing', 409, 'The stored page records belong to another company.');
+    }
+    const kind = typeof raw.kind === 'string' ? raw.kind : '';
+    if (!PAGE_PUBLICATION_KINDS.has(kind)) continue;
+    const recordId = typeof raw.record_id === 'string' ? raw.record_id : '';
+    let envelope: Record<string, unknown> | null = null;
+    if (typeof raw.text === 'string') {
+      try {
+        const parsed = JSON.parse(raw.text) as unknown;
+        if (isObject(parsed)) envelope = parsed;
+      } catch {
+        envelope = null;
+      }
+    }
+    const body = envelope ? storedRecordBody(raw.text) : null;
+    if (!envelope || !body) {
+      throw new ApprovalsError('publish_records_missing', 409, 'The stored page records could not be read.');
+    }
+    const envClient = typeof envelope.client_id === 'string' ? envelope.client_id : raw.client_id;
+    if (envClient !== companyId) {
+      throw new ApprovalsError('publish_records_missing', 409, 'The stored page records belong to another company.');
+    }
+    const envLocation = typeof envelope.location_id === 'string' ? envelope.location_id : '';
+    if (envLocation !== locationId) continue;
+    const envRun = typeof envelope.run_id === 'string' ? envelope.run_id : raw.run_id;
+    if (typeof envRun !== 'string' || envRun !== runId) continue;
+    const rawRevision = typeof raw.revision === 'number' ? raw.revision : Number(envelope.revision);
+    const revision = Number.isFinite(rawRevision) ? rawRevision : 0;
+    const key = `${kind}|${recordId}`;
+    const prior = latest.get(key);
+    if (!prior || revision >= prior.revision) latest.set(key, { revision, body });
+  }
+
+  type VersionState = {
+    current: Record<string, unknown> | null;
+    revisionBody: Record<string, unknown> | null;
+    published: Record<string, unknown> | null;
+  };
+  type PageState = { pageKey: string; versions: Map<'A' | 'B', VersionState> };
+  const pages = new Map<string, PageState>();
+  const versionOf = (body: Record<string, unknown>, recordId: string): 'A' | 'B' | null => {
+    const fromBody = body.version;
+    if (fromBody === 'A' || fromBody === 'B') return fromBody;
+    const rest = recordId.startsWith(`${runId}:`) ? recordId.slice(runId.length + 1) : recordId;
+    const parts = rest.split(':');
+    const letter = parts.length >= 2 ? parts[1] : '';
+    return letter === 'A' || letter === 'B' ? letter : null;
+  };
+  const pageKeyOf = (body: Record<string, unknown>, recordId: string, version: 'A' | 'B'): string | null => {
+    const fromBody = storedIdOrNull(body.page_key);
+    if (fromBody) return fromBody;
+    const rest = recordId.startsWith(`${runId}:`) ? recordId.slice(runId.length + 1) : recordId;
+    const parts = rest.split(':');
+    return parts.length >= 2 && parts[1] === version ? storedIdOrNull(parts[0]) : null;
+  };
+
+  for (const [key, entry] of latest) {
+    const kind = key.slice(0, key.indexOf('|'));
+    const recordId = key.slice(key.indexOf('|') + 1);
+    const version = versionOf(entry.body, recordId);
+    if (!version) continue;
+    const pageKey = pageKeyOf(entry.body, recordId, version);
+    if (!pageKey) continue;
+    let page = pages.get(pageKey);
+    if (!page) {
+      page = { pageKey, versions: new Map() };
+      pages.set(pageKey, page);
+    }
+    let state = page.versions.get(version);
+    if (!state) {
+      state = { current: null, revisionBody: null, published: null };
+      page.versions.set(version, state);
+    }
+    if (kind === 'skill06_current') state.current = entry.body;
+    else if (kind === 'skill06_publish') state.published = entry.body;
+    else state.revisionBody = entry.body;
+  }
+
+  const out: StoredPublishPage[] = [];
+  for (const page of [...pages.values()].sort((a, b) => a.pageKey.localeCompare(b.pageKey))) {
+    const versions: StoredPublishPage['versions'] = [];
+    for (const letter of ['A', 'B'] as const) {
+      const state = page.versions.get(letter);
+      if (!state?.current) continue;
+      const current = state.current;
+      const revision = state.revisionBody ?? {};
+      const published = state.published ?? {};
+      const receipt = isObject(revision.look_receipt) ? revision.look_receipt : null;
+      const lookLines: string[] = [];
+      if (receipt) {
+        for (const field of ['failing_lines', 'automatic_fails'] as const) {
+          const list = receipt[field];
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            const line = storedLine(item);
+            if (line) lookLines.push(line);
+          }
+        }
+      }
+      const checks: Array<{ check_name: string; passed: boolean; detail: string | null }> = [];
+      if (Array.isArray(revision.measured_checks)) {
+        for (const check of revision.measured_checks) {
+          if (!isObject(check) || typeof check.passed !== 'boolean') continue;
+          const name = storedLine(check.check_name);
+          if (!name) continue;
+          checks.push({ check_name: name, passed: check.passed, detail: storedLine(check.detail) });
+        }
+      }
+      const pictures = [
+        ...(Array.isArray(revision.pictures) ? revision.pictures : []),
+        ...(Array.isArray(current.pictures) ? current.pictures : []),
+      ];
+      const pictureRef = (view: 'phone' | 'desktop'): string | null => {
+        for (const entry of pictures) {
+          if (!isObject(entry) || entry.view !== view) continue;
+          const ref =
+            storedIdOrNull(entry.media_id) ??
+            storedIdOrNull(entry.media_ref) ??
+            storedIdOrNull(entry.ref) ??
+            storedIdOrNull(entry.file);
+          if (ref) return ref;
+        }
+        return null;
+      };
+      const versionName =
+        storedLine(current.version_name) ?? storedLine(revision.version_name) ?? `Version ${letter}`;
+      versions.push({
+        version: letter,
+        version_name: versionName,
+        look: storedLookValue(receipt),
+        look_lines: lookLines,
+        narrow_picture_ref: pictureRef('phone'),
+        wide_picture_ref: pictureRef('desktop'),
+        measured_checks: checks,
+      });
+    }
+    if (versions.length === 0) continue;
+    const fromCurrent = page.versions.get('A')?.current ?? page.versions.get('B')?.current ?? {};
+    const fromRevision = page.versions.get('A')?.revisionBody ?? page.versions.get('B')?.revisionBody ?? {};
+    const fromPublished = page.versions.get('A')?.published ?? page.versions.get('B')?.published ?? {};
+    const seo = isObject(fromCurrent.seo) ? fromCurrent.seo : null;
+    const pageName =
+      storedLine(fromCurrent.page_name) ??
+      storedLine(fromCurrent.title) ??
+      storedLine(fromCurrent.funnel_name) ??
+      storedLine(seo?.title) ??
+      page.pageKey;
+    const addressCandidates = [fromPublished.address, fromCurrent.preview_address, fromCurrent.address];
+    const address = addressCandidates.find(
+      (value): value is string => typeof value === 'string' && httpsUrlSchema.safeParse(value).success,
+    );
+    const split =
+      storedLine(fromCurrent.split) ?? storedLine(fromPublished.split) ?? storedLine(fromRevision.split);
+    const parsed = storedPublishPageSchema.safeParse({
+      page_id: `${runId}:${page.pageKey}`,
+      page_name: pageName,
+      address,
+      split,
+      versions,
+    });
+    if (!parsed.success) {
+      throw new ApprovalsError('publish_records_missing', 409, 'The stored page records could not be read.');
+    }
+    out.push(parsed.data);
+  }
+  return out;
+}
+
+export class SupabasePublishRecordSource implements PublishRecordSource {
+  constructor(private readonly client: SupabaseClient) {}
+
+  async loadPublishPages(companyId: string, locationId: string, runId: string): Promise<StoredPublishPage[]> {
+    const { data, error } = await this.client
+      .from('records')
+      .select('client_id, kind, record_id, revision, seq, run_id, text')
+      .eq('client_id', companyId)
+      .eq('run_id', runId)
+      .order('seq', { ascending: true });
+    if (error) {
+      throw new ApprovalsError('publish_records_missing', 409, 'The stored page records are not available.');
+    }
+    return publishPagesFromStoredRecords(Array.isArray(data) ? data : [], companyId, locationId, runId);
+  }
+}
+
+// The stored-records reader is connected in getApprovalsDeps; tests pass one directly.
 const PUBLISH_RECORDS_SLOT = Symbol.for('funnel-studio.approvals.publish-records');
 
 export function connectPublishRecordSource(source: PublishRecordSource | null): void {
@@ -162,8 +394,8 @@ export function currentPublishRecordSource(): PublishRecordSource | null {
   return source && typeof source === 'object' ? (source as PublishRecordSource) : null;
 }
 
-// The approved action runs once through this runner (the engine's action path
-// or a job, connected at fold-in). A replayed decision never reaches it.
+// The approved action runs once through this runner. In production it queues
+// one durable F98 job keyed by approval_id; a replayed decision never reaches it.
 export type ApprovedActionRunner = (approval: ApprovalRecord) => Promise<void> | void;
 
 const APPROVED_ACTION_SLOT = Symbol.for('funnel-studio.approvals.action-runner');
@@ -175,6 +407,191 @@ export function connectApprovalActionRunner(runner: ApprovedActionRunner | null)
 export function currentApprovalActionRunner(): ApprovedActionRunner | null {
   const runner = (globalThis as Record<PropertyKey, unknown>)[APPROVED_ACTION_SLOT];
   return typeof runner === 'function' ? (runner as ApprovedActionRunner) : null;
+}
+
+export const APPROVAL_ACTION_JOB_ACTION = 'approval.run';
+
+export function approvalActionRequestKey(approvalId: string): string {
+  const direct = `approval_action:${approvalId}`;
+  if (idSchema.safeParse(direct).success) return direct;
+  const digest = createHash('sha256').update(`ufa-approval-action:1:${approvalId}`, 'utf8').digest('hex');
+  return `approval_action:${digest.slice(0, 24)}`;
+}
+
+// The durable action runner: one queued job per approval id (the jobs table is
+// unique on company_id and request_key), claimed once by the F98 keeper.
+export function makeApprovalActionRunner(
+  jobs: JobStore,
+  now: () => Date = () => new Date(),
+): ApprovedActionRunner {
+  return async (approval) => {
+    const parsed = parseApprovalRecord(approval);
+    await createJob(
+      jobs,
+      {
+        company_id: parsed.company_id,
+        kind: 'light',
+        request_key: approvalActionRequestKey(parsed.approval_id),
+        run_id: parsed.run_id,
+        payload: {
+          action: APPROVAL_ACTION_JOB_ACTION,
+          approval_id: parsed.approval_id,
+          approval_kind: parsed.request.kind,
+          approval_action: parsed.request.action,
+          location_id: parsed.location_id,
+          run_id: parsed.run_id,
+          object_kind: parsed.request.object.kind,
+          object_id: parsed.request.object.id,
+          decided_by: parsed.decided_by?.id ?? null,
+          decided_at: parsed.decided_at,
+          decided_in: parsed.decided_in,
+        },
+      },
+      now(),
+    );
+  };
+}
+
+// One approval event on ask and on decide, carried in the engine's events table
+// (event_type "approval") so Command Center's sync can mirror the record.
+export type ApprovalEvent = {
+  schema_version: '1.0';
+  client_id: string;
+  workspace_id: string;
+  location_id: string;
+  run_id: string;
+  event_id: string;
+  occurred_at: string;
+  event_type: 'approval';
+  body: { approval: ApprovalRecord };
+  origin: { door: 'app' };
+};
+
+export interface ApprovalEventWriter {
+  emit(approval: ApprovalRecord, options: { occurred_at: string }): Promise<void> | void;
+}
+
+const APPROVAL_EVENT_SLOT = Symbol.for('funnel-studio.approvals.event-writer');
+
+export function connectApprovalEventWriter(writer: ApprovalEventWriter | null): void {
+  (globalThis as Record<PropertyKey, unknown>)[APPROVAL_EVENT_SLOT] = writer;
+}
+
+export function currentApprovalEventWriter(): ApprovalEventWriter | null {
+  const writer = (globalThis as Record<PropertyKey, unknown>)[APPROVAL_EVENT_SLOT];
+  return writer && typeof writer === 'object' && typeof (writer as ApprovalEventWriter).emit === 'function'
+    ? (writer as ApprovalEventWriter)
+    : null;
+}
+
+export function approvalEventId(approval: ApprovalRecord): string {
+  const digest = createHash('sha256')
+    .update(`ufa-approval-event:1:${approval.company_id}:${approval.approval_id}:${approval.status}`, 'utf8')
+    .digest('hex');
+  return `aevt_${digest.slice(0, 24)}`;
+}
+
+export function buildApprovalEvent(
+  approval: ApprovalRecord,
+  input: { occurred_at: string; workspace_id: string },
+): ApprovalEvent {
+  const workspace = idSchema.safeParse(input.workspace_id);
+  return {
+    schema_version: '1.0',
+    client_id: approval.company_id,
+    workspace_id: workspace.success ? workspace.data : approval.company_id,
+    location_id: approval.location_id,
+    run_id: approval.run_id,
+    event_id: approvalEventId(approval),
+    occurred_at: input.occurred_at,
+    event_type: 'approval',
+    body: { approval: cloneRecord(approval) },
+    origin: { door: 'app' },
+  };
+}
+
+export class SupabaseApprovalEventWriter implements ApprovalEventWriter {
+  constructor(private readonly client: SupabaseClient) {}
+
+  async emit(approval: ApprovalRecord, options: { occurred_at: string }): Promise<void> {
+    const parsed = parseApprovalRecord(approval);
+    const workspace = await this.workspaceFor(parsed);
+    const event = buildApprovalEvent(parsed, { occurred_at: options.occurred_at, workspace_id: workspace });
+    const existing = await this.client
+      .from('events')
+      .select('event_id')
+      .eq('client_id', parsed.company_id)
+      .eq('event_id', event.event_id)
+      .maybeSingle();
+    if (existing.error) throw new Error('the approval event could not be read');
+    if (existing.data) return;
+    const last = await this.client
+      .from('events')
+      .select('seq')
+      .eq('client_id', parsed.company_id)
+      .order('seq', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (last.error) throw new Error('the approval event could not be stored');
+    const lastRow = last.data && typeof last.data === 'object' ? (last.data as { seq?: unknown }).seq : null;
+    const lastSeq = typeof lastRow === 'number' || typeof lastRow === 'string' ? Number(lastRow) : 0;
+    const seq = Number.isFinite(lastSeq) ? lastSeq + 1 : 1;
+    const text = canonicalJson(event);
+    const { error } = await this.client.from('events').insert({
+      client_id: parsed.company_id,
+      event_id: event.event_id,
+      run_id: parsed.run_id,
+      kind: 'named_event',
+      seq,
+      given_text: text,
+      text,
+    });
+    if (error && !isUniqueViolation(error as { code?: unknown; message?: unknown } | null)) {
+      throw new Error('the approval event could not be stored');
+    }
+  }
+
+  // The event's workspace comes from the stored campaign record for the run;
+  // with no campaign record stored, the company id is the safe opaque fallback.
+  private async workspaceFor(approval: ApprovalRecord): Promise<string> {
+    const { data, error } = await this.client
+      .from('records')
+      .select('text')
+      .eq('client_id', approval.company_id)
+      .eq('kind', 'campaign')
+      .eq('record_id', approval.run_id)
+      .order('revision', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!error && data && typeof data === 'object') {
+      const raw = (data as { text?: unknown }).text;
+      let campaign: Record<string, unknown> | null = null;
+      if (typeof raw === 'string') {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          if (isObject(parsed)) campaign = isObject(parsed.body) ? parsed.body : parsed;
+        } catch {
+          campaign = null;
+        }
+      }
+      const workspace = campaign ? storedIdOrNull(campaign.workspace_id) : null;
+      if (workspace) return workspace;
+    }
+    return approval.company_id;
+  }
+}
+
+async function recordApprovalEvent(
+  writer: ApprovalEventWriter | null,
+  approval: ApprovalRecord,
+  nowMs: number,
+): Promise<void> {
+  if (!writer) return;
+  try {
+    await writer.emit(approval, { occurred_at: isoSeconds(nowMs) });
+  } catch {
+    throw new ApprovalsError('approvals_unavailable', 500, 'The event for this approval could not be recorded.');
+  }
 }
 
 export function buildPublishDetail(
@@ -634,6 +1051,7 @@ export async function askApproval(
     companyId: string;
     store: ApprovalsStore;
     publishRecords?: PublishRecordSource | null;
+    events?: ApprovalEventWriter | null;
     now: Date;
   },
 ): Promise<{ approval: ApprovalRecord; created: boolean }> {
@@ -669,6 +1087,11 @@ export async function askApproval(
     publish_detail: publishDetail,
   });
   const stored = await options.store.insert(record);
+  await recordApprovalEvent(
+    options.events === undefined ? currentApprovalEventWriter() : options.events,
+    stored.record,
+    options.now.getTime(),
+  );
   return { approval: stored.record, created: stored.created };
 }
 
@@ -681,6 +1104,7 @@ export async function decideApproval(input: {
   decidedIn: 'chat' | 'command_center' | 'terminal' | 'app';
   now: Date;
   runApprovedAction?: ApprovedActionRunner | null;
+  events?: ApprovalEventWriter | null;
 }): Promise<DecisionResult> {
   if (input.actor.kind !== 'owner') {
     throw new ApprovalsError('owner_only', 403, 'Only the signed-in owner can decide an approval.');
@@ -695,12 +1119,22 @@ export async function decideApproval(input: {
   const existing = await input.store.get(input.companyId, input.approvalId);
   if (!existing) throw new ApprovalsError('not_found', 404, 'That approval is not in this company.');
   const record = parseApprovalRecord(existing);
+  const nowMs = input.now.getTime();
+  const eventWriter = input.events === undefined ? currentApprovalEventWriter() : input.events;
   if (record.status !== 'pending') {
+    await recordApprovalEvent(eventWriter, record, nowMs);
     return { approval: record, replayed: true, action_ran: false };
   }
-  const nowMs = input.now.getTime();
   if (Date.parse(record.request.expires_at) <= nowMs) {
     throw new ApprovalsError('approval_expired', 409, 'This approval has run out.');
+  }
+  const runner = input.runApprovedAction === undefined ? currentApprovalActionRunner() : input.runApprovedAction;
+  if (input.decision === 'approved' && !runner) {
+    throw new ApprovalsError(
+      'action_failed',
+      500,
+      'No approved-action runner is connected, so the approval was not saved.',
+    );
   }
 
   const decidedAt = isoSeconds(nowMs);
@@ -714,14 +1148,12 @@ export async function decideApproval(input: {
   );
   if (outcome.updated === null) {
     if (!outcome.existing) throw new ApprovalsError('not_found', 404, 'That approval is not in this company.');
-    return { approval: parseApprovalRecord(outcome.existing), replayed: true, action_ran: false };
+    const winner = parseApprovalRecord(outcome.existing);
+    await recordApprovalEvent(eventWriter, winner, nowMs);
+    return { approval: winner, replayed: true, action_ran: false };
   }
   const updated = parseApprovalRecord(outcome.updated);
-  const runner = input.runApprovedAction ?? currentApprovalActionRunner();
   let actionRan = false;
-  // shortcut: the winning decision calls the runner once in this request; a
-  // crash between the saved decision and the runner needs the engine's durable
-  // job to claim it by approval_id. Upgrade when F95/F98's action job lands.
   if (input.decision === 'approved' && runner) {
     try {
       await runner(updated);
@@ -732,6 +1164,7 @@ export async function decideApproval(input: {
     }
     actionRan = true;
   }
+  await recordApprovalEvent(eventWriter, updated, nowMs);
   return { approval: updated, replayed: false, action_ran: actionRan };
 }
 
@@ -800,6 +1233,7 @@ export type ApprovalsDeps = {
   store: ApprovalsStore;
   publishRecords?: PublishRecordSource | null;
   runApprovedAction?: ApprovedActionRunner | null;
+  approvalEvents?: ApprovalEventWriter | null;
   now?: () => Date;
 };
 
@@ -874,27 +1308,44 @@ function approvalsErrorResponse(error: unknown): Response {
   return refuse('approvals_unavailable', 'Approvals are not available right now.', 500);
 }
 
+export function createApprovalsDeps(input: {
+  verifier: SessionVerifier;
+  authStore: AuthStore;
+  appAddress: string;
+  client: SupabaseClient;
+  now?: () => number;
+}): ApprovalsDeps {
+  const nowMs = input.now;
+  const now = nowMs ? () => new Date(nowMs()) : undefined;
+  const jobs = new SupabaseJobStore({ client: input.client });
+  return {
+    verifier: input.verifier,
+    authStore: input.authStore,
+    appAddress: input.appAddress,
+    store: new SupabaseApprovalsStore(input.client),
+    publishRecords: new SupabasePublishRecordSource(input.client),
+    runApprovedAction: makeApprovalActionRunner(jobs, now ?? (() => new Date())),
+    approvalEvents: new SupabaseApprovalEventWriter(input.client),
+    now,
+  };
+}
+
 export function getApprovalsDeps(): ApprovalsDeps | null {
   const auth = getAuthDeps();
   const admin = readSupabaseAdminEnv();
   if (!auth || !admin) return null;
   const client = createSupabaseAdminClient(admin.url, admin.key);
-  const nowMs = auth.now;
-  return {
+  const deps = createApprovalsDeps({
     verifier: auth.verifier,
     authStore: new SupabaseAuthStore(client),
     appAddress: auth.appAddress,
-    store: new SupabaseApprovalsStore(client),
-    // shortcut: stored page publication records and the approved-action runner
-    // are connected at fold-in (F95's stored records and the engine's action
-    // path); until then a publish ask refuses and an approval still records.
-    publishRecords: {
-      loadPublishPages: (companyId: string, locationId: string, runId: string) =>
-        currentPublishRecordSource()?.loadPublishPages(companyId, locationId, runId) ?? [],
-    },
-    runApprovedAction: currentApprovalActionRunner(),
-    now: nowMs ? () => new Date(nowMs()) : undefined,
-  };
+    client,
+    now: auth.now,
+  });
+  connectPublishRecordSource(deps.publishRecords ?? null);
+  connectApprovalActionRunner(deps.runApprovedAction ?? null);
+  connectApprovalEventWriter(deps.approvalEvents ?? null);
+  return deps;
 }
 
 export function makeApprovalsHandlers(getDeps: () => ApprovalsDeps | null): ApprovalsHandlers {
@@ -934,6 +1385,7 @@ export function makeApprovalsHandlers(getDeps: () => ApprovalsDeps | null): Appr
         companyId: auth.session.companyId,
         store: auth.deps.store,
         publishRecords: auth.deps.publishRecords ?? null,
+        events: auth.deps.approvalEvents,
         now,
       });
       return jsonResponse({ ok: true, approval: result.approval, created: result.created }, result.created ? 201 : 200);
@@ -993,7 +1445,8 @@ export function makeApprovalsHandlers(getDeps: () => ApprovalsDeps | null): Appr
           actor: { kind: 'owner', id: verified.pass.owner_id },
           decidedIn: 'command_center',
           now,
-          runApprovedAction: deps.runApprovedAction ?? null,
+          runApprovedAction: deps.runApprovedAction,
+          events: deps.approvalEvents,
         });
         return jsonResponse({
           ok: true,
@@ -1030,7 +1483,8 @@ export function makeApprovalsHandlers(getDeps: () => ApprovalsDeps | null): Appr
         actor: { kind: auth.session.role, id: auth.session.userId },
         decidedIn: 'app',
         now,
-        runApprovedAction: auth.deps.runApprovedAction ?? null,
+        runApprovedAction: auth.deps.runApprovedAction,
+        events: auth.deps.approvalEvents,
       });
       return jsonResponse({ ok: true, approval: result.approval, replayed: result.replayed });
     } catch (error) {

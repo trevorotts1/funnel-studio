@@ -13,6 +13,14 @@ import { fileURLToPath } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { ApprovalCardView } from '../../src/components/cards/ApprovalCard';
+import { ThreadPanel } from '../../src/components/thread/ThreadPanel';
+import { emptyThreadView, normalizeThreadEvent, type ThreadEvent, type ThreadView } from '../../src/components/thread/view';
+import {
+  approvalDecisionPath,
+  decideApprovalThroughRoute,
+  loadThreadApprovals,
+  loadThreadViewer,
+} from '../../src/components/approvals/ThreadApprovals';
 import { SESSION_HEADER, type SessionClaims } from '../../src/lib/auth/session';
 import { passSigningText } from '../../src/lib/auth/pass';
 import { passSchema, type Pass } from '../../src/lib/auth/schema';
@@ -25,18 +33,32 @@ import {
   MemoryApprovalsStore,
   MemoryPublishRecordSource,
   SupabaseApprovalsStore,
+  SupabaseApprovalEventWriter,
+  SupabasePublishRecordSource,
+  approvalActionRequestKey,
   approvalDecisionRoute,
   approvalDisplay,
+  approvalEventId,
   approvalRoute,
   askApproval,
+  buildApprovalEvent,
   buildPublishDetail,
+  connectApprovalActionRunner,
+  connectApprovalEventWriter,
+  connectPublishRecordSource,
+  createApprovalsDeps,
   decideApproval,
+  makeApprovalActionRunner,
   makeApprovalsHandlers,
+  publishPagesFromStoredRecords,
+  type ApprovalEvent,
+  type ApprovalEventWriter,
   type ApprovalRecord,
   type ApprovalRequest,
   type ApprovalsDeps,
   type StoredPublishPage,
 } from '../../src/lib/approvals';
+import { createInMemoryJobStore, keeperRun } from '../../src/lib/jobs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -885,6 +907,671 @@ test('approvals store: Supabase adapter is scoped to the company, waits on appro
 });
 
 // ---------------------------------------------------------------------------
+// Joins — FA-1 in-app decide mount, FA-2 stored publish source, FA-3 durable
+// action runner, FA-4 approval events (FS half)
+// ---------------------------------------------------------------------------
+
+function storedEnvelope(
+  kind: string,
+  recordId: string,
+  revision: number,
+  body: Record<string, unknown>,
+  options: { clientId?: string; locationId?: string; runId?: string } = {},
+): Record<string, unknown> {
+  const clientId = options.clientId ?? COMPANY_A;
+  const locationId = options.locationId ?? LOCATION;
+  const runId = options.runId ?? RUN;
+  return {
+    client_id: clientId,
+    kind,
+    record_id: recordId,
+    revision,
+    seq: revision,
+    run_id: runId,
+    text: JSON.stringify({
+      schema_version: '1.0',
+      client_id: clientId,
+      workspace_id: 'workspace_demo',
+      location_id: locationId,
+      run_id: runId,
+      kind,
+      record_id: recordId,
+      revision,
+      body,
+    }),
+  };
+}
+
+function publicationRows(): Array<Record<string, unknown>> {
+  const campaign = {
+    schema_version: '1.0',
+    client_id: COMPANY_A,
+    workspace_id: 'workspace_demo',
+    location_id: LOCATION,
+    run_id: RUN,
+    revision: 1,
+    offer_revision: 1,
+    build_state: 'draft',
+    provider_delivery_state: 'absent',
+    experiment_state: 'none',
+    working_mode: 'do_it_for_me',
+  };
+  return [
+    {
+      client_id: COMPANY_A,
+      kind: 'campaign',
+      record_id: RUN,
+      revision: 1,
+      seq: 1,
+      run_id: RUN,
+      text: JSON.stringify(campaign),
+    },
+    storedEnvelope('page_revision', `${RUN}:solo:A`, 3, {
+      page_key: 'solo',
+      version: 'A',
+      pictures: [
+        { view: 'phone', media_id: 'media_page_a_phone' },
+        { view: 'desktop', file: 'media_page_a_desktop' },
+      ],
+      look_receipt: { status: 'passed', round: 1, failing_lines: [], automatic_fails: [] },
+      measured_checks: [{ check_name: 'Page checks', passed: true, detail: null }],
+      needs_look: false,
+    }),
+    storedEnvelope('page_revision', `${RUN}:solo:B`, 4, {
+      page_key: 'solo',
+      version: 'B',
+      pictures: [
+        { view: 'phone', file: 'media_page_b_phone' },
+        { view: 'desktop', file: 'media_page_b_desktop' },
+      ],
+      look_receipt: {
+        status: 'passed',
+        round: 2,
+        failing_lines: ['Second look passed after one repair.'],
+        automatic_fails: [],
+      },
+      measured_checks: [{ check_name: 'Page checks', passed: true, detail: null }],
+      needs_look: false,
+    }),
+    storedEnvelope('skill06_current', `${RUN}:solo:A`, 3, {
+      page_key: 'solo',
+      version: 'A',
+      page_revision: 3,
+      funnel_id: 'funnel_1',
+      funnel_name: 'Solo owners page',
+      page_id: 'page_a',
+      preview_address: 'https://www.example.com/solo',
+      pictures: [],
+      look_passed: true,
+      seo: { title: 'Solo page' },
+    }),
+    storedEnvelope('skill06_current', `${RUN}:solo:B`, 4, {
+      page_key: 'solo',
+      version: 'B',
+      page_revision: 4,
+      funnel_id: 'funnel_1',
+      funnel_name: 'Solo owners page',
+      page_id: 'page_b',
+      preview_address: 'https://www.example.com/solo',
+      pictures: [],
+      look_passed: true,
+      seo: { title: 'Solo page' },
+    }),
+  ];
+}
+
+function expectedPublicationPage(): StoredPublishPage {
+  return {
+    page_id: `${RUN}:solo`,
+    page_name: 'Solo owners page',
+    address: 'https://www.example.com/solo',
+    split: null,
+    versions: [
+      {
+        version: 'A',
+        version_name: 'Version A',
+        look: 'passed',
+        look_lines: [],
+        narrow_picture_ref: 'media_page_a_phone',
+        wide_picture_ref: 'media_page_a_desktop',
+        measured_checks: [{ check_name: 'Page checks', passed: true, detail: null }],
+      },
+      {
+        version: 'B',
+        version_name: 'Version B',
+        look: 'round 2 of 3',
+        look_lines: ['Second look passed after one repair.'],
+        narrow_picture_ref: 'media_page_b_phone',
+        wide_picture_ref: 'media_page_b_desktop',
+        measured_checks: [{ check_name: 'Page checks', passed: true, detail: null }],
+      },
+    ],
+  };
+}
+
+type FakeRow = Record<string, any>;
+
+function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
+  const tables = new Map<string, FakeRow[]>();
+  for (const [name, rows] of Object.entries(seed)) tables.set(name, rows.map((row) => ({ ...row })));
+  let idCounter = 0;
+
+  function rowsFor(name: string): FakeRow[] {
+    if (name === 'approval_queue') {
+      return (tables.get('approvals') ?? [])
+        .filter((row) => row.status === 'pending')
+        .map((row) => ({
+          id: `queue_${row.approval_id}`,
+          company_id: row.company_id,
+          approval_id: row.approval_id,
+          location_id: row.location_id,
+          run_id: row.run_id,
+          request: row.request,
+          status: row.status,
+          created_at: row.created_at ?? '2026-12-23T12:00:00.000Z',
+        }));
+    }
+    if (!tables.has(name)) tables.set(name, []);
+    return tables.get(name)!;
+  }
+
+  function builder(name: string) {
+    const state = {
+      op: 'select',
+      filters: [] as Array<[string, unknown]>,
+      orders: [] as Array<{ col: string; ascending: boolean }>,
+      limit: null as number | null,
+      payload: null as FakeRow | FakeRow[] | null,
+    };
+    const api: any = {
+      select() {
+        return api;
+      },
+      insert(payload: FakeRow | FakeRow[]) {
+        state.op = 'insert';
+        state.payload = payload;
+        return api;
+      },
+      update(payload: FakeRow) {
+        state.op = 'update';
+        state.payload = payload;
+        return api;
+      },
+      eq(col: string, value: unknown) {
+        state.filters.push([col, value]);
+        return api;
+      },
+      in(col: string, values: unknown[]) {
+        state.filters.push([col, { $in: values }]);
+        return api;
+      },
+      order(col: string, options?: { ascending?: boolean }) {
+        state.orders.push({ col, ascending: options?.ascending ?? true });
+        return api;
+      },
+      limit(count: number) {
+        state.limit = count;
+        return api;
+      },
+      async single() {
+        return run('single');
+      },
+      async maybeSingle() {
+        return run('maybeSingle');
+      },
+      then(resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) {
+        return Promise.resolve(run('list')).then(resolve, reject);
+      },
+    };
+
+    function matches(row: FakeRow): boolean {
+      return state.filters.every(([col, value]) => {
+        if (value && typeof value === 'object' && '$in' in (value as Record<string, unknown>)) {
+          return ((value as { $in: unknown[] }).$in).includes(row[col]);
+        }
+        return row[col] === value;
+      });
+    }
+
+    function run(mode: 'single' | 'maybeSingle' | 'list'): { data: any; error: any } {
+      const current = rowsFor(name);
+      if (state.op === 'insert') {
+        const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+        const inserted: FakeRow[] = [];
+        for (const item of items) {
+          const row: FakeRow = { ...(item as FakeRow) };
+          if (name === 'approvals') {
+            row.created_at = row.created_at ?? '2026-12-23T12:00:00.000Z';
+            if (current.some((r) => r.company_id === row.company_id && r.approval_id === row.approval_id)) {
+              return { data: null, error: { code: '23505', message: 'duplicate key' } };
+            }
+          }
+          if (name === 'jobs') {
+            idCounter += 1;
+            row.id = `job_fake_${idCounter}`;
+            row.sort_seq = idCounter;
+            if (current.some((r) => r.company_id === row.company_id && r.request_key === row.request_key)) {
+              return { data: null, error: { code: '23505', message: 'duplicate key' } };
+            }
+          }
+          if (name === 'events' && current.some((r) => r.client_id === row.client_id && r.event_id === row.event_id)) {
+            return { data: null, error: { code: '23505', message: 'duplicate key' } };
+          }
+          current.push(row);
+          inserted.push({ ...row });
+        }
+        if (mode === 'single') {
+          return inserted.length > 0
+            ? { data: inserted[0], error: null }
+            : { data: null, error: { message: 'no row' } };
+        }
+        if (mode === 'maybeSingle') return { data: inserted[0] ?? null, error: null };
+        return { data: inserted, error: null };
+      }
+      if (state.op === 'update') {
+        const found = current.filter(matches);
+        for (const row of found) Object.assign(row, state.payload);
+        if (mode === 'single' || mode === 'maybeSingle') {
+          return { data: found[0] ? { ...found[0] } : null, error: null };
+        }
+        return { data: found.map((row) => ({ ...row })), error: null };
+      }
+      let found = current.filter(matches).map((row) => ({ ...row }));
+      for (const order of [...state.orders].reverse()) {
+        found.sort((left, right) => {
+          const a = left[order.col];
+          const b = right[order.col];
+          if (a === b) return 0;
+          const cmp = a > b ? 1 : -1;
+          return order.ascending ? cmp : -cmp;
+        });
+      }
+      if (state.limit !== null) found = found.slice(0, state.limit);
+      if (mode === 'single') {
+        return found.length > 0 ? { data: found[0], error: null } : { data: null, error: { message: 'no row' } };
+      }
+      if (mode === 'maybeSingle') return { data: found[0] ?? null, error: null };
+      return { data: found, error: null };
+    }
+
+    return api;
+  }
+
+  return { client: { from: (name: string) => builder(name) }, tables };
+}
+
+test('FA-1: the approval card is mounted in the thread UI, and a decision goes through the real decision route', async () => {
+  const world = makeWorld();
+  assert.equal((await askViaRoute(world, { approval_id: 'approval_fa1', request: publishRequest() })).res.status, 201);
+  const pending = await world.store.get(COMPANY_A, 'approval_fa1');
+  assert.ok(pending);
+
+  // A stored approval event reaches the conversation as an approval card.
+  const rawEvent = {
+    ...buildApprovalEvent(pending, { occurred_at: NOW, workspace_id: 'workspace_demo' }),
+    chat_id: 'chat_fa1',
+    turn_id: 'turn_fa1',
+  };
+  const normalized = normalizeThreadEvent(rawEvent, 'chat_fa1');
+  assert.ok(normalized);
+  assert.equal(normalized.kind, 'card');
+  assert.equal(normalized.card_kind, 'approval');
+  assert.deepEqual(normalized.card, pending);
+
+  const chat = {
+    chat_id: 'chat_fa1',
+    company_id: COMPANY_A,
+    title: 'Checkout chat',
+    state: 'waiting' as const,
+    last_activity_at: NOW,
+    hidden: false,
+    campaign_run_ids: [RUN],
+    created_at: NOW,
+  };
+  const view: ThreadView = { ...emptyThreadView(), chat, turns: [], events: [normalized as ThreadEvent] };
+  const ownerHtml = renderToStaticMarkup(
+    createElement(ThreadPanel, {
+      view,
+      approval_viewer: { id: OWNER_A, role: 'owner' },
+      approvals: [],
+    }),
+  );
+  assert.ok(ownerHtml.includes('data-thread-approvals="true"'));
+  assert.ok(ownerHtml.includes('data-approval-id="approval_fa1"'));
+  assert.ok(ownerHtml.includes('data-approval-status="pending"'));
+  assert.ok(ownerHtml.includes('data-approval-actions="true"'), 'the real thread mount renders the owner decide buttons');
+  assert.ok(ownerHtml.includes('>Approve<'));
+  assert.ok(ownerHtml.includes('>Request changes<'));
+  const memberHtml = renderToStaticMarkup(
+    createElement(ThreadPanel, {
+      view,
+      approval_viewer: { id: MEMBER_A, role: 'member' },
+      approvals: [],
+    }),
+  );
+  assert.equal(memberHtml.includes('>Approve<'), false, 'a member sees no decide buttons');
+
+  // The thread's waiting list comes from the real approvals list route.
+  const listFetch: typeof fetch = async (input, init) => {
+    const url = new URL(String(input), APP);
+    assert.equal(url.pathname, APPROVALS_ROUTE);
+    const headers = new Headers(init?.headers);
+    headers.set(SESSION_HEADER, 'token_owner');
+    return world.handlers.list(new Request(`${APP}${url.pathname}`, { method: 'GET', headers }));
+  };
+  const waiting = await loadThreadApprovals(listFetch);
+  assert.deepEqual(
+    waiting.map((record) => record.approval_id),
+    ['approval_fa1'],
+  );
+
+  // The component's default decider posts {approval_id, decision} to the real route.
+  const calls: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input), APP);
+    calls.push(url.pathname);
+    assert.equal(url.pathname, approvalDecisionPath('approval_fa1'));
+    const headers = new Headers(init?.headers);
+    headers.set(SESSION_HEADER, 'token_owner');
+    headers.set('content-type', 'application/json');
+    return world.handlers.decide(
+      new Request(`${APP}${url.pathname}`, { method: init?.method, headers, body: init?.body }),
+      { params: Promise.resolve({ approvalId: 'approval_fa1' }) },
+    );
+  };
+  const decided = await decideApprovalThroughRoute(
+    { approval_id: 'approval_fa1', decision: 'approved' },
+    { fetchImpl },
+  );
+  assert.equal(decided.status, 'approved');
+  assert.deepEqual(decided.decided_by, { kind: 'owner', id: OWNER_A });
+  assert.equal(decided.decided_in, 'app');
+  assert.equal(world.actionRuns.length, 1);
+  const replayed = await decideApprovalThroughRoute(
+    { approval_id: 'approval_fa1', decision: 'changes_requested' },
+    { fetchImpl },
+  );
+  assert.equal(replayed.status, 'approved');
+  assert.equal(world.actionRuns.length, 1);
+  assert.equal(calls.length, 2);
+
+  // The viewer comes from the signed-in session answer.
+  const sessionFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        session: { company_id: COMPANY_A, owner_id: OWNER_A, role: 'owner', expires_at: LATER },
+        company: { company_id: COMPANY_A, company_name: 'Sample Bakery Co.', app_on: true },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  assert.deepEqual(await loadThreadViewer(sessionFetch), { id: OWNER_A, role: 'owner' });
+});
+
+test('FA-2: the publish detail source reads stored page records and a publish ask never silently gets []', async () => {
+  const rows = publicationRows();
+  const pages = publishPagesFromStoredRecords(rows, COMPANY_A, LOCATION, RUN);
+  assert.deepEqual(pages, [expectedPublicationPage()]);
+
+  // A stored record of another location is not used; one of another company is refused.
+  const otherLocation = storedEnvelope(
+    'skill06_current',
+    `${RUN}:other:A`,
+    1,
+    { page_key: 'other', version: 'A', funnel_name: 'Other page', preview_address: 'https://www.example.com/other' },
+    { locationId: 'location_other' },
+  );
+  assert.deepEqual(publishPagesFromStoredRecords([...rows, otherLocation], COMPANY_A, LOCATION, RUN), [
+    expectedPublicationPage(),
+  ]);
+  assert.throws(
+    () => publishPagesFromStoredRecords([...rows, { ...rows[2], client_id: COMPANY_B }], COMPANY_A, LOCATION, RUN),
+    (error: unknown) => error instanceof ApprovalsError && error.code === 'publish_records_missing',
+  );
+  assert.deepEqual(publishPagesFromStoredRecords([], COMPANY_A, LOCATION, RUN), []);
+
+  // The Supabase reader filters by company and run and builds the same detail.
+  const fake = makeFakeSupabase({ records: rows });
+  const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
+  assert.deepEqual(await source.loadPublishPages(COMPANY_A, LOCATION, RUN), [expectedPublicationPage()]);
+
+  // Without stored records a publish ask refuses and writes nothing.
+  const empty = makeFakeSupabase({ records: [] });
+  const askWorld = makeWorld({ withStoredPages: false });
+  askWorld.deps.publishRecords = new SupabasePublishRecordSource(empty.client as unknown as SupabaseClient);
+  const missing = await askViaRoute(askWorld, { approval_id: 'approval_fa2_missing', request: publishRequest() });
+  assert.equal(missing.res.status, 409);
+  assert.equal(missing.json.refusal, 'publish_records_missing');
+  assert.equal((await askWorld.store.list(COMPANY_A)).length, 0);
+});
+
+test('FA-3: the approved action queues one durable F98 job claimed once, and an approve with no runner fails loudly', async () => {
+  const world = makeWorld();
+  assert.equal((await askViaRoute(world, { approval_id: 'approval_fa3', request: planRequest() })).res.status, 201);
+  const jobs = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });
+  const runner = makeApprovalActionRunner(jobs, () => new Date(T0));
+  world.deps.runApprovedAction = runner;
+
+  const first = await decideViaRoute(world, 'approval_fa3', { decision: 'approve' });
+  assert.equal(first.res.status, 200);
+  assert.equal(first.json.approval.status, 'approved');
+  let listed = await jobs.listJobs({ company_id: COMPANY_A });
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].kind, 'light');
+  assert.equal(listed[0].request_key, approvalActionRequestKey('approval_fa3'));
+  assert.equal(listed[0].payload.approval_id, 'approval_fa3');
+  assert.equal(listed[0].payload.action, 'approval.run');
+  assert.equal(listed[0].payload.run_id, RUN);
+  assert.equal(listed[0].state, 'queued');
+
+  // A replay and a repeated runner call still make one job keyed by approval_id.
+  const second = await decideViaRoute(world, 'approval_fa3', { decision: 'approve' });
+  assert.equal(second.json.replayed, true);
+  const decided = await world.store.get(COMPANY_A, 'approval_fa3');
+  assert.ok(decided);
+  await runner(decided);
+  listed = await jobs.listJobs({ company_id: COMPANY_A });
+  assert.equal(listed.length, 1);
+
+  // The F98 keeper claims the job exactly once.
+  const claimed: string[] = [];
+  const keeperDeps = {
+    store: jobs,
+    runner: async (job: (typeof listed)[number]) => {
+      claimed.push(job.job_id);
+      return { state: 'done' as const };
+    },
+    killSwitch: () => false,
+    timedEngine: false as const,
+    now: () => new Date(T0),
+  };
+  const firstKeeper = await keeperRun(keeperDeps);
+  assert.equal(firstKeeper.started.length, 1);
+  assert.equal(claimed.length, 1);
+  const done = await jobs.getJob(listed[0].job_id, COMPANY_A);
+  assert.equal(done?.state, 'done');
+  assert.equal(done?.attempts, 1);
+  const secondKeeper = await keeperRun(keeperDeps);
+  assert.equal(secondKeeper.started.length, 0);
+  assert.equal(claimed.length, 1);
+
+  // With no runner an approve fails loudly and leaves the record pending.
+  connectApprovalActionRunner(null);
+  const bare = makeWorld();
+  bare.deps.runApprovedAction = null;
+  assert.equal((await askViaRoute(bare, { approval_id: 'approval_fa3_bare', request: planRequest() })).res.status, 201);
+  const refused = await decideViaRoute(bare, 'approval_fa3_bare', { decision: 'approve' });
+  assert.equal(refused.res.status, 500);
+  assert.equal(refused.json.refusal, 'action_failed');
+  assert.equal((await bare.store.get(COMPANY_A, 'approval_fa3_bare'))?.status, 'pending');
+  assert.equal((await bare.store.listWaiting(COMPANY_A)).length, 1);
+  await assert.rejects(
+    decideApproval({
+      store: bare.store,
+      companyId: COMPANY_A,
+      approvalId: 'approval_fa3_bare',
+      decision: 'approved',
+      actor: { kind: 'owner', id: OWNER_A },
+      decidedIn: 'app',
+      now: new Date(T0),
+      runApprovedAction: null,
+    }),
+    (error: unknown) => error instanceof ApprovalsError && error.code === 'action_failed' && error.status === 500,
+  );
+  assert.equal((await bare.store.get(COMPANY_A, 'approval_fa3_bare'))?.status, 'pending');
+});
+
+test('FA-4: ask and decide emit one approval event each, with the stored record for the mirror', async () => {
+  const world = makeWorld();
+  const emitted = new Map<string, ApprovalEvent>();
+  const writer: ApprovalEventWriter = {
+    emit(approval, options) {
+      const event = buildApprovalEvent(approval, {
+        occurred_at: options.occurred_at,
+        workspace_id: 'workspace_demo',
+      });
+      emitted.set(event.event_id, event);
+    },
+  };
+  world.deps.approvalEvents = writer;
+
+  const asked = await askViaRoute(world, { approval_id: 'approval_fa4', request: planRequest() });
+  assert.equal(asked.res.status, 201);
+  const pending = approvalSchema.parse(asked.json.approval);
+  assert.equal(emitted.size, 1);
+  const pendingEvent = [...emitted.values()][0];
+  assert.equal(pendingEvent.schema_version, '1.0');
+  assert.equal(pendingEvent.client_id, COMPANY_A);
+  assert.equal(pendingEvent.workspace_id, 'workspace_demo');
+  assert.equal(pendingEvent.location_id, LOCATION);
+  assert.equal(pendingEvent.run_id, RUN);
+  assert.equal(pendingEvent.occurred_at, NOW);
+  assert.equal(pendingEvent.event_type, 'approval');
+  assert.deepEqual(pendingEvent.origin, { door: 'app' });
+  assert.deepEqual(pendingEvent.body.approval, pending);
+  assert.equal(pendingEvent.event_id, approvalEventId(pending));
+  assert.match(pendingEvent.event_type, /^[a-z][a-z0-9_]{1,39}$/);
+  assert.notEqual(pendingEvent.event_type, 'step');
+  assert.notEqual(pendingEvent.event_type, 'card');
+
+  const decidedAsk = await decideViaRoute(world, 'approval_fa4', { decision: 'approve' });
+  assert.equal(decidedAsk.res.status, 200);
+  const decided = approvalSchema.parse(decidedAsk.json.approval);
+  assert.equal(emitted.size, 2);
+  const decidedEvent = [...emitted.values()].find((event) => event.event_id !== pendingEvent.event_id);
+  assert.ok(decidedEvent);
+  assert.equal(decidedEvent.event_id, approvalEventId(decided));
+  assert.equal(decidedEvent.event_type, 'approval');
+  assert.deepEqual(decidedEvent.body.approval, decided);
+  assert.equal(decidedEvent.body.approval.status, 'approved');
+
+  // Deciding again replays the same decided event id; nothing new is queued.
+  world.setNow(T0 + 30_000);
+  const replay = await decideViaRoute(world, 'approval_fa4', { decision: 'decline' });
+  assert.equal(replay.res.status, 200);
+  assert.equal(replay.json.replayed, true);
+  assert.equal(emitted.size, 2);
+  assert.ok(emitted.has(approvalEventId(decided)));
+});
+
+test('joins: the production approvals deps read stored pages, queue the action job and write approval events', async () => {
+  const fake = makeFakeSupabase({ records: publicationRows(), approvals: [], jobs: [], events: [] });
+  const verifier = new StandInVerifier();
+  verifier.register('token_owner', claimsFor(OWNER_A, COMPANY_A, 'owner'));
+  const authStore = new MemoryAuthStore();
+  authStore.addMembership(COMPANY_A, OWNER_A, 'owner');
+  const deps = createApprovalsDeps({
+    verifier,
+    authStore,
+    appAddress: APP,
+    client: fake.client as unknown as SupabaseClient,
+    now: () => T0,
+  });
+  assert.ok(deps.publishRecords instanceof SupabasePublishRecordSource);
+  assert.ok(deps.approvalEvents instanceof SupabaseApprovalEventWriter);
+  assert.equal(typeof deps.runApprovedAction, 'function');
+  const handlers = makeApprovalsHandlers(() => deps);
+
+  // Ask: stored page records make the publish detail and one approval event is written.
+  const askedRes = await handlers.ask(
+    jsonRequest(APPROVALS_ROUTE, {
+      approval_id: 'approval_join',
+      location_id: LOCATION,
+      run_id: RUN,
+      request: publishRequest(),
+    }, authHeaders('token_owner')),
+  );
+  assert.equal(askedRes.status, 201);
+  const asked = await readJson(askedRes);
+  assert.deepEqual(asked.approval.publish_detail, { pages: [expectedPublicationPage()] });
+  const eventsAfterAsk = fake.tables.get('events') ?? [];
+  assert.equal(eventsAfterAsk.length, 1);
+  assert.equal(eventsAfterAsk[0].kind, 'named_event');
+  assert.equal(eventsAfterAsk[0].seq, 1);
+  assert.equal(eventsAfterAsk[0].run_id, RUN);
+  const pendingEvent = JSON.parse(String(eventsAfterAsk[0].text)) as ApprovalEvent;
+  assert.equal(pendingEvent.event_type, 'approval');
+  assert.equal(pendingEvent.workspace_id, 'workspace_demo');
+  assert.equal(pendingEvent.body.approval.approval_id, 'approval_join');
+  assert.equal(pendingEvent.body.approval.status, 'pending');
+
+  // Decide: one durable job keyed by approval_id and a decided approval event.
+  const decidedRes = await handlers.decide(
+    jsonRequest(
+      approvalDecisionRoute('approval_join'),
+      { approval_id: 'approval_join', decision: 'approve' },
+      authHeaders('token_owner'),
+    ),
+    { params: Promise.resolve({ approvalId: 'approval_join' }) },
+  );
+  assert.equal(decidedRes.status, 200);
+  const decided = await readJson(decidedRes);
+  assert.equal(decided.approval.status, 'approved');
+  const jobs = fake.tables.get('jobs') ?? [];
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].request_key, approvalActionRequestKey('approval_join'));
+  assert.equal(jobs[0].kind, 'light');
+  assert.equal(jobs[0].state, 'queued');
+  assert.equal(jobs[0].payload.approval_id, 'approval_join');
+  assert.equal(jobs[0].payload.action, 'approval.run');
+  const eventsAfterDecide = fake.tables.get('events') ?? [];
+  assert.equal(eventsAfterDecide.length, 2);
+  assert.equal(eventsAfterDecide[1].seq, 2);
+  const decidedEvent = JSON.parse(String(eventsAfterDecide[1].text)) as ApprovalEvent;
+  assert.equal(decidedEvent.event_id, approvalEventId(approvalSchema.parse(decided.approval)));
+  assert.equal(decidedEvent.body.approval.status, 'approved');
+
+  // Replays write nothing new; and a publish ask with no stored records refuses.
+  const replayRes = await handlers.decide(
+    jsonRequest(
+      approvalDecisionRoute('approval_join'),
+      { approval_id: 'approval_join', decision: 'decline' },
+      authHeaders('token_owner'),
+    ),
+    { params: Promise.resolve({ approvalId: 'approval_join' }) },
+  );
+  assert.equal(replayRes.status, 200);
+  assert.equal((await readJson(replayRes)).replayed, true);
+  assert.equal((fake.tables.get('jobs') ?? []).length, 1);
+  assert.equal((fake.tables.get('events') ?? []).length, 2);
+
+  const missingRes = await handlers.ask(
+    jsonRequest(APPROVALS_ROUTE, {
+      approval_id: 'approval_join_missing',
+      location_id: LOCATION,
+      run_id: 'run_missing',
+      request: publishRequest(),
+    }, authHeaders('token_owner')),
+  );
+  assert.equal(missingRes.status, 409);
+  assert.equal((await readJson(missingRes)).refusal, 'publish_records_missing');
+  assert.equal(fake.tables.get('approvals')?.length, 1);
+  connectPublishRecordSource(null);
+  connectApprovalActionRunner(null);
+  connectApprovalEventWriter(null);
+});
+
+// ---------------------------------------------------------------------------
 // Builder and contract checks
 // ---------------------------------------------------------------------------
 
@@ -918,4 +1605,33 @@ test('builder checks: owned files exist, are scoped to the company, and hold no 
   );
   assert.equal(direct.created, true);
   assert.equal(direct.approval.company_id, COMPANY_A);
+
+  // The production wiring connects the real publish source, the durable job
+  // runner and the approval event writer (no global-slot shortcut to []).
+  const approvalsSource = readFileSync(join(repoRoot, 'apps/web/src/lib/approvals.ts'), 'utf8');
+  assert.equal(
+    approvalsSource.includes('currentPublishRecordSource()?.loadPublishPages(companyId: string, locationId: string, runId: string) ?? []'),
+    false,
+    'the publish source is no longer a global-slot shortcut that falls back to []',
+  );
+  for (const needle of [
+    'new SupabasePublishRecordSource(',
+    'new SupabaseApprovalEventWriter(',
+    'makeApprovalActionRunner(',
+    'connectPublishRecordSource(',
+    'connectApprovalActionRunner(',
+    'connectApprovalEventWriter(',
+  ]) {
+    assert.ok(approvalsSource.includes(needle), `approvals.ts wires ${needle}`);
+  }
+  const threadPanelSource = readFileSync(join(repoRoot, 'apps/web/src/components/thread/ThreadPanel.tsx'), 'utf8');
+  assert.ok(threadPanelSource.includes('<ThreadApprovals'));
+  assert.ok(threadPanelSource.includes('approval_viewer'));
+  assert.ok(threadPanelSource.includes('on_decide_approval'));
+  const conversationScreenSource = readFileSync(
+    join(repoRoot, 'apps/web/src/components/thread/ConversationScreen.tsx'),
+    'utf8',
+  );
+  assert.ok(conversationScreenSource.includes('<ThreadPanel'), 'the real /c/:chatId and docked agent mount ThreadPanel');
+  assert.ok(!conversationScreenSource.includes('approvals={'), 'the prod mount loads the waiting list and viewer itself');
 });
