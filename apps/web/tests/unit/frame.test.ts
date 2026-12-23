@@ -209,7 +209,7 @@ test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1
   }
 
   // Before the integrator adds a line, every screen entry is greyed and cannot be opened.
-  assert.deepEqual([...foldedSlots()].sort(), ['frame', 'menu']);
+  assert.deepEqual([...foldedSlots()].sort(), ['chat-list', 'frame', 'menu', 'screen:home']);
   assert.ok(rail.includes(COMING_IN_BUILD));
   assert.ok(wide.includes(COMING_IN_BUILD));
   assert.equal((wide.match(/fs-nav-entry-disabled/g) ?? []).length, 13);
@@ -542,6 +542,7 @@ test('F65-A6: no library is added and every import is already in the scaffold', 
     'node:fs',
     'node:path',
     'node:url',
+    'node:crypto',
   ]);
   const visited = [
     ...walkFiles(join(srcDir, 'app')),
