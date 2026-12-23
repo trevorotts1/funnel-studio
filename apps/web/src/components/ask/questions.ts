@@ -20,6 +20,8 @@ export type QuestionCardData = {
   question_id: string;
   chat_id: string | null;
   questions: QuestionItem[];
+  // The stored event id, when the card came from an events answer.
+  event_id?: string | null;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -40,6 +42,15 @@ function asLine(value: unknown): string | null {
   return lineSchema.safeParse(trimmed).success ? trimmed : null;
 }
 
+// A question's own words are a plain string in phase one's card event, with
+// no 300-character line limit. Keep a sane ceiling only.
+function asPrompt(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2000) return null;
+  return trimmed;
+}
+
 function parseChoice(raw: unknown): QuestionChoice | null {
   if (typeof raw === 'string') {
     const label = asLine(raw);
@@ -55,9 +66,18 @@ function parseChoice(raw: unknown): QuestionChoice | null {
 function parseItem(raw: unknown, fallbackId: string): QuestionItem | null {
   const record = asRecord(raw);
   if (!record) return null;
-  const prompt = asLine(record.prompt ?? record.question ?? record.title ?? record.text);
-  if (!prompt) return null;
-  const why = asLine(record.why ?? record.reason ?? record.why_asked ?? record.description);
+  const rawLines: unknown[] = Array.isArray(record.lines) ? record.lines : [];
+  let prompt = asPrompt(record.prompt ?? record.question ?? record.title ?? record.text);
+  let why = asLine(record.why ?? record.reason ?? record.why_asked ?? record.description);
+  if (!prompt) {
+    // Phase one's card content may carry the question and its reason in lines.
+    const first = asPrompt(rawLines[0]);
+    if (!first) return null;
+    prompt = first;
+    if (!why) why = asLine(rawLines[1]);
+  } else if (!why) {
+    why = asLine(rawLines[0]);
+  }
   const rawChoices = Array.isArray(record.choices) ? record.choices : [];
   const parsedChoices = rawChoices.map(parseChoice);
   if (parsedChoices.some((choice) => choice === null)) return null;
@@ -105,26 +125,88 @@ function parseItem(raw: unknown, fallbackId: string): QuestionItem | null {
   };
 }
 
-// Reads a question card event (phase one F09) or a stand-in payload. A card
-// carries one question or several; an unknown shape is refused, not guessed.
+const QUESTION_KINDS = new Set(['question', 'question_card', 'ask', 'card']);
+
+function hasValue(record: Record<string, unknown>, key: string): boolean {
+  return record[key] !== undefined && record[key] !== null;
+}
+
+function looksLikeQuestionPayload(record: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(record.questions) ||
+    hasValue(record, 'question') ||
+    hasValue(record, 'prompt') ||
+    hasValue(record, 'choices') ||
+    hasValue(record, 'text') ||
+    hasValue(record, 'lines')
+  );
+}
+
+function isCardEnvelope(record: Record<string, unknown>): boolean {
+  return ['card_kind', 'event_type', 'payload', 'content', 'card', 'card_event', 'record'].some((key) =>
+    hasValue(record, key),
+  );
+}
+
+// Phase one's card event names the question in record { kind: "question", id }
+// (or an app payload names question_id); accept either.
+function recordQuestionId(record: unknown): string | null {
+  const ref = asRecord(record);
+  if (!ref) return null;
+  const kind = ref.kind ?? ref.type;
+  if (typeof kind === 'string' && kind !== 'question' && kind !== 'question_card') return null;
+  return asId(ref.id ?? ref.question_id);
+}
+
+// Reads phase one's question card event (F09: card_kind, record, content with
+// text, lines and choices), F76/F75's event views (card payload plus event_id)
+// and app payloads that carry question_id with one or several questions. An
+// unknown shape is refused, not guessed.
 export function parseQuestionCard(raw: unknown): QuestionCardData | null {
   const top = asRecord(raw);
   if (!top) return null;
   const kind = top.card_kind ?? top.kind ?? top.type ?? top.event_type;
-  if (typeof kind === 'string' && kind !== 'question' && kind !== 'question_card') return null;
+  if (typeof kind === 'string' && !QUESTION_KINDS.has(kind)) return null;
 
-  const inner = asRecord(top.payload) ?? asRecord(top.content) ?? asRecord(top.card);
-  const source =
-    inner && (Array.isArray(inner.questions) || inner.question !== undefined || inner.choices !== undefined)
-      ? inner
-      : top;
+  const layers: Record<string, unknown>[] = [top];
+  const seen = new Set<object>([top]);
+  for (let depth = 0; depth < 4; depth += 1) {
+    const current = layers[layers.length - 1];
+    const inner =
+      asRecord(current.payload) ??
+      asRecord(current.content) ??
+      asRecord(current.card) ??
+      asRecord(current.card_event);
+    if (!inner || seen.has(inner)) break;
+    const innerKind = inner.card_kind ?? inner.kind ?? inner.type ?? inner.event_type;
+    if (typeof innerKind === 'string' && !QUESTION_KINDS.has(innerKind)) return null;
+    if (!looksLikeQuestionPayload(inner) && !isCardEnvelope(inner)) break;
+    seen.add(inner);
+    layers.push(inner);
+  }
 
-  const cardId = asId(source.question_id ?? source.id ?? top.question_id ?? top.id);
+  const source = [...layers].reverse().find((layer) => looksLikeQuestionPayload(layer)) ?? top;
+  const layerId = (keys: readonly string[]): string | null => {
+    for (const layer of layers) {
+      for (const key of keys) {
+        const id = asId(layer[key]);
+        if (id) return id;
+      }
+    }
+    return null;
+  };
+  let recordId: string | null = null;
+  for (const layer of layers) {
+    recordId = recordQuestionId(layer.record ?? layer.ref);
+    if (recordId) break;
+  }
+  const eventId = layerId(['event_id']);
+  const cardId = layerId(['question_id']) ?? recordId ?? layerId(['id']) ?? eventId;
   if (!cardId) return null;
 
   let rawQuestions: unknown[];
   if (Array.isArray(source.questions)) rawQuestions = source.questions;
-  else if (source.question !== undefined || Array.isArray(source.choices)) rawQuestions = [source];
+  else if (looksLikeQuestionPayload(source)) rawQuestions = [source];
   else return null;
 
   const questions: QuestionItem[] = [];
@@ -135,11 +217,12 @@ export function parseQuestionCard(raw: unknown): QuestionCardData | null {
   }
   if (questions.length === 0) return null;
 
-  const chatId = asId(source.chat_id ?? top.chat_id);
-  return { question_id: cardId, chat_id: chatId, questions };
+  const chatId = asId(source.chat_id) ?? asId(top.chat_id) ?? layerId(['chat_id']);
+  return { question_id: cardId, chat_id: chatId, questions, event_id: eventId };
 }
 
-// Looks through an events answer (array or { events }) for the waiting card.
+// Looks through an events answer (array or { events }) for the waiting card by
+// its question id or its stored event id (F76's event view keeps the latter).
 export function findQuestionCardInEvents(raw: unknown, questionId: string): QuestionCardData | null {
   const seen = new Set<object>();
   const visit = (value: unknown, depth: number): QuestionCardData | null => {
@@ -153,7 +236,7 @@ export function findQuestionCardInEvents(raw: unknown, questionId: string): Ques
       return null;
     }
     const parsed = parseQuestionCard(value);
-    if (parsed && parsed.question_id === questionId) return parsed;
+    if (parsed && (parsed.question_id === questionId || (parsed.event_id ?? null) === questionId)) return parsed;
     for (const child of Object.values(value as Record<string, unknown>)) {
       const found = visit(child, depth + 1);
       if (found) return found;
@@ -316,11 +399,41 @@ export function questionIsOpen(session: QuestionSession): boolean {
   return session.status === 'open';
 }
 
+export function newAnswerRequestKey(): string {
+  const cryptoLike = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  const id =
+    cryptoLike && typeof cryptoLike.randomUUID === 'function'
+      ? cryptoLike.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `answer_${id.replace(/-/g, '')}`.slice(0, 128);
+}
+
+export type AnswerKeyState = { question_index: number; text: string; request_key: string };
+
+// One request key per answer, kept across a retry of the same answer so F75's
+// message path stores one owner message and not two.
+export function answerRequestKey(
+  previous: AnswerKeyState | null,
+  answer: QuestionAnswer,
+  makeKey: () => string = newAnswerRequestKey,
+): { request_key: string; state: AnswerKeyState } {
+  if (previous && previous.question_index === answer.question_index && previous.text === answer.text) {
+    return { request_key: previous.request_key, state: previous };
+  }
+  const state: AnswerKeyState = {
+    question_index: answer.question_index,
+    text: answer.text,
+    request_key: makeKey(),
+  };
+  return { request_key: state.request_key, state };
+}
+
 export type QuestionLoader = (input: { chat_id: string; question_id: string }) => Promise<QuestionCardData | null>;
 export type QuestionSender = (input: {
   chat_id: string;
   question_id: string;
   answer: QuestionAnswer;
+  request_key?: string;
 }) => Promise<void>;
 
 export const defaultLoadQuestion: QuestionLoader = async ({ chat_id, question_id }) => {
@@ -334,23 +447,28 @@ export const defaultLoadQuestion: QuestionLoader = async ({ chat_id, question_id
   return findQuestionCardInEvents(await response.json(), question_id);
 };
 
-// The answer is the owner's message, stored as one turn by F75's message path.
-export const defaultSendAnswer: QuestionSender = async ({ chat_id, answer }) => {
+// The answer is the owner's message, stored as one turn by F75's message path
+// (POST /api/message, action "send"; its send shape needs a request_key).
+export const defaultSendAnswer: QuestionSender = async ({ chat_id, answer, request_key }) => {
+  const requestKey = request_key ?? newAnswerRequestKey();
   const response = await fetch('/api/message', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     credentials: 'same-origin',
     cache: 'no-store',
-    body: JSON.stringify({ chat_id, text: answer.text }),
+    body: JSON.stringify({ action: 'send', chat_id, text: answer.text, request_key: requestKey }),
   });
-  if (!response.ok) {
-    let message = 'The answer could not be sent.';
-    try {
-      const body = (await response.json()) as { message?: unknown };
-      if (typeof body?.message === 'string' && body.message.trim()) message = body.message;
-    } catch {
-      // keep the plain line
-    }
+  let body: { ok?: unknown; message?: unknown } | null = null;
+  try {
+    body = (await response.json()) as { ok?: unknown; message?: unknown };
+  } catch {
+    body = null;
+  }
+  if (!response.ok || !body || body.ok !== true) {
+    const message =
+      body && typeof body.message === 'string' && body.message.trim()
+        ? body.message
+        : 'The answer could not be sent.';
     throw new Error(message);
   }
 };

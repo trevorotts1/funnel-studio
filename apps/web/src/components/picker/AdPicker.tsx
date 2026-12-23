@@ -42,6 +42,9 @@ export const AD_GRID_CLASS = 'fs-ad-grid';
 export const AD_PICKER_CSS = `
 .${AD_GRID_CLASS} { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--fs-space-sm); width: 100%; min-width: 0; }
 @media (min-width: 768px) { .${AD_GRID_CLASS} { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+.${AD_GRID_CLASS} [data-ad-numbers] { opacity: 0; }
+.${AD_GRID_CLASS} [data-ad-id]:hover [data-ad-numbers], .${AD_GRID_CLASS} [data-ad-id]:focus-within [data-ad-numbers] { opacity: 1; }
+@media (hover: none) { .${AD_GRID_CLASS} [data-ad-numbers] { opacity: 1; } }
 `;
 
 export type AdPickerCloseReason = 'cancel' | 'escape' | 'close' | 'use';
@@ -557,7 +560,11 @@ export function AdPicker({
           <Button
             variant="primary"
             disabled={selectedAds.length === 0}
-            aria-label={selectedAds.length > 0 ? `Use ${selectedAds.length} selected ad` : 'Use'}
+            aria-label={
+              selectedAds.length > 0
+                ? `Use ${selectedAds.length} selected ${selectedAds.length === 1 ? 'ad' : 'ads'}`
+                : 'Use'
+            }
             onClick={handleUse}
           >
             Use

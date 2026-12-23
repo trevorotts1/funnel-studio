@@ -17,7 +17,7 @@ export const AD_KIND_LABELS: Record<AdKind, string> = { image: 'Image', video: '
 export const NO_NUMBERS_YET = 'no numbers yet';
 export const NOT_COUNTED = 'not counted';
 export const ADS_ROUTE = '/api/ads';
-export const CONNECTIONS_HREF = '/brain';
+export const CONNECTIONS_HREF = '/brain?tab=connections';
 export const AD_REFERENCE_PREFIX = 'ad:';
 export const AD_PICKED_EVENT = 'fs:ad-picked';
 export const AD_PICKER_CLOSE_EVENT = 'fs:ad-picker-close';

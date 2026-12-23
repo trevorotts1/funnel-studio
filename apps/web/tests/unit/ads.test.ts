@@ -310,6 +310,11 @@ test('F78-A2: the picker draws stored ads with filters, numbers, unlinked line a
   assert.ok(AD_PICKER_CSS.includes('repeat(5, minmax(0, 1fr))'));
   assert.ok(AD_PICKER_CSS.includes('min-width: 0'));
   assert.equal(AD_PICKER_CSS.includes('overflow-x'), false);
+  // The four numbers show on hover or focus; touch screens always show them.
+  assert.ok(AD_PICKER_CSS.includes(`${AD_GRID_CLASS} [data-ad-id]:hover [data-ad-numbers]`));
+  assert.ok(AD_PICKER_CSS.includes(`${AD_GRID_CLASS} [data-ad-id]:focus-within [data-ad-numbers]`));
+  assert.ok(AD_PICKER_CSS.includes('@media (hover: none)'));
+  assert.equal(CONNECTIONS_HREF, '/brain?tab=connections');
   assert.ok(html.includes('max-width:min(1140px, calc(100vw - 2 * var(--fs-space-lg)))'));
 
   const closed = renderToStaticMarkup(createElement(AdPicker, { open: false, ads: VIEWS }));

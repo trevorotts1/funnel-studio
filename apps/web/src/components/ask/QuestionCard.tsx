@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from 'lucide-react';
 import { Button } from '../ui/primitives';
 import {
+  answerRequestKey,
   canSendCurrent,
   closeQuestion,
   defaultLoadQuestion,
@@ -18,6 +19,7 @@ import {
   sendCurrentAnswer,
   setCustomAnswer,
   startQuestionSession,
+  type AnswerKeyState,
   type QuestionAnswer,
   type QuestionCardData,
   type QuestionLoader,
@@ -56,8 +58,10 @@ export function QuestionCard({
   const [sendError, setSendError] = useState<string | null>(null);
   const [loadNonce, setLoadNonce] = useState(0);
   const sendingRef = useRef(false);
+  const answerKeyRef = useRef<AnswerKeyState | null>(null);
 
   useEffect(() => {
+    answerKeyRef.current = null;
     if (question) {
       setSession(startQuestionSession(question));
       setLoading(false);
@@ -185,12 +189,20 @@ export function QuestionCard({
       return;
     }
     if (!outcome.message) return;
+    const keyed = answerRequestKey(answerKeyRef.current, outcome.message);
+    answerKeyRef.current = keyed.state;
     sendingRef.current = true;
     setSending(true);
     setSendError(null);
     try {
       const sender = sendAnswer ?? defaultSendAnswer;
-      await sender({ chat_id, question_id: outcome.message.question_id, answer: outcome.message });
+      await sender({
+        chat_id,
+        question_id: outcome.message.question_id,
+        answer: outcome.message,
+        request_key: keyed.request_key,
+      });
+      answerKeyRef.current = null;
       setSession(outcome.session);
       if (outcome.session.status === 'answered') onAnswered?.(outcome.message);
     } catch (error) {
