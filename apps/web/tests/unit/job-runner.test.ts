@@ -618,9 +618,6 @@ test('without its settings there is no runner and the keeper answers 503', async
 // The real route with no connected runner: the production runner and the daily
 // limits are both in it. The engine is a real local server, so its answer comes
 // through the runner's own request and not through fetch, which stops at 300 seconds.
-// Node 20 has no WebSocket and the Supabase client will not start without one.
-(globalThis as unknown as Row).WebSocket ??= class {};
-
 test('the keeper route starts work with the production runner and keeps the daily limits', async (t) => {
   const realFetch = globalThis.fetch;
   const row = {
