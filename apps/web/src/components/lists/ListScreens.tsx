@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useEffect, useState } from 'react';
+import { apiFetch } from '../../lib/auth/client';
 import {
   LIST_LOAD_ERRORS,
   buildListRows,
@@ -77,7 +78,7 @@ function useListScreenState(kind: ListKind, props: ListScreenProps): ScreenState
       }
       if (!cancelled) setState({ rows: [], loading: true, error: '' });
       try {
-        const companyId = props.company_id || (await fetchSignedInCompanyId());
+        const companyId = props.company_id || (await fetchSignedInCompanyId(apiFetch));
         const rows = await loadListRows(kind, { company_id: companyId, read: props.read });
         if (!cancelled) setState({ rows, loading: false, error: '' });
       } catch {
