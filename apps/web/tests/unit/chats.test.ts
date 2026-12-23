@@ -1272,7 +1272,7 @@ test('F73 client calls: list, new, rename and hide send the right request and re
     assert.equal(created.chat_id, CHAT_TODAY_OLD);
     assert.equal(calls[2].url, CHATS_ROUTE);
     assert.equal(calls[2].init.method, 'POST');
-    assert.equal((calls[2].init.headers as Record<string, string>)['content-type'], 'application/json');
+    assert.equal(new Headers(calls[2].init.headers).get('content-type'), 'application/json');
     assert.equal(calls[2].init.body, JSON.stringify({ first_message: 'Quiz: which cake are you' }));
 
     nextAnswer = { status: 200, body: { ok: true, chat: sample } };
@@ -1316,8 +1316,10 @@ test('F73 session client: the chat store gets a publishable-key client with the 
   const makeClient = ((url: string, key: string, options?: Record<string, unknown>) => {
     created.push({ url, key, options });
     return {
-      from: () => {
-        throw new Error('stand-in: no table access in this test');
+      from: (table: string) => {
+        if (table !== 'companies') throw new Error('stand-in: no table access in this test');
+        const maybeSingle = async () => ({ data: { app_on: true }, error: null });
+        return { select: () => ({ eq: () => ({ maybeSingle }) }) };
       },
       auth: {
         getClaims: async (token: string) => {
@@ -1422,15 +1424,15 @@ test('F73 client calls: a memory session sends x-ufa-session and omits credentia
     setMemorySession({ token: TOKEN_A });
     await fetchChats();
     assert.equal(calls.length, 1);
-    const headers = calls[0].init.headers as Record<string, string>;
-    assert.equal(headers[SESSION_HEADER], TOKEN_A);
-    assert.equal(headers['x-fs-frame'], '1');
+    const headers = new Headers(calls[0].init.headers);
+    assert.equal(headers.get(SESSION_HEADER), TOKEN_A);
+    assert.equal(headers.get('x-fs-frame'), '1');
     assert.equal(calls[0].init.credentials, 'omit');
 
     setMemorySession(null);
     await fetchChats();
-    assert.equal((calls[1].init.headers as Record<string, string>)[SESSION_HEADER], undefined);
-    assert.equal((calls[1].init.headers as Record<string, string>)['x-fs-frame'], '0');
+    assert.equal(new Headers(calls[1].init.headers).get(SESSION_HEADER), null);
+    assert.equal(new Headers(calls[1].init.headers).get('x-fs-frame'), '0');
     assert.equal(calls[1].init.credentials, 'same-origin');
   } finally {
     setMemorySession(null);
