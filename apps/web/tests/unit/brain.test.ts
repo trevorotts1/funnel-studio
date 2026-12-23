@@ -93,6 +93,7 @@ class StandInVerifier implements SessionVerifier {
       owner_id: ownerId,
       role: role as SessionClaims['role'],
       expires_at: '2026-12-23T13:00:00Z',
+      app_on: true,
     });
   }
 

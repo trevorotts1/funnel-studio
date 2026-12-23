@@ -422,7 +422,7 @@ test('F109-A2: a window needs a reason, ends by itself at exactly 60 minutes, an
 
   // The database fixes the same rules: exactly 60 minutes, select only.
   assert.ok(migration.includes("check (expires_at = started_at + interval '60 minutes')"));
-  assert.ok(migration.includes('revoke insert, update, delete, truncate on public.support_windows, public.access_log, public.secret_reads from authenticated;'));
+  assert.ok(migration.includes('revoke insert, update, delete, truncate on public.support_windows, public.access_log, public.secret_reads from authenticated, worker;'));
 });
 
 // ---------------------------------------------------------------------------
@@ -513,8 +513,8 @@ test('F109-A3: every window is in the log and in the owner\'s Who looked; the lo
   assert.ok(migration.includes('before update or delete on public.%I for each row'));
   assert.ok(migration.includes('before truncate on public.%I for each statement'));
   assert.equal(/grant\s+[^;]*(update|delete)[^;]*on public\.(support_windows|access_log|secret_reads)[^;]*to authenticated/i.test(migration), false);
-  assert.ok(migration.includes('revoke insert, update, delete, truncate on public.support_windows, public.access_log, public.secret_reads from authenticated;'));
-  assert.ok(migration.includes('grant select on public.support_windows, public.access_log, public.secret_reads to authenticated;'));
+  assert.ok(migration.includes('revoke insert, update, delete, truncate on public.support_windows, public.access_log, public.secret_reads from authenticated, worker;'));
+  assert.ok(migration.includes('grant select on public.support_windows, public.access_log, public.secret_reads to authenticated, worker;'));
 
   // Only GET and POST routes exist; the admin route module exports no change/delete method.
   const adminRouteMod = (await import(
@@ -1007,7 +1007,8 @@ test('migration: three oversight tables with company walls, append-only triggers
   assert.equal(/secret_value|password|api_key|email|phone/i.test(migration.replace(/--[^\n]*/g, '')), false);
 
   // Append-only: only select for the app, no update/delete/insert grants to authenticated.
-  assert.ok(migration.includes('grant select on public.support_windows, public.access_log, public.secret_reads to authenticated;'));
+  assert.ok(migration.includes('grant select on public.support_windows, public.access_log, public.secret_reads to authenticated, worker;'));
+  assert.ok(migration.includes('for select to worker using (company_id = public.worker_company_id())'), 'the worker reads only its company and never writes');
   assert.equal(/grant\s+[^;]*(insert|update|delete|truncate)[^;]*on public\.(support_windows|access_log|secret_reads)[^;]*to authenticated/i.test(migration), false);
   assert.equal(/grant\s+[^;]*(update|delete)[^;]*on public\.(support_windows|access_log|secret_reads)/i.test(migration), false, 'no one is granted update or delete on the log');
   assert.ok(migration.includes("raise exception 'the access log cannot be changed or deleted'"));
@@ -1021,7 +1022,7 @@ test('migration: three oversight tables with company walls, append-only triggers
       assert.ok(block.includes('if not exists'), 'a policy block is guarded by if not exists');
     }
   }
-  assert.equal(policyBlocks, 3, 'one guarded policy per oversight table');
+  assert.equal(policyBlocks, 4, 'one guarded policy block per read role: authenticated and worker');
   assert.ok(migration.includes('add column if not exists frozen_at timestamptz'));
   assert.ok(migration.includes('add column if not exists daily_jobs_cap integer'));
   assert.ok(migration.includes('add column if not exists daily_sandbox_seconds_cap bigint'));

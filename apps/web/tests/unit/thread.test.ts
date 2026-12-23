@@ -64,13 +64,14 @@ const TOKEN_OWNER_B = 'token_owner_b';
 const TOKEN_SUPPORT_A = 'token_support_a';
 
 const CLAIMS: Record<string, SessionClaims> = {
-  [TOKEN_OWNER_A]: { company_id: COMPANY_A, owner_id: USER_A, role: 'owner', expires_at: '2099-01-01T00:00:00Z' },
-  [TOKEN_OWNER_B]: { company_id: COMPANY_B, owner_id: USER_B, role: 'owner', expires_at: '2099-01-01T00:00:00Z' },
+  [TOKEN_OWNER_A]: { company_id: COMPANY_A, owner_id: USER_A, role: 'owner', expires_at: '2099-01-01T00:00:00Z', app_on: true },
+  [TOKEN_OWNER_B]: { company_id: COMPANY_B, owner_id: USER_B, role: 'owner', expires_at: '2099-01-01T00:00:00Z', app_on: true },
   [TOKEN_SUPPORT_A]: {
     company_id: COMPANY_A,
     owner_id: USER_SUPPORT,
     role: 'support',
     expires_at: '2099-01-01T00:00:00Z',
+    app_on: true,
   } as unknown as SessionClaims,
 };
 
