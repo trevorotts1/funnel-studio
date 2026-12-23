@@ -64,8 +64,11 @@ function world() {
   });
   const handlers = makeConnectHandlers(() => ({
     verifier: {
-      verify: async () => ({ owner_id: OWNER, company_id: COMPANY, role: 'owner', app_on: true }),
-    } as never,
+      verify: async () => ({
+        ok: true as const,
+        claims: { owner_id: OWNER, company_id: COMPANY, role: 'owner' as const, expires_at: '2026-12-24T12:00:00Z', app_on: true },
+      }),
+    },
     serviceFor: () => service,
   }));
   const post = async (body: Record<string, unknown>) => {
