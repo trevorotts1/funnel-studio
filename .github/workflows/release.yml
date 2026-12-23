@@ -1,0 +1,80 @@
+name: Release
+
+# Database changes reach Test when a change merges to main. They reach Live
+# only through the named approval step "approve-live", which waits for the
+# required reviewer of GitHub Environment "live". This file is not a check and
+# never runs on a pull request or during the build; see docs/RELEASING.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: What to apply to Live after the named approval step
+        required: true
+        default: none
+        type: choice
+        options:
+          - none
+          - live
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  apply-test:
+    if: github.event_name == 'push'
+    name: Apply database changes to Test
+    runs-on: ubuntu-latest
+    environment: test
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for psql
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client
+          fi
+
+      - name: Apply the numbered migrations to Test
+        env:
+          DATABASE_URL: ${{ secrets.TEST_SUPABASE_DB_URL }}
+        run: bash supabase/config/apply-migrations.sh
+
+  approve-live:
+    if: github.event_name == 'workflow_dispatch' && inputs.apply == 'live'
+    name: Approve applying database changes to Live
+    runs-on: ubuntu-latest
+    environment: live
+    timeout-minutes: 10
+    steps:
+      - name: Wait for the required reviewer of the live environment
+        run: echo "The live environment approved this run; apply-live may start."
+
+  apply-live:
+    if: github.event_name == 'workflow_dispatch' && inputs.apply == 'live'
+    name: Apply database changes to Live
+    needs: [approve-live]
+    runs-on: ubuntu-latest
+    environment: live
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for psql
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client
+          fi
+
+      - name: Apply the numbered migrations to Live
+        env:
+          DATABASE_URL: ${{ secrets.LIVE_SUPABASE_DB_URL }}
+        run: bash supabase/config/apply-migrations.sh
