@@ -721,17 +721,18 @@ function makeJoinRoute(company: { company_id: string; company_name: string; app_
       };
     },
   };
-  const issuer: AuthDeps['issuer'] = {
+  const issuer = {
     async issueForOwner() {
-      return { ok: false, reason: 'unavailable' };
+      return { ok: false, reason: 'unavailable' } as const;
     },
+    async setChosenCompany() {},
     async sendSignInCode() {
-      return { ok: false, reason: 'unavailable' };
+      return { ok: false, reason: 'unavailable' } as const;
     },
     async verifySignInCode() {
-      return { ok: false, reason: 'unavailable' };
+      return { ok: false, reason: 'unavailable' } as const;
     },
-  };
+  } as unknown as AuthDeps['issuer'];
   const deps: AuthDeps = {
     store,
     issuer,

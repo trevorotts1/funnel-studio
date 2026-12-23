@@ -3,19 +3,11 @@
 // else: never a box, a cookie or a browser value. The answer shape itself is
 // F96's one schema so the route and the frame cannot drift.
 
-import { frameSessionAnswerSchema } from '../../lib/auth/session-answer';
+import { frameSessionAnswerSchema, type FrameCompanyRecord } from '../../lib/auth/session-answer';
 import { normalizePrefs, type AppearancePrefs } from './prefs';
 
-export type FrameCompany = {
-  company_id: string;
-  company_name: string;
-  app_on: boolean;
-  // Set only when paired_boxes has a live row for this company (F96 passes its
-  // box_address). Null or absent means no paired Command Center.
-  paired_command_center_url?: string | null;
-  // The signed-in owner's display label for the account chip; optional.
-  owner_label?: string | null;
-};
+// F96's schema is the only description of the company shape; this is its type.
+export type FrameCompany = FrameCompanyRecord;
 
 export type FrameSession = {
   company: FrameCompany | null;
