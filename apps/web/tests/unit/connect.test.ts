@@ -64,14 +64,12 @@ import { makeConnectHandlers, type ConnectDeps } from '../../src/app/api/connect
 import {
   createConnectSessionClient,
   createEngineConnectionTester,
-  createEngineHostCommandRunner,
   createProductionConnectDeps,
   createSupabaseCafLinker,
   createSupabaseConnectRecordStore,
   createSupabaseSecretVault,
   readConnectEnv,
   type ConnectEnv,
-  type EngineHostCommand,
 } from '../../src/components/connect/supabase-adapters';
 import * as connectRoute from '../../src/app/api/connect/route';
 import {
@@ -1451,7 +1449,7 @@ test('the web route handles every owner action and names only its own adapters',
   assert.equal(adapters.includes('app_connection_secret_put'), true);
   assert.equal(adapters.includes('caf_unlink'), true);
   assert.equal(typeof createEngineConnectionTester, 'function');
-  assert.equal(typeof createEngineHostCommandRunner, 'function');
+  assert.equal(typeof createEngineConnectionTester, 'function');
 });
 
 // ---------------------------------------------------------------------------
@@ -1903,7 +1901,7 @@ test('CF-5 link_caf threads the verified owner id and passes a signed box reques
   assert.equal(h.linker.linkCalls, before, 'refused link bodies never reach the linker');
 });
 
-test('CF-5 the production linker links from a signed box request and starts the sign-in window', async () => {
+test('CF-5 the production linker links from a signed box request and leaves the sign-in window to its own route', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const pairedBoxes: Record<string, Record<string, unknown>> = {
     box_a: {
@@ -1933,10 +1931,7 @@ test('CF-5 the production linker links from a signed box request and starts the 
   registerSignInWindowStarter(starter);
   try {
     const fake = makeFakeCafClient(pairedBoxes);
-    const linker = createSupabaseCafLinker(fake.client, {
-      signInUrl: 'https://caf-signin.example.test/sign-in',
-      now: () => NOW,
-    });
+    const linker = createSupabaseCafLinker(fake.client, { now: () => NOW });
     const values = { location_id: 'cf5-location', private_token: 'cf5-private', signin_token: 'cf5-signin' };
     const request = signedBoxRequest(COMPANY_A, privateKey, values);
 
@@ -1965,30 +1960,23 @@ test('CF-5 the production linker links from a signed box request and starts the 
     assert.equal(JSON.stringify(linked).includes(values.private_token), false);
 
     const emptyFake = makeFakeCafClient(pairedBoxes);
-    const windowLinker = createSupabaseCafLinker(emptyFake.client, {
-      signInUrl: 'https://caf-signin.example.test/sign-in',
-      now: () => NOW,
-    });
-    const beforeStart = await windowLinker.link(COMPANY_A, USER_A);
-    assert.equal(beforeStart.state, 'not_linked');
-    assert.equal(starts.length, 1);
-    assert.equal(starts[0].company_id, COMPANY_A);
-    assert.equal(starts[0].purpose, 'sign_in');
-    assert.equal(starts[0].persistent, false);
-    assert.deepEqual(starts[0].allowed_hosts, ['caf-signin.example.test']);
+    const windowLinker = createSupabaseCafLinker(emptyFake.client, { now: () => NOW });
+    assert.equal((await windowLinker.link(COMPANY_A, USER_A)).state, 'not_linked');
+    assert.equal((await linker.link(COMPANY_A, USER_A)).state, 'linked', 'the stored state of the link is the answer');
+    assert.equal(starts.length, 0, 'linking never starts a sign-in window of its own');
   } finally {
     registerSignInWindowStarter(null);
   }
 });
 
-test('CF-8 the production tester reads the key from Vault and maps the engine host proof', async () => {
+test('CF-8 the production tester reads the key from Vault and maps the engine proof', async () => {
   const store = new FakeRecordStore();
   store.seed(COMPANY_A, seededRecordsA());
   const vault = new FakeVault();
   vault.seed(COMPANY_A, keyNameForConnection(CONN_A2), FAKE_KEY);
-  const commands: EngineHostCommand[] = [];
-  const tester = createEngineConnectionTester(async (command) => {
-    commands.push(command);
+  const calls: Array<{ op: string; body: Record<string, unknown> }> = [];
+  const tester = createEngineConnectionTester(async (op, body) => {
+    calls.push({ op, body: body as Record<string, unknown> });
     return { state: 'done', details: { passed: true, reason: null } };
   });
   const service = createConnectService({ records: store, vault, tester, cafLink: new FakeCafLinker(), now: () => NOW });
@@ -1996,12 +1984,11 @@ test('CF-8 the production tester reads the key from Vault and maps the engine ho
   assert.equal(passed.passed, true);
   assert.equal(passed.reason, null);
   assert.equal(vault.readCalls, 1, 'the key is read from Vault through the test port');
-  assert.equal(commands.length, 1);
-  assert.equal(commands[0].client_id, COMPANY_A);
-  assert.equal(commands[0].action, 'model.test_connection');
-  assert.equal(commands[0].inputs?.company_id, COMPANY_A);
-  assert.equal(commands[0].inputs?.connection_id, CONN_A2);
-  assert.equal(commands[0].inputs?.secret, FAKE_KEY);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].op, 'test_model');
+  assert.equal(calls[0].body.company_id, COMPANY_A);
+  assert.equal((calls[0].body.connection as Record<string, unknown>).connection_id, CONN_A2);
+  assert.equal(calls[0].body.secret, FAKE_KEY);
   assert.equal(JSON.stringify(passed).includes(FAKE_KEY), false);
   const passedRecord = store.state(COMPANY_A).records.find((item) => item.connection_id === CONN_A2);
   assert.equal(passedRecord?.healthy, true);
@@ -2031,44 +2018,44 @@ test('CF-8 the production tester reads the key from Vault and maps the engine ho
   assert.equal(noProof.reason, 'The engine gave no test result. Nothing was changed.');
 });
 
-test('CF-8 the engine host command runner posts the F95 command shape and surfaces a plain refusal', async () => {
-  const sent: Array<{ url: string; init: RequestInit }> = [];
-  const runner = createEngineHostCommandRunner({
-    endpoint: 'https://app.example.test/api/command',
-    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      sent.push({ url: String(input), init: init ?? {} });
-      return new Response(JSON.stringify({ ok: true, proof: { passed: true, reason: null } }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    }) as typeof fetch,
-  });
-  const command: EngineHostCommand = {
-    client_id: COMPANY_A,
-    action: 'model.test_connection',
-    inputs: { connection_id: CONN_A1, secret: FAKE_KEY },
+test('CF-8 the production tester posts op test_model to the engine with its secret and surfaces a plain refusal', async () => {
+  const target = record(CONN_A1, COMPANY_A);
+  const saved = {
+    fetch: globalThis.fetch,
+    address: process.env.APP_ADDRESS,
+    secret: process.env.UFA_ENGINE_SECRET,
   };
-  const answer = await runner(command);
-  assert.deepEqual(answer, { ok: true, proof: { passed: true, reason: null } });
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].url, 'https://app.example.test/api/command');
-  assert.equal(sent[0].init.method, 'POST');
-  const body = JSON.parse(String(sent[0].init.body)) as Record<string, unknown>;
-  assert.equal(body.company_id, COMPANY_A);
-  assert.deepEqual(body.command, command);
+  const sent: Array<{ url: string; init: RequestInit }> = [];
+  process.env.APP_ADDRESS = 'https://app.example.test';
+  process.env.UFA_ENGINE_SECRET = 'standin-engine-secret';
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push({ url: String(input), init: init ?? {} });
+      return Response.json({ passed: true, reason: null });
+    }) as typeof fetch;
+    assert.deepEqual(await createEngineConnectionTester().test(target, async () => FAKE_KEY), { ok: true });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, 'https://app.example.test/api/engine');
+    assert.equal(sent[0].init.method, 'POST');
+    assert.equal(new Headers(sent[0].init.headers).get('authorization'), 'Bearer standin-engine-secret');
+    const body = JSON.parse(String(sent[0].init.body)) as Record<string, unknown>;
+    assert.equal(body.op, 'test_model');
+    assert.equal(body.company_id, COMPANY_A);
+    assert.equal(body.secret, FAKE_KEY);
+    assert.equal((body.connection as Record<string, unknown>).connection_id, CONN_A1);
 
-  const refusing = createEngineHostCommandRunner({
-    endpoint: 'https://app.example.test/api/command',
-    fetchImpl: (async () =>
-      new Response(JSON.stringify({ ok: false, error: 'The engine refused the command: InvalidInput' }), {
-        status: 400,
-        headers: { 'content-type': 'application/json' },
-      })) as typeof fetch,
-  });
-  await assert.rejects(() => refusing(command), /refused the command/);
+    globalThis.fetch = (async () => Response.json({ error: 'no' }, { status: 401 })) as typeof fetch;
+    await assert.rejects(() => createEngineConnectionTester().test(target, async () => FAKE_KEY));
+  } finally {
+    globalThis.fetch = saved.fetch;
+    if (saved.address === undefined) delete process.env.APP_ADDRESS;
+    else process.env.APP_ADDRESS = saved.address;
+    if (saved.secret === undefined) delete process.env.UFA_ENGINE_SECRET;
+    else process.env.UFA_ENGINE_SECRET = saved.secret;
+  }
 });
 
-test('CF-8 production deps wire the model test through the engine host command', async () => {
+test('CF-8 production deps wire the model test through the engine', async () => {
   const calls: FakeCall[] = [];
   const adminTables: Record<string, Array<Record<string, unknown>>> = {
     companies: [{ company_id: COMPANY_A, app_on: true }],
@@ -2090,23 +2077,23 @@ test('CF-8 production deps wire the model test through the engine host command',
     adminKey: 'server-key-standin',
     publicKey: 'public-key-standin',
   };
-  const commands: EngineHostCommand[] = [];
+  const engineCalls: Array<{ op: string; body: Record<string, unknown> }> = [];
   const deps = createProductionConnectDeps(env, {
     makeClient,
     now: () => NOW,
-    engineCommand: async (command) => {
-      commands.push(command);
+    engine: async (op, body) => {
+      engineCalls.push({ op, body: body as Record<string, unknown> });
       return { state: 'done', proof: { passed: true, reason: null } };
     },
   });
   const service = deps.serviceFor(COMPANY_A, TOKEN_A);
   const result = await service.testModelConnection(COMPANY_A, CONN_A2);
   assert.equal(result.passed, true);
-  assert.equal(commands.length, 1);
-  assert.equal(commands[0].action, 'model.test_connection');
-  assert.equal(commands[0].client_id, COMPANY_A);
-  assert.equal(commands[0].inputs?.connection_id, CONN_A2);
-  assert.equal(commands[0].inputs?.secret, FAKE_KEY);
+  assert.equal(engineCalls.length, 1);
+  assert.equal(engineCalls[0].op, 'test_model');
+  assert.equal(engineCalls[0].body.company_id, COMPANY_A);
+  assert.equal((engineCalls[0].body.connection as Record<string, unknown>).connection_id, CONN_A2);
+  assert.equal(engineCalls[0].body.secret, FAKE_KEY);
   const readCalls = calls.filter((call) => call.method === 'rpc' && call.arg === 'app_connection_secret_read');
   assert.equal(readCalls.length, 1);
   assert.equal(readCalls[0].client, 'admin');

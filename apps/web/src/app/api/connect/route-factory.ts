@@ -144,7 +144,8 @@ type LinkCafRead =
   | { ok: true; input?: ConvertAndFlowLinkInput }
   | { ok: false; response: Response };
 
-// link_caf takes no fields (start the sign-in window), or a signed box request
+// link_caf takes no fields (answer the state of the link; the sign-in window
+// starts at its own route, /api/caf-link/window), or a signed box request
 // with the owner's yes (bring the three values from the box).
 function readLinkCafInput(body: Record<string, unknown>): LinkCafRead {
   let ownerApproved: boolean | undefined;
