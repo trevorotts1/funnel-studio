@@ -11,7 +11,9 @@ import {
   makeSupabaseChangesStore,
   type ChangesDeps,
 } from '../../../lib/changes';
+import { engineChangesFeed } from '../../../lib/changes-feed';
 import type { StoreSession } from '../../../lib/store';
+import { createSessionThreadDeps } from '../../../lib/thread';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,9 +21,12 @@ function getChangesDeps(): ChangesDeps | null {
   const admin = readSupabaseAdminEnv();
   if (!admin) return null;
   const client = createSupabaseAdminClient(admin.url, admin.key);
+  // The server key reads here, as in the store above; every read names the session's company.
+  const thread = createSessionThreadDeps({ url: admin.url, publicKey: '', token: '', client, engineClient: client });
+  const feed = currentChangesFeed() ?? engineChangesFeed(client, thread);
   return {
     verifier: new SupabaseSessionVerifier(client),
-    storeFor: (session: StoreSession) => makeSupabaseChangesStore(client, session, currentChangesFeed()),
+    storeFor: (session: StoreSession) => makeSupabaseChangesStore(client, session, feed),
   };
 }
 

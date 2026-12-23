@@ -12,9 +12,7 @@ import ConversationPage from '../../c/[chatId]/page';
 import PageEditorRoute from '../../p/[campaign]/[page]/page';
 import QuizPage from '../../q/[quiz]/page';
 import { AdsScreen } from '../../../components/more/AdsScreen';
-import { AlertsScreen } from '../../../components/more/AlertsScreen';
-import { IdeasScreen } from '../../../components/more/IdeasScreen';
-import { TeamScreen } from '../../../components/more/TeamScreen';
+import { StoredMore } from '../../../components/more/StoredMore';
 import { SettingsScreen } from '../../../components/more/SettingsScreen';
 import { HelpScreen } from '../../../components/more/HelpScreen';
 import { WhoLooked } from '../../../components/who-looked';
@@ -92,11 +90,11 @@ function routeElement(path: string, query: Query): React.ReactNode {
     case 'screen:ads':
       return <AdsScreen />;
     case 'screen:alerts':
-      return <AlertsScreen />;
+      return <StoredMore kind="alerts" />;
     case 'screen:ideas':
-      return <IdeasScreen />;
+      return <StoredMore kind="ideas" />;
     case 'screen:team':
-      return <TeamScreen />;
+      return <StoredMore kind="team" />;
     case 'screen:settings':
       return <SettingsScreen who_looked={<WhoLooked />} today_limits={<TodayLimits />} />;
     case 'screen:help':

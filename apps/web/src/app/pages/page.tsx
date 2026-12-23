@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { PagesScreen } from '../../components/lists/ListScreens';
+import { StoredList } from '../../components/lists/StoredList';
 
 // S11 — Pages (F90): page cards across all campaigns. F65's frame mounts this
 // screen at /pages (slot screen:pages). The host supplies the stored records
@@ -12,5 +12,5 @@ export default async function PagesPage({
 }) {
   const params = (await searchParams) ?? {};
   const campaign = typeof params.campaign === 'string' && params.campaign.length > 0 ? params.campaign : undefined;
-  return <PagesScreen initial_filter={campaign ? { campaign } : undefined} />;
+  return <StoredList kind="pages" initial_filter={campaign ? { campaign } : undefined} />;
 }
