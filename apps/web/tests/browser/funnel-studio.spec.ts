@@ -480,6 +480,13 @@ async function auditKeyboard(
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      // Tab stops once in a radio group, on the chosen or first one; arrow keys reach the rest.
+      if (node instanceof HTMLInputElement && node.type === 'radio' && node.name) {
+        const group = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
+          (radio) => radio.name === node.name && !radio.disabled,
+        );
+        if ((group.find((radio) => radio.checked) ?? group[0]) !== node) continue;
+      }
       node.dataset.fsAuditIndex = String(idx);
       out.push({
         idx,
@@ -902,6 +909,11 @@ for (const width of WIDTHS) {
 
       await expectNoSidewaysScroll(frame, 'S5 working');
       await auditKeyboard(page, frame);
+      const choices = frame.locator('[data-question-id="q_demo_1"] input[type="radio"]');
+      await choices.first().focus();
+      await page.keyboard.press('ArrowDown');
+      await expect(choices.nth(1), 'the arrow key reaches the next choice').toBeFocused();
+      await expect(choices.nth(1)).toBeChecked();
       expect(errors, 'S5 raises no script error').toEqual([]);
     });
   }
