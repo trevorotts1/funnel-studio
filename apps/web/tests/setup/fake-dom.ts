@@ -1,6 +1,7 @@
-// The small stand-in page unit tests mount React on: no browser, no package.
+// The unit suite has no DOM package, so this small DOM lets react-dom/client
+// mount a component and run its effects in Node.
 
-type FakeDocument = FakeNode & {
+export type FakeDocument = FakeNode & {
   defaultView: Record<string, unknown> | null;
   documentElement: FakeElement;
   body: FakeElement;
@@ -31,7 +32,7 @@ function makeFakeStyle(): Record<string, unknown> {
   return style;
 }
 
-class FakeNode {
+export class FakeNode {
   ownerDocument: FakeNode | null;
   nodeType: number;
   nodeName: string;
