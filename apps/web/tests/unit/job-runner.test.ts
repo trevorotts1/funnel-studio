@@ -2,7 +2,7 @@
 // and the sandbox are stand-ins; the runner, the keeper and the readers are real.
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import http, { createServer } from 'node:http';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -36,7 +36,8 @@ const MODEL_KEY = 'planted-model-key-A';
 const OTHER_KEY = 'planted-model-key-B';
 const ENGINE_SECRET = 'planted-engine-secret';
 const SIGNING_SECRET = 'planted-signing-secret';
-const SANDBOX_DB = 'postgresql://worker.ref:planted-db-password@pooler.supabase.example.test:6543/postgres';
+const WORKER_DB = 'postgresql://worker.ref:planted-db-password@pooler.supabase.example.test:6543/postgres?sslmode=require';
+const JOB_LOGIN = 'ufa_job_0123456789abcdef0123456789abcdef';
 const T = '2026-12-23T18:00:00Z';
 const NOW = new Date('2026-12-23T18:05:00Z');
 
@@ -46,6 +47,7 @@ type Row = Record<string, any>;
 class StandInDatabase {
   tables: Record<string, Row[]> = {};
   rpcs: Array<{ fn: string; args: Row }> = [];
+  jobLogin: string | null = JOB_LOGIN;
   secrets: Record<string, string> = {
     [`${A}|MODEL_A`]: MODEL_KEY,
     [`${B}|MODEL_B`]: OTHER_KEY,
@@ -60,6 +62,7 @@ class StandInDatabase {
 
   async rpc(fn: string, args: Row) {
     this.rpcs.push({ fn, args });
+    if (fn === 'app_open_job_login') return { data: this.jobLogin, error: this.jobLogin ? null : { message: 'planted-database-words' } };
     const name = args.p_name ?? args.p_secret_name;
     return { data: this.secrets[`${args.p_company_id}|${name}`] ?? null, error: null };
   }
@@ -219,7 +222,7 @@ const SETTINGS = {
   APP_ADDRESS: 'https://studio.example.test',
   UFA_ENGINE_SECRET: ENGINE_SECRET,
   SUPABASE_JWT_SECRET: SIGNING_SECRET,
-  UFA_SANDBOX_DB_URL: SANDBOX_DB,
+  UFA_WORKER_DB_URL: WORKER_DB,
   UFA_SANDBOX_IMAGE: 'registry.example.test/ufa-worker:pin',
   CRON_SECRET: 'planted-cron-secret',
   FUNNEL_STUDIO_PAUSED: undefined,
@@ -505,8 +508,19 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.deepEqual(allow['models.example.test'], [{ transform: [{ headers: { authorization: `Bearer ${MODEL_KEY}` } }] }]);
   const env = JSON.stringify(params.env);
   for (const value of ['planted-location', 'planted-private-token', 'planted-signin-token']) assert.ok(env.includes(value));
-  for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key', SIGNING_SECRET]) assert.ok(!env.includes(value));
-  assert.equal(params.env?.UFA_WORKER_DB_URL, SANDBOX_DB);
+  for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key', SIGNING_SECRET, 'planted-db-password']) assert.ok(!env.includes(value));
+  const own = new URL(String(params.env?.UFA_WORKER_DB_URL));
+  assert.equal(own.username, `${JOB_LOGIN}.ref`, "the job's own login, through the same pooler and project");
+  assert.equal(own.host + own.pathname + own.search, 'pooler.supabase.example.test:6543/postgres?sslmode=require');
+  const [opened, closed, ...more] = h.db.rpcs.filter((call) => call.fn.includes('_job_login'));
+  assert.deepEqual([opened.fn, opened.args.p_job_id, opened.args.p_attempt, opened.args.p_seconds], ['app_open_job_login', job.job_id, 1, 760]);
+  assert.deepEqual([closed, more], [{ fn: 'app_close_job_logins', args: { p_role: JOB_LOGIN } }, []], 'taken away when the job ends');
+  const [, salt, storedKey, serverKey] = /^SCRAM-SHA-256\$4096:(.+)\$(.+):(.+)$/.exec(opened.args.p_verifier) ?? [];
+  const salted = pbkdf2Sync(own.password, Buffer.from(salt, 'base64'), 4096, 32, 'sha256');
+  const signedWith = (label: string) => createHmac('sha256', salted).update(label).digest();
+  assert.equal(createHash('sha256').update(signedWith('Client Key')).digest('base64'), storedKey);
+  assert.equal(signedWith('Server Key').toString('base64'), serverKey);
+  assert.ok(!JSON.stringify([h.db.rpcs, await h.jobs.listJobs(), h.files]).includes(own.password), 'the password is told to the sandbox alone');
   assert.ok('pooler.supabase.example.test' in allow, 'the database can be reached');
 
   const [head, body, signature] = String(params.env?.UFA_JOB_FILES_TOKEN).split('.');
@@ -528,18 +542,18 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
 test('without the files or database setting a heavy job fails in plain words before a sandbox starts', async () => {
   for (const [name, value] of [
     ['SUPABASE_JWT_SECRET', undefined],
-    ['UFA_SANDBOX_DB_URL', undefined],
-    ['UFA_SANDBOX_DB_URL', 'planted-not-an-address'],
-    ['UFA_SANDBOX_DB_URL', 'postgresql://worker:planted-db-password@10.0.0.1:6543/postgres'],
+    ['UFA_WORKER_DB_URL', undefined],
+    ['UFA_WORKER_DB_URL', 'planted-not-an-address'],
+    ['UFA_WORKER_DB_URL', 'postgresql://worker:planted-db-password@10.0.0.1:6543/postgres'],
+    ['UFA_WORKER_DB_URL', 'postgresql://postgres.ref:planted-db-password@pooler.supabase.example.test:6543/postgres'],
+    ['UFA_WORKER_DB_URL', 'postgresql://worker.ref@pooler.supabase.example.test:6543/postgres?password=planted-db-password'],
   ] as const) {
     const right = process.env[name];
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
-    process.env.UFA_WORKER_DB_URL = SANDBOX_DB; // the engine's own login is never taken in its place
     const h = harness(() => ({}));
     const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
     await h.keep(false);
-    delete process.env.UFA_WORKER_DB_URL;
     process.env[name] = right;
     const failed = await h.jobs.getJob(job.job_id);
     assert.equal(failed?.state, 'failed');
@@ -547,6 +561,22 @@ test('without the files or database setting a heavy job fails in plain words bef
     assert.ok(!String(failed?.reason).includes('planted'));
     assert.equal(h.sandboxes.length, 0);
   }
+});
+
+test('a job whose own database login cannot be made fails before a sandbox starts, and one that breaks still loses its login', async () => {
+  const h = harness(() => ({}));
+  h.db.jobLogin = null;
+  const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
+  await h.keep(false);
+  const failed = await h.jobs.getJob(job.job_id);
+  assert.deepEqual([failed?.state, failed?.reason], ['failed', "The job's own database login could not be made."]);
+  assert.equal(h.sandboxes.length, 0);
+
+  h.db.jobLogin = JOB_LOGIN;
+  const broken = await queue(h.jobs, 'heavy', 'heavy_2', { command: [] }, { run_id: RUN }); // refused after its secrets were read
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(broken.job_id))?.state, 'failed');
+  assert.deepEqual(h.db.rpcs.at(-1), { fn: 'app_close_job_logins', args: { p_role: JOB_LOGIN } });
 });
 
 test('a heavy job with no Convert & Flow link waits for the sign-in, and starts one sandbox once it is linked', async () => {
@@ -601,6 +631,7 @@ test('the keeper route starts work with the production runner and keeps the dail
   };
   let used = 0;
   let engineCalls = 0;
+  let leftoversClosed = 0;
   let linked = false;
   const engine = createServer((request, response) => {
     let body = '';
@@ -628,6 +659,7 @@ test('the keeper route starts work with the production runner and keeps the dail
     const url = new URL(input instanceof Request ? input.url : String(input));
     assert.notEqual(url.pathname, '/api/engine');
     if (url.pathname.endsWith('/daily_usage')) return Response.json([{ company_id: A, jobs_started: used, sandbox_seconds: 0, pictures: 0 }]);
+    if (url.pathname.endsWith('/app_close_job_logins')) leftoversClosed += 1;
     if (url.pathname.includes('/rpc/')) return Response.json(null);
     if (linked && url.pathname.endsWith('/caf_connections')) {
       return Response.json([{ company_id: A, state: 'linked', note: null, last_worked_at: T, linked_at: T, updated_at: T }]);
@@ -644,6 +676,7 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.equal(full.started.length, 0);
     assert.equal(full.waiting.length, 1, 'the company is at its daily limit');
     assert.equal(engineCalls, 0);
+    assert.equal(leftoversClosed, 1, 'every keeper takes leftover job logins away');
     used = 0;
     assert.equal((await runRoute()).started.length, 1);
     assert.equal(engineCalls, 1);
