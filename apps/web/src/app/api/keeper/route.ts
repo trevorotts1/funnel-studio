@@ -1,4 +1,6 @@
 import { createSupabaseJobStore, currentJobRunner, type JobStore } from '../../../lib/jobs';
+import { createProductionJobRunner } from '../../../lib/job-runner';
+import { createDailyCapsResolver } from '../../../lib/limits';
 import { createKeeperHandler, isVercelScheduler } from './route-factory';
 
 // F98 — the keeper's only door: Vercel's own scheduler.
@@ -8,6 +10,9 @@ import { createKeeperHandler, isVercelScheduler } from './route-factory';
 // no scheduler header is required (Vercel does not document one, and a header
 // is forgeable). Any other caller is refused before a row is read or a job
 // starts.
+
+// A turn or a sandbox job runs inside this call (lib/job-runner.ts keeps to it).
+export const maxDuration = 800;
 
 export const GET = POST;
 
@@ -23,7 +28,7 @@ export async function POST(request: Request): Promise<Response> {
       { status: 200 },
     );
   }
-  const runner = currentJobRunner();
+  const runner = currentJobRunner() ?? createProductionJobRunner();
   if (!runner) {
     return Response.json({ status: 'unavailable', reason: 'No job runner is connected.' }, { status: 503 });
   }
@@ -33,6 +38,5 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return Response.json({ error: 'keeper is not configured' }, { status: 503 });
   }
-  // Daily caps stay with F111 (apps/web/src/lib/limits.ts), which must pass dailyCaps here.
-  return createKeeperHandler({ store, runner, killSwitch }, { schedulerToken: token })(request);
+  return createKeeperHandler({ store, runner, killSwitch, dailyCaps: createDailyCapsResolver() }, { schedulerToken: token })(request);
 }
