@@ -22,7 +22,7 @@ if (_REPO_ROOT / "engine").is_dir() and str(_REPO_ROOT) not in sys.path:
 
 from engine import fetch_pack  # noqa: E402
 from engine.host.approvals import cloud_approvals_module  # noqa: E402
-from engine.host.store_conn import CloudStoreHost  # noqa: E402
+from engine.host.compose import EngineHost, NeedsSandbox, company_files, composed_dispatcher, queue_for_sandbox  # noqa: E402
 
 PACK_DIR_ENV = "UFA_PACK_ROOT"
 DSN_ENV = "UFA_WORKER_DB_URL"
@@ -74,11 +74,15 @@ def make_dispatcher(*, pack_root_path: Optional[os.PathLike | str] = None, dsn: 
     """Build the pinned engine's dispatcher over the cloud store connection for one company."""
     Dispatcher, Store = engine_imports(pack_root_path)
     clock = now or (lambda: datetime.now(timezone.utc))
-    if host is None:
-        host = CloudStoreHost(dsn=dsn if dsn is not None else os.environ.get(DSN_ENV), company_id=company_id)
-    store = Store(host=host, now=clock)
+    if host is None:  # the CloudStoreHost of one company, with its files
+        host = EngineHost(dsn=dsn if dsn is not None else os.environ.get(DSN_ENV), company_id=company_id, files=company_files())
     settings = dict(dispatcher_kwargs or {})
     module_list = list(modules)
+    if not module_list and not settings:
+        dispatcher = composed_dispatcher(host, clock)
+        if dispatcher is not None:
+            return dispatcher
+    store = Store(host=host, now=clock)
     # The app-on cloud host answers approvals with the one Funnel Studio record, replacing the box's CC child.
     inner = next((module for module in module_list if getattr(module, "module", None) == "approvals"), None)
     bridge = cloud_approvals_module(host, now=clock, inner=inner)
@@ -119,6 +123,8 @@ def handle_command(payload: Any, *, dispatcher_factory: Optional[Callable[[], An
         return {"ok": False, "error": f"the engine could not be started: {type(exc).__name__}"}
     try:
         result = dispatcher.submit(dict(command))
+    except NeedsSandbox:
+        result = queue_for_sandbox(dispatcher, command)
     except Exception as exc:  # the engine's own refusal or contract failure is reported plainly
         return {"ok": False, "error": f"the engine refused the command: {type(exc).__name__}"}
     if not isinstance(result, dict):

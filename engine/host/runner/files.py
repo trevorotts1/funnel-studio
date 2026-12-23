@@ -249,6 +249,10 @@ class SupabaseStorageFiles:
             written.append(relative)
         return written
 
+    def fetch_file(self, company_id: str, run_id: str, relative: str) -> bytes:
+        """One file of the company's run folder."""
+        return self._request("GET", f"/storage/v1/object/{self.bucket}/{self._quoted(self.object_key(company_id, run_id, relative))}")
+
     def send_run_changes(self, company_id: str, run_id: str, changes: Sequence[Tuple[str, bytes]]) -> List[str]:
         keys: List[str] = []
         for relative, data in changes:
