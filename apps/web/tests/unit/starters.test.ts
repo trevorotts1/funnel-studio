@@ -16,12 +16,14 @@ import {
   FIRST_CAMPAIGN_LINE,
   HOME_HEADING,
   LINK_IT_FIRST,
+  LINK_TOOLS_LABEL,
   LINK_TOOLS_STRIP,
   MESSAGE_ROUTE,
   MODE_COMMAND,
   NO_MODEL_LINKED,
   PHASE_ONE_COMMANDS,
   STARTER_PAGES,
+  brainFolded,
   chatHref,
   findStarter,
   findWay,
@@ -52,6 +54,8 @@ import {
 import { HomeScreen, HOME_CSS, type AdPickerProps } from '../../src/components/home/HomeScreen';
 import { ComposerBox, COMPOSER_CSS } from '../../src/components/composer/ComposerBox';
 import { apiFetch, setMemorySession } from '../../src/lib/auth/client';
+import { COMING_IN_BUILD } from '../../src/lib/nav';
+import { PARTS } from '../../src/lib/parts';
 import HomePage from '../../src/app/page';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -442,7 +446,7 @@ test('F74-A3: every starter and way names a phase one command that exists', () =
   assert.ok(PHASE_ONE_COMMANDS.includes('page.build'));
 });
 
-test('F74-A3: a tool that is not linked says so and leads to Connections; Figma offers the plain way beside it', () => {
+test('F74-A3: a tool that is not linked says so and is greyed until Brain is folded; Figma offers the plain way beside it', () => {
   const makePage = findStarter('make_page')!;
   const figmaWay = findWay(makePage, 'from_figma')!;
   const briefWay = findWay(makePage, 'from_brief')!;
@@ -455,13 +459,15 @@ test('F74-A3: a tool that is not linked says so and leads to Connections; Figma 
 
   const startersHtml = renderHome({ linked_tools: {} });
   assert.ok(startersHtml.includes(LINK_IT_FIRST));
-  assert.ok(startersHtml.includes(`href="${CONNECTIONS_HREF}"`));
+  assert.ok(startersHtml.includes(COMING_IN_BUILD));
+  assert.ok(!startersHtml.includes(`href="${CONNECTIONS_HREF}"`), 'the connection control is greyed while Brain is not folded');
   assert.ok(startersHtml.includes('>See what worked<'));
 
   const selected = homeReducer(initialHomeState(), { type: 'select_starter', id: 'make_page' });
   const waysHtml = renderHome({ initial_state: selected, linked_tools: {} });
   assert.ok(waysHtml.includes(LINK_IT_FIRST));
-  assert.ok(waysHtml.includes(`href="${CONNECTIONS_HREF}"`));
+  assert.ok(waysHtml.includes(COMING_IN_BUILD));
+  assert.ok(!waysHtml.includes(`href="${CONNECTIONS_HREF}"`), 'the link-it-first ways are greyed while Brain is not folded');
   assert.ok(waysHtml.includes(FIGMA_ATTACH_NOTE));
   assert.ok(waysHtml.includes('>From a short brief<'), 'an unlinked-tool way is not the only card');
 
@@ -577,10 +583,11 @@ test('F74-A4: the model chip offers only the model connections this company has 
 // scrolling, and the send button is reachable by keyboard.
 // ---------------------------------------------------------------------------
 
-test('F74-A5: phone rules give two columns, fluid widths and wrap; the box grows to six lines', () => {
+test('F74-A5: phone rules give one column, fluid widths and wrap; the box grows to six lines', () => {
   assert.ok(HOME_CSS.includes('@media (max-width: 767px)'));
   assert.ok(HOME_CSS.includes('grid-template-columns: repeat(3, minmax(0, 1fr))'));
-  assert.ok(HOME_CSS.includes('grid-template-columns: repeat(2, minmax(0, 1fr))'));
+  assert.ok(HOME_CSS.includes('grid-template-columns: minmax(0, 1fr)'));
+  assert.ok(!HOME_CSS.includes('repeat(2, minmax(0, 1fr))'));
   assert.ok(HOME_CSS.includes('max-width: var(--fs-home-box)'));
   assert.ok(HOME_CSS.includes('width: 100%'));
   assert.ok(HOME_CSS.includes('min-width: 0'));
@@ -608,7 +615,7 @@ test('F74-A5: the send button is a real keyboard-reachable button after the text
 
   const textAreaAt = html.indexOf('<textarea');
   const attachAt = html.indexOf('aria-label="Attach a file or picture"');
-  const linkToolsAt = html.indexOf(`href="${CONNECTIONS_HREF}"`);
+  const linkToolsAt = html.indexOf('>Link tools<');
   const modelAt = html.indexOf('Model: ');
   const modeAt = html.indexOf('Mode: ');
   const sendAt = html.indexOf('aria-label="Send"');
@@ -712,4 +719,67 @@ test('F74-A2/F74-A6: selecting a starter or a way never calls the send path', ()
   const source = readFileSync(homeFile, 'utf8');
   assert.ok(!source.includes('fetch('), 'the home screen itself never fetches');
   assert.ok(!source.includes('sendHomeMessage'), 'only the send button path sends');
+});
+
+// ---------------------------------------------------------------------------
+// F74G-D1 — F74 second look (7.5): phone one column, fading glow, Connections
+// controls greyed until the Brain part is folded, and a fixed card header.
+// ---------------------------------------------------------------------------
+
+test('F74G-D1 (1): home cards and ways are one column on a phone', () => {
+  const phoneStart = HOME_CSS.indexOf('@media (max-width: 767px)');
+  assert.ok(phoneStart >= 0);
+  const phoneCss = HOME_CSS.slice(phoneStart);
+  assert.match(phoneCss, /\.fs-home-cards,\s*\.fs-home-ways\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.ok(!HOME_CSS.includes('repeat(2, minmax(0, 1fr))'), 'no two-column phone card rule is left');
+});
+
+test('F74G-D1 (2): the home glow fades to transparent before the block edge', () => {
+  const rule = HOME_CSS.match(/\.fs-home\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.ok(!rule.includes('border-radius'), 'the glow is not clipped to a rounded box');
+  assert.ok(
+    rule.includes('radial-gradient(circle at 80% 90%, var(--fs-accent-soft), transparent 55%)'),
+    'the gradient fades before the block edge',
+  );
+});
+
+test('F74G-D1 (3): link tools and link-it-first controls are greyed while the Brain part is not folded', () => {
+  assert.equal(brainFolded(), false, 'the parts list does not fold in the Brain yet');
+  assert.equal(
+    brainFolded([
+      ...PARTS,
+      { piece: 'F86', screen: 'S7', slot: 'screen:brain', path: '/brain', label: 'Brain' },
+    ]),
+    true,
+    'the controls can see the Brain once the integrator adds its parts line',
+  );
+
+  const startersHtml = renderHome({ linked_tools: {} });
+  assert.ok(
+    startersHtml.includes(
+      `<span class="fs-chip fs-composer-link-tools" aria-disabled="true">${LINK_TOOLS_LABEL}<span class="fs-coming">${COMING_IN_BUILD}</span></span>`,
+    ),
+    'Link tools is greyed as the menu draws an unfolded part',
+  );
+  assert.ok(startersHtml.includes('<span class="fs-starter-card fs-card-blocked fs-card-disabled" aria-disabled="true">'));
+  assert.ok(startersHtml.includes('>See what worked<'));
+  assert.ok(!startersHtml.includes(`href="${CONNECTIONS_HREF}"`), 'no link to the unfolded Brain');
+  assert.ok(!startersHtml.includes('<a '), 'home draws no dead connection links');
+
+  const ways = homeReducer(initialHomeState(), { type: 'select_starter', id: 'make_page' });
+  const waysHtml = renderHome({ initial_state: ways, linked_tools: {} });
+  for (const title of ['From one of my ads', 'From a design in Figma', 'From a page I already have']) {
+    assert.ok(waysHtml.includes(title), `way ${title} is shown`);
+  }
+  assert.equal((waysHtml.match(/fs-card-blocked fs-card-disabled/g) ?? []).length, 3, 'the three link-it-first ways are greyed');
+  assert.ok(!waysHtml.includes(`href="${CONNECTIONS_HREF}"`));
+  assert.ok(!waysHtml.includes('<a '), 'ways draw no dead connection links');
+  assert.ok(waysHtml.includes(FIGMA_ATTACH_NOTE));
+});
+
+test('F74G-D1 (4): the card header has a fixed minimum height so a badge does not push the title down', () => {
+  const rule = HOME_CSS.match(/\.fs-starter-top\s*\{([^}]*)\}/)?.[1] ?? '';
+  const minHeight = Number(rule.match(/min-height:\s*(\d+(?:\.\d+)?)px/)?.[1]);
+  assert.ok(Number.isFinite(minHeight) && minHeight >= 20, 'the header reserves room for a badge');
+  assert.ok(rule.includes('flex-wrap: nowrap'), 'a badge stays on the header row');
 });

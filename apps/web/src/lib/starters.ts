@@ -11,6 +11,7 @@
 // fills the box, and the send button is the one path that starts a chat.
 
 import { ID_PATTERN } from './contract/common';
+import { PARTS, foldedSlots, type ScreenPart } from './parts';
 
 export type WorkingMode = 'do_it_for_me' | 'drive_it_myself';
 
@@ -109,6 +110,11 @@ export const LINK_IT_FIRST = 'link it first';
 export const FIGMA_ATTACH_NOTE =
   'Attach a picture or a PDF of the design with the plus button.';
 export const CONNECTIONS_HREF = '/brain?tab=connections';
+// The Brain screen (F86) owns /brain; the integrator's parts list says whether
+// it is folded in yet. Until then, controls that lead to Connections are greyed.
+export function brainFolded(parts: readonly ScreenPart[] = PARTS): boolean {
+  return foldedSlots(parts).has('screen:brain');
+}
 export const CHATS_ROUTE = '/api/chats';
 export const MESSAGE_ROUTE = '/api/message';
 export const MODE_COMMAND = 'campaign.set_mode';

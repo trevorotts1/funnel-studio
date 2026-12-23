@@ -13,6 +13,7 @@ import {
   REMOVE_STARTER_LABEL,
   SEND_LABEL,
   TOOL_LABELS,
+  brainFolded,
   linkedToolKinds,
   makeHomeSendClient,
   modeLabel,
@@ -30,6 +31,7 @@ import {
   type WorkingMode,
 } from '../../lib/starters';
 import { apiFetch } from '../../lib/auth/client';
+import { COMING_IN_BUILD } from '../../lib/nav';
 import { ToolIcon } from './ToolIcon';
 
 export type ComposerTag = { label: string; onRemove: () => void };
@@ -76,6 +78,8 @@ export const COMPOSER_CSS = `
 .fs-composer-icon:hover { border-color: var(--fs-accent); color: var(--fs-ink); }
 .fs-composer-link-tools { text-decoration: none; min-height: 30px; max-width: 100%; overflow: hidden; }
 .fs-composer-link-tools:hover { border-color: var(--fs-accent); }
+.fs-composer-link-tools[aria-disabled="true"] { color: var(--fs-ink-muted); opacity: 0.55; cursor: not-allowed; }
+.fs-composer-link-tools .fs-coming { margin-left: 0; }
 .fs-composer-tag { display: inline-flex; align-items: center; gap: var(--fs-space-xs); max-width: 100%; min-width: 0; padding: 2px var(--fs-space-xs) 2px var(--fs-space-sm); border: 1px solid var(--fs-accent); border-radius: var(--fs-radius-pill); background-color: var(--fs-accent-soft); color: var(--fs-accent); font-size: var(--fs-text-label); font-weight: 700; }
 .fs-composer-tag-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .fs-composer-tag-x { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: var(--fs-radius-pill); color: inherit; flex: none; }
@@ -93,6 +97,7 @@ export const COMPOSER_CSS = `
 .fs-composer-menu-meta, .fs-composer-menu-note { font-size: var(--fs-text-label); color: var(--fs-ink-muted); overflow-wrap: anywhere; }
 .fs-composer-menu-note { margin: 0; padding: var(--fs-space-xs) var(--fs-space-sm); }
 .fs-composer-menu-link { color: var(--fs-accent); text-decoration: underline; }
+.fs-composer-menu-link[aria-disabled="true"] { color: var(--fs-ink-muted); text-decoration: none; cursor: not-allowed; }
 .fs-composer-send { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: var(--fs-radius-pill); border: 1px solid var(--fs-accent); background-color: var(--fs-accent); color: var(--fs-accent-ink); flex: none; }
 .fs-composer-send:disabled { border-color: var(--fs-line); background-color: var(--fs-panel-raised); color: var(--fs-ink-muted); cursor: not-allowed; }
 .fs-composer-notice { margin: 0; font-size: var(--fs-text-label); color: var(--fs-ink-muted); overflow-wrap: anywhere; }
@@ -143,6 +148,9 @@ export function ComposerBox({
   const linked = linkedToolKinds(linked_tools);
   const choices = modelChoices(model_connections);
   const modelLabel = modelChipLabel(model_connections);
+  const connectionsReady = brainFolded();
+  const linkToolsAria = linked.length === 0 ? undefined : `${LINK_TOOLS_LABEL}: ${linked.map((kind) => TOOL_LABELS[kind]).join(', ')}`;
+  const linkToolsBody = linked.length === 0 ? LINK_TOOLS_LABEL : linked.map((kind) => <ToolIcon key={kind} kind={kind} />);
 
   useEffect(() => {
     createdChatRef.current = null;
@@ -291,20 +299,15 @@ export function ComposerBox({
               hidden
               onChange={handleFile}
             />
-            {linked.length === 0 ? (
-              <a className="fs-chip fs-composer-link-tools" href={CONNECTIONS_HREF}>
-                {LINK_TOOLS_LABEL}
+            {connectionsReady ? (
+              <a className="fs-chip fs-composer-link-tools" href={CONNECTIONS_HREF} aria-label={linkToolsAria}>
+                {linkToolsBody}
               </a>
             ) : (
-              <a
-                className="fs-chip fs-composer-link-tools"
-                href={CONNECTIONS_HREF}
-                aria-label={`${LINK_TOOLS_LABEL}: ${linked.map((kind) => TOOL_LABELS[kind]).join(', ')}`}
-              >
-                {linked.map((kind) => (
-                  <ToolIcon key={kind} kind={kind} />
-                ))}
-              </a>
+              <span className="fs-chip fs-composer-link-tools" aria-disabled="true" aria-label={linkToolsAria}>
+                {linkToolsBody}
+                <span className="fs-coming">{COMING_IN_BUILD}</span>
+              </span>
             )}
             {tag ? (
               <span className="fs-composer-tag">
@@ -361,9 +364,15 @@ export function ComposerBox({
                   {choices.length === 0 ? (
                     <p className="fs-composer-menu-note">
                       {NO_MODEL_LINKED}.{' '}
-                      <a className="fs-composer-menu-link" href={CONNECTIONS_HREF}>
-                        Open Connections
-                      </a>
+                      {connectionsReady ? (
+                        <a className="fs-composer-menu-link" href={CONNECTIONS_HREF}>
+                          Open Connections
+                        </a>
+                      ) : (
+                        <span className="fs-composer-menu-link" aria-disabled="true">
+                          Open Connections ({COMING_IN_BUILD})
+                        </span>
+                      )}
                     </p>
                   ) : (
                     choices.map((choice) => (

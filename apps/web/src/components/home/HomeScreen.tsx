@@ -14,6 +14,7 @@ import {
   STARTERS_LABEL,
   STARTER_PAGES,
   STRIP_DISMISS_LABEL,
+  brainFolded,
   homeReducer,
   initialHomeState,
   readStripDismissed,
@@ -33,6 +34,7 @@ import {
   type WayToStart,
   type WorkingMode,
 } from '../../lib/starters';
+import { COMING_IN_BUILD } from '../../lib/nav';
 import { Tag } from '../ui/primitives';
 import { ComposerBox } from '../composer/ComposerBox';
 import { ToolIcons } from '../composer/ToolIcon';
@@ -64,7 +66,7 @@ export type HomeScreenProps = {
 };
 
 export const HOME_CSS = `
-.fs-home { width: 100%; max-width: var(--fs-home-box); margin: 0 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--fs-space-lg); padding: var(--fs-space-xl) var(--fs-space-xs) var(--fs-space-xxl); position: relative; border-radius: var(--fs-radius-panel); background: radial-gradient(circle at 100% 100%, var(--fs-accent-soft), transparent 62%); }
+.fs-home { width: 100%; max-width: var(--fs-home-box); margin: 0 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--fs-space-lg); padding: var(--fs-space-xl) var(--fs-space-xs) var(--fs-space-xxl); position: relative; background: radial-gradient(circle at 80% 90%, var(--fs-accent-soft), transparent 55%); }
 .fs-home-heading { margin: 0; text-align: center; font-size: var(--fs-text-home); line-height: 1.15; font-weight: 700; overflow-wrap: anywhere; }
 .fs-home-first-campaign { margin: 0; text-align: center; font-size: var(--fs-text-body); color: var(--fs-ink); overflow-wrap: anywhere; }
 .fs-home-strip { display: flex; align-items: center; justify-content: space-between; gap: var(--fs-space-sm); flex-wrap: wrap; min-width: 0; padding: var(--fs-space-sm) var(--fs-space-md); border: 1px solid var(--fs-line); border-radius: var(--fs-radius-small); background-color: var(--fs-panel-raised); color: var(--fs-ink-muted); font-size: var(--fs-text-label); overflow-wrap: anywhere; }
@@ -86,7 +88,9 @@ export const HOME_CSS = `
 .fs-starter-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--fs-space-xs); width: 100%; min-width: 0; min-height: 132px; text-align: left; padding: var(--fs-space-md); background-color: var(--fs-panel); border: 1px solid var(--fs-line); border-radius: var(--fs-radius-small); color: var(--fs-ink); overflow-wrap: anywhere; transition: border-color var(--fs-motion-fast), background-color var(--fs-motion-fast); }
 .fs-starter-card:hover { border-color: var(--fs-accent); background-color: var(--fs-panel-raised); }
 .fs-card-blocked { border-style: dashed; }
-.fs-starter-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--fs-space-xs); flex-wrap: wrap; width: 100%; min-width: 0; }
+.fs-card-disabled { color: var(--fs-ink-muted); opacity: 0.55; cursor: not-allowed; }
+.fs-card-disabled .fs-coming { margin-left: 0; white-space: normal; }
+.fs-starter-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--fs-space-xs); flex-wrap: nowrap; width: 100%; min-width: 0; min-height: 22px; }
 .fs-starter-title { font-size: var(--fs-text-body); font-weight: 600; color: var(--fs-ink); overflow-wrap: anywhere; max-width: 100%; }
 .fs-starter-line { font-size: var(--fs-text-label); color: var(--fs-ink-muted); overflow-wrap: anywhere; max-width: 100%; }
 .fs-card-note { margin: 0; padding: 0 var(--fs-space-xs); font-size: var(--fs-text-label); color: var(--fs-ink-muted); overflow-wrap: anywhere; }
@@ -95,7 +99,7 @@ export const HOME_CSS = `
 .fs-home .fs-slot { min-width: 0; }
 @media (max-width: 767px) {
   .fs-home { gap: var(--fs-space-md); padding: var(--fs-space-md) 0 var(--fs-space-xl); }
-  .fs-home-cards, .fs-home-ways { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--fs-space-sm); }
+  .fs-home-cards, .fs-home-ways { grid-template-columns: minmax(0, 1fr); gap: var(--fs-space-sm); }
   .fs-starter-card { padding: var(--fs-space-sm); min-height: 120px; }
 }
 `;
@@ -103,10 +107,12 @@ export const HOME_CSS = `
 function StarterCard({
   starter,
   linkedTools,
+  connectionsReady,
   onSelect,
 }: {
   starter: Starter;
   linkedTools: LinkedTools;
+  connectionsReady: boolean;
   onSelect: () => void;
 }) {
   const blocked = starterBlocked(starter, linkedTools);
@@ -124,9 +130,16 @@ function StarterCard({
   if (blocked) {
     return (
       <div role="listitem">
-        <a className="fs-starter-card fs-card-blocked" href={CONNECTIONS_HREF}>
-          {body}
-        </a>
+        {connectionsReady ? (
+          <a className="fs-starter-card fs-card-blocked" href={CONNECTIONS_HREF}>
+            {body}
+          </a>
+        ) : (
+          <span className="fs-starter-card fs-card-blocked fs-card-disabled" aria-disabled="true">
+            {body}
+            <span className="fs-coming">{COMING_IN_BUILD}</span>
+          </span>
+        )}
       </div>
     );
   }
@@ -142,10 +155,12 @@ function StarterCard({
 function WayCard({
   way,
   linkedTools,
+  connectionsReady,
   onSelect,
 }: {
   way: WayToStart;
   linkedTools: LinkedTools;
+  connectionsReady: boolean;
   onSelect: () => void;
 }) {
   const blocked = wayBlocked(way, linkedTools);
@@ -163,9 +178,16 @@ function WayCard({
   if (blocked) {
     return (
       <div className="fs-way-wrap" role="listitem">
-        <a className="fs-starter-card fs-card-blocked" href={CONNECTIONS_HREF}>
-          {body}
-        </a>
+        {connectionsReady ? (
+          <a className="fs-starter-card fs-card-blocked" href={CONNECTIONS_HREF}>
+            {body}
+          </a>
+        ) : (
+          <span className="fs-starter-card fs-card-blocked fs-card-disabled" aria-disabled="true">
+            {body}
+            <span className="fs-coming">{COMING_IN_BUILD}</span>
+          </span>
+        )}
         {way.requires_tool === 'figma' ? (
           <p className="fs-card-note">{FIGMA_ATTACH_NOTE}</p>
         ) : null}
@@ -206,6 +228,7 @@ export function HomeScreen({
   );
   const starter = selectedStarter(state);
   const pageStarters = startersOnPage(state.page);
+  const connectionsReady = brainFolded();
 
   useEffect(() => {
     if (state.strip_dismissed) return;
@@ -326,6 +349,7 @@ export function HomeScreen({
                 key={way.id}
                 way={way}
                 linkedTools={linked_tools}
+                connectionsReady={connectionsReady}
                 onSelect={() => dispatch({ type: 'select_way', id: way.id })}
               />
             ))}
@@ -337,6 +361,7 @@ export function HomeScreen({
                 key={card.id}
                 starter={card}
                 linkedTools={linked_tools}
+                connectionsReady={connectionsReady}
                 onSelect={() => dispatch({ type: 'select_starter', id: card.id })}
               />
             ))}
