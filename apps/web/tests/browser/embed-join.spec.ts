@@ -52,6 +52,8 @@ test('JOINS1: screens open and stay signed in inside the Command Center frame', 
       await route.fulfill({ status: 401, json: { ok: false } });
     }
   });
+  // The local server has no database: this company simply has no records yet.
+  await page.route(`${APP}/api/records?*`, (route) => route.fulfill({ json: { ok: true, alerts: [], ideas: [] } }));
   // No box is paired on the local server, so its frame rule names nobody.
   await page.route(`${APP}/embed`, async (route) => {
     const response = await route.fetch();
