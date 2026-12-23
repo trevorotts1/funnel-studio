@@ -698,6 +698,8 @@ export type SignInWindowHandleSnapshot = {
   closed: boolean;
   screenshot?: string | null;
   message?: string | null;
+  // Time since the last key or click through any server process.
+  idle_seconds?: number;
 };
 
 export type SignInWindowHandle = {
@@ -708,7 +710,11 @@ export type SignInWindowHandle = {
   close(reason?: string): Promise<void>;
 };
 
-export type SignInWindowStarter = (request: SignInWindowStartRequest) => Promise<SignInWindowHandle>;
+export type SignInWindowStarter = {
+  (request: SignInWindowStartRequest): Promise<SignInWindowHandle>;
+  // Finds this company's open window when another server process started it.
+  attach?(companyId: string, windowId: string): Promise<SignInWindowHandle | null>;
+};
 
 export type SignInWindowView = {
   window_id: string;
@@ -760,12 +766,15 @@ export function signInAllowedHosts(signInUrl: string | null | undefined): string
   return [host];
 }
 
+// The sandbox's own end, for a window nobody polls any more; an idle window is
+// closed by the ten-minute rule long before it.
+// shortcut: a sign-in still going after 30 minutes is cut off, extend the sandbox if owners ever need longer.
+export const CAF_SIGNIN_HARD_LIMIT_MS = 30 * 60 * 1000;
+
 type WindowEntry = {
   window_id: string;
   company_id: string;
-  owner_id: string;
   handle: SignInWindowHandle;
-  startedAtMs: number;
   lastActivityMs: number;
 };
 
@@ -795,8 +804,15 @@ export class CafSignInManager {
     return Math.round(this.idleLimitMs / 1000);
   }
 
-  private entryFor(companyId: string, windowId: string): WindowEntry {
-    const entry = this.entries.get(windowId);
+  private async entryFor(companyId: string, windowId: string): Promise<WindowEntry> {
+    let entry = this.entries.get(windowId);
+    if (!entry) {
+      const handle = await this.starter?.attach?.(companyId, windowId);
+      if (handle) {
+        entry = { window_id: windowId, company_id: companyId, handle, lastActivityMs: this.clock() };
+        this.entries.set(windowId, entry);
+      }
+    }
     if (!entry || entry.company_id !== companyId) {
       throw new CafRefusal('window_not_found', 'That sign-in window is not open for this company.', 404);
     }
@@ -816,8 +832,15 @@ export class CafSignInManager {
   async start(companyId: string, ownerId: string): Promise<SignInWindowStart> {
     idSchema.parse(companyId);
     idSchema.parse(ownerId);
-    if (this.openWindowFor(companyId)) {
-      throw new CafRefusal('window_already_open', 'A sign-in window is already open for this company.', 409);
+    const open = this.openWindowFor(companyId);
+    if (open) {
+      // It may have ended through another server process, or been left idle.
+      const ended = this.starter?.attach && !(await this.starter.attach(companyId, open.window_id));
+      if (!ended && !(await this.isIdle(open))) {
+        throw new CafRefusal('window_already_open', 'A sign-in window is already open for this company.', 409);
+      }
+      await open.handle.close(ended ? 'ended' : 'idle').catch(() => undefined);
+      this.entries.delete(open.window_id);
     }
     if (!this.starter) {
       throw new CafRefusal('signin_unavailable', CAF_SIGNIN_START_UNAVAILABLE, 503);
@@ -828,7 +851,7 @@ export class CafSignInManager {
       purpose: 'sign_in',
       company_id: companyId,
       window_id: windowId,
-      timeout_ms: this.idleLimitMs,
+      timeout_ms: CAF_SIGNIN_HARD_LIMIT_MS,
       persistent: false,
       allowed_hosts: allowedHosts,
       env: {},
@@ -841,14 +864,11 @@ export class CafSignInManager {
       if (error instanceof CafRefusal) throw error;
       throw new CafRefusal('signin_unavailable', CAF_SIGNIN_START_UNAVAILABLE, 503);
     }
-    const nowMs = this.clock();
     this.entries.set(windowId, {
       window_id: windowId,
       company_id: companyId,
-      owner_id: ownerId,
       handle,
-      startedAtMs: nowMs,
-      lastActivityMs: nowMs,
+      lastActivityMs: this.clock(),
     });
     return { window_id: windowId, plain_line: CAF_SIGNIN_PLAIN_LINE, idle_limit_seconds: this.idleSeconds() };
   }
@@ -872,8 +892,9 @@ export class CafSignInManager {
   }
 
   async poll(companyId: string, windowId: string): Promise<SignInWindowView> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     const snapshot = await entry.handle.poll();
+    this.syncActivity(entry, snapshot);
     if (snapshot.done) {
       const token = await entry.handle.takeToken();
       if (token) await this.store.storeSignInToken(companyId, token);
@@ -911,8 +932,22 @@ export class CafSignInManager {
     return this.view(entry, snapshot);
   }
 
+  // Keys and polls can land on different server processes: the sandbox's own
+  // idle time wins over what this process saw.
+  private syncActivity(entry: WindowEntry, snapshot: SignInWindowHandleSnapshot): void {
+    if (snapshot.idle_seconds !== undefined) entry.lastActivityMs = this.clock() - snapshot.idle_seconds * 1000;
+  }
+
+  private async isIdle(entry: WindowEntry): Promise<boolean> {
+    const expired = () => idleExpired(entry.lastActivityMs, this.clock(), this.idleLimitMs);
+    if (!expired()) return false;
+    const snapshot = await entry.handle.poll();
+    this.syncActivity(entry, snapshot);
+    return !snapshot.done && expired();
+  }
+
   private async assertActive(entry: WindowEntry): Promise<void> {
-    if (idleExpired(entry.lastActivityMs, this.clock(), this.idleLimitMs)) {
+    if (await this.isIdle(entry)) {
       await entry.handle.close('idle').catch(() => undefined);
       this.entries.delete(entry.window_id);
       throw new CafRefusal('window_expired', CAF_SIGNIN_IDLE_LINE, 410);
@@ -921,7 +956,7 @@ export class CafSignInManager {
 
   // Forward one typed key to the sandbox's browser. Nothing else sees it.
   async sendKey(companyId: string, windowId: string, key: string): Promise<{ window_id: string; plain_line: string }> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     await this.assertActive(entry);
     if (typeof key !== 'string' || key.length < 1 || key.length > 64 || key.includes('\0')) {
       throw new CafRefusal('bad_key', 'A typed key is one short string.', 400);
@@ -937,7 +972,7 @@ export class CafSignInManager {
     x: number,
     y: number,
   ): Promise<{ window_id: string; plain_line: string }> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     await this.assertActive(entry);
     for (const value of [x, y]) {
       if (!Number.isInteger(value) || value < 0 || value > 100000) {
@@ -950,7 +985,7 @@ export class CafSignInManager {
   }
 
   async close(companyId: string, windowId: string, reason = 'owner'): Promise<SignInWindowView> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     await entry.handle.close(reason).catch(() => undefined);
     this.entries.delete(windowId);
     return {

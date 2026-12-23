@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
 import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
+import { text } from 'node:stream/consumers';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ import {
   CAF_NEEDS_SIGN_IN_LINE,
   CAF_NOT_LINKED_LINE,
   CAF_SECRET_NAMES,
+  CAF_SIGNIN_HARD_LIMIT_MS,
   CAF_SKILL6_ENV_NAMES,
   CAF_SIGNIN_IDLE_MS,
   CAF_SIGNIN_IDLE_SECONDS,
@@ -40,9 +42,9 @@ import {
   type SignInWindowStartRequest,
 } from '../../src/lib/caf-link';
 import {
-  SANDBOX_SIGNIN_BROWSER_SOURCE,
   SIGNIN_SANDBOX_DRIVER_PATH,
-  SIGNIN_SANDBOX_WORK_DIR,
+  SIGNIN_SCREENSHOT_PATH,
+  SIGNIN_TOKEN_PATH,
   createSandboxSignInStarter,
 } from '../../src/app/api/caf-link/sandbox-starter';
 import type {
@@ -501,8 +503,8 @@ test('F104-A3: typed keys go only to the sandbox browser, and the window starts 
   const startRequest = h.starts[0];
   assert.equal(startRequest.purpose, 'sign_in');
   assert.equal(startRequest.persistent, false, 'saved copies off on the start call');
-  assert.equal(startRequest.timeout_ms, CAF_SIGNIN_IDLE_MS);
-  assert.equal(startRequest.timeout_ms, 600_000);
+  assert.equal(startRequest.timeout_ms, CAF_SIGNIN_HARD_LIMIT_MS);
+  assert.ok(CAF_SIGNIN_HARD_LIMIT_MS > CAF_SIGNIN_IDLE_MS, 'the idle rule closes the window, not the sandbox limit');
   assert.deepEqual(startRequest.allowed_hosts, ['caf-signin.example.test']);
   assert.deepEqual(startRequest.env, {}, 'no stored value enters the sign-in sandbox');
   assert.equal(startRequest.company_id, COMPANY_A);
@@ -1061,6 +1063,7 @@ class SignInStandInSandbox implements SandboxLike {
   readonly files = new Map<string, Buffer>();
   readonly dirs: string[] = [];
   readonly commands: SandboxRunCommandParams[] = [];
+  readonly outputs: string[] = [];
   stopCalls = 0;
 
   constructor(private readonly answer: DriverBehaviour) {}
@@ -1079,6 +1082,7 @@ class SignInStandInSandbox implements SandboxLike {
     this.commands.push(params);
     const args = params.args ?? [];
     const out = this.answer(args[1] ?? '', args, this);
+    this.outputs.push(out.stdout);
     return { exitCode: out.exitCode, stdout: async () => out.stdout, stderr: async () => '' };
   }
 
@@ -1117,7 +1121,7 @@ function signInStartRequest(overrides: Partial<SignInWindowStartRequest> = {}): 
   return {
     purpose: 'sign_in',
     company_id: COMPANY_A,
-    window_id: 'win_cf7_1',
+    window_id: 'win_00000000000000c1',
     timeout_ms: CAF_SIGNIN_IDLE_MS,
     persistent: false,
     allowed_hosts: ['caf-signin.example.test'],
@@ -1132,9 +1136,10 @@ function isSigninUnavailable(error: unknown): boolean {
 }
 
 test('CF-7: the production starter starts one F101 sign-in sandbox and drives the browser driver', async () => {
-  const browserPy = readFileSync(join(repoRoot, 'engine/host/signin_window/browser.py'), 'utf8');
-  assert.equal(SANDBOX_SIGNIN_BROWSER_SOURCE, browserPy, 'the written driver is engine/host/signin_window/browser.py');
-  const screenPath = `${SIGNIN_SANDBOX_WORK_DIR}/screen.png`;
+  assert.ok(
+    readFileSync(join(repoRoot, SIGNIN_SANDBOX_DRIVER_PATH.replace('/opt/ufa/', '')), 'utf8').length > 0,
+    'the worker image carries the driver',
+  );
   const h = makeSignInSandboxFactory();
   const signInUrl = 'https://caf-signin.example.test/sign-in';
   const supabaseUrl = 'https://project.supabase.example';
@@ -1146,6 +1151,7 @@ test('CF-7: the production starter starts one F101 sign-in sandbox and drives th
     signInStartRequest({ allowed_hosts: ['other.example.test'] }),
     signInStartRequest({ allowed_hosts: ['caf-signin.example.test', 'other.example.test'] }),
     signInStartRequest({ env: { GOHIGHLEVEL_API_KEY: 'x' } }),
+    signInStartRequest({ window_id: 'not_a_window' }),
   ]) {
     await assert.rejects(() => starter(bad), isSigninUnavailable);
   }
@@ -1166,10 +1172,13 @@ test('CF-7: the production starter starts one F101 sign-in sandbox and drives th
   h.setAnswer((command, _args, sandbox) => {
     if (command === 'state') {
       if (signedIn) return { exitCode: 0, stdout: '{"ok":true,"signed_in":true}\n' };
-      sandbox.files.set(screenPath, screen);
+      sandbox.files.set(SIGNIN_SCREENSHOT_PATH, screen);
       return { exitCode: 0, stdout: '{"ok":true,"signed_in":false}\n' };
     }
-    if (command === 'token') return { exitCode: 0, stdout: `${JSON.stringify({ ok: true, token: plantedToken })}\n` };
+    if (command === 'token') {
+      sandbox.files.set(SIGNIN_TOKEN_PATH, Buffer.from(plantedToken));
+      return { exitCode: 0, stdout: '{"ok":true}\n' };
+    }
     if (command === 'launch' || command === 'key' || command === 'click' || command === 'close') {
       return { exitCode: 0, stdout: '{"ok":true}\n' };
     }
@@ -1186,18 +1195,23 @@ test('CF-7: the production starter starts one F101 sign-in sandbox and drives th
     assert.equal(created.env, undefined, 'no stored value enters the sign-in sandbox');
     assert.equal(created.tags?.purpose, 'sign_in');
     const policy = created.networkPolicy as unknown as { allow: Record<string, unknown[]> };
-    assert.deepEqual(Object.keys(policy.allow).sort(), ['caf-signin.example.test', 'project.supabase.example']);
-    assert.deepEqual(sandbox.dirs, [SIGNIN_SANDBOX_WORK_DIR]);
-    assert.equal(sandbox.files.get(SIGNIN_SANDBOX_DRIVER_PATH)?.toString('utf8'), browserPy);
+    assert.deepEqual(Object.keys(policy.allow).sort(), [
+      '*.leadconnectorhq.com',
+      'caf-signin.example.test',
+      'identitytoolkit.googleapis.com',
+      'project.supabase.example',
+      'securetoken.googleapis.com',
+    ]);
     assert.equal(sandbox.commands[0].cmd, 'python3');
     assert.deepEqual(sandbox.commands[0].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'launch', signInUrl]);
 
-    // Typed keys and clicks cross only the driver command; no key is written to a file.
+    // Vercel records a command's arguments, so a typed key crosses on stdin; no key is written to a file.
     await handle.sendKey(PLANTED_KEY);
     await handle.sendClick(120, 240);
-    assert.deepEqual(sandbox.commands[1].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'key', PLANTED_KEY]);
+    assert.deepEqual(sandbox.commands[1].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'key']);
+    assert.ok(sandbox.commands[1].stdin);
+    assert.equal(await text(sandbox.commands[1].stdin), PLANTED_KEY);
     assert.deepEqual(sandbox.commands[2].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'click', '120', '240']);
-    assert.equal(sandbox.files.get(SIGNIN_SANDBOX_DRIVER_PATH)?.toString('utf8')?.includes(PLANTED_KEY), false);
     assert.equal([...sandbox.files.values()].some((value) => value.toString('utf8').includes(PLANTED_KEY)), false);
 
     const open = await handle.poll();
@@ -1212,6 +1226,12 @@ test('CF-7: the production starter starts one F101 sign-in sandbox and drives th
     assert.equal(done.screenshot, null, 'no screen picture is kept once signed in');
     assert.equal(await handle.takeToken(), plantedToken);
     assert.equal(await handle.takeToken(), null, 'the token is taken once');
+    const recorded = JSON.stringify([
+      sandbox.commands.map(({ cmd, args, cwd, env }) => ({ cmd, args, cwd, env })),
+      sandbox.outputs,
+    ]);
+    assert.equal(recorded.includes(PLANTED_KEY), false, 'no command record holds a typed key');
+    assert.equal(recorded.includes(plantedToken), false, 'no command record holds the token');
 
     await handle.close('done');
     await handle.close('done');
@@ -1254,7 +1274,7 @@ test('CF-7: a sandbox whose browser driver fails is refused with 503 and destroy
   h.setAnswer((command) =>
     command === 'launch' ? { exitCode: 0, stdout: '{"ok":true}\n' } : { exitCode: 0, stdout: 'not json\n' },
   );
-  const handle = await starter(signInStartRequest({ window_id: 'win_cf7_2' }));
+  const handle = await starter(signInStartRequest({ window_id: 'win_00000000000000c2' }));
   try {
     await assert.rejects(
       () => handle.poll(),
@@ -1276,7 +1296,7 @@ test('CF-7: a sandbox command that rejects is refused with 503', async () => {
     if (command === 'launch') return { exitCode: 0, stdout: '{"ok":true}\n' };
     throw new Error('transport lost');
   });
-  const handle = await starter(signInStartRequest({ window_id: 'win_cf7_3' }));
+  const handle = await starter(signInStartRequest({ window_id: 'win_00000000000000c3' }));
   try {
     await assert.rejects(() => handle.sendKey('a'), isSigninUnavailable);
     await assert.rejects(() => handle.poll(), isSigninUnavailable);
@@ -1292,6 +1312,7 @@ test('CF-7: production route factory registers the sandbox starter before the fi
     'the starter is registered before the manager is built',
   );
   const host = globalThis as Record<PropertyKey, unknown>;
+  host.WebSocket ??= class {}; // Node 20 has none and the Supabase client asks for one
   const previousDeps = host[CAF_LINK_DEPS_SLOT];
   const previousStarter = currentSignInWindowStarter();
   const envNames = ['NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'CAF_SIGNIN_URL'] as const;
