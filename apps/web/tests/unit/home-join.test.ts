@@ -51,6 +51,9 @@ const verifier: SessionVerifier = {
   },
 };
 
+// Node 20 has no WebSocket and the Supabase client will not start without one.
+(globalThis as unknown as Json).WebSocket ??= class {};
+
 type Json = Record<string, unknown>;
 
 function creative(id: string, headline: string, image = true): Json {
