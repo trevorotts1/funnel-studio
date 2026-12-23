@@ -182,7 +182,7 @@ begin
     from pg_class c
     join pg_namespace n on n.oid = c.relnamespace
     where n.nspname = 'public' and c.relkind in ('r', 'p')
-    order by c.relname
+    order by c.oid
   loop
     select exists (
       select 1
@@ -243,6 +243,51 @@ begin
         end if;
       end loop;
     end loop;
+
+    -- (a) Where authenticated still has a write command, a RESTRICTIVE rule
+    -- must narrow it to owners and members (app_role()) or refuse it (false).
+    foreach v_cmd in array array['INSERT', 'UPDATE', 'DELETE'] loop
+      if has_table_privilege('authenticated'::name, format('public.%I', t.relname), v_cmd) then
+        v_ok := false;
+        for p in
+          select *
+          from pg_policies
+          where schemaname::text = 'public'
+            and tablename::text = t.relname::text
+            and permissive = 'RESTRICTIVE'
+            and (cmd = v_cmd or cmd = 'ALL')
+            and ('authenticated'::name = any(roles) or 'public'::name = any(roles))
+        loop
+          v_ok := v_ok or (
+            (v_cmd = 'DELETE' or coalesce(p.with_check, '') ~* 'app_role\(\)' or coalesce(p.with_check, '') ~* '^\s*\(?\s*false\s*\)?\s*$')
+            and (v_cmd = 'INSERT' or coalesce(p.qual, '') ~* 'app_role\(\)' or coalesce(p.qual, '') ~* '^\s*\(?\s*false\s*\)?\s*$')
+          );
+        end loop;
+        if not v_ok then
+          raise exception 'WALL FAIL: table % has no owner-or-member write rule for %', t.relname, v_cmd;
+        end if;
+      end if;
+    end loop;
+
+    -- (b) Every table has a worker rule, unless the worker has no privilege on
+    -- it and it is one of the five server-only ownership and sign-in tables.
+    select exists (
+      select 1
+      from pg_policies
+      where schemaname::text = 'public'
+        and tablename::text = t.relname::text
+        and 'worker'::name = any(roles)
+    ) into v_ok;
+    if not v_ok then
+      v_ok := t.relname::text = any(array['companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes'])
+        and not has_table_privilege('worker'::name, format('public.%I', t.relname), 'SELECT')
+        and not has_table_privilege('worker'::name, format('public.%I', t.relname), 'INSERT')
+        and not has_table_privilege('worker'::name, format('public.%I', t.relname), 'UPDATE')
+        and not has_table_privilege('worker'::name, format('public.%I', t.relname), 'DELETE');
+    end if;
+    if not v_ok then
+      raise exception 'WALL FAIL: table % has no worker rule', t.relname;
+    end if;
   end loop;
 
   -- Views: every view is made with security_invoker; materialized views cannot
@@ -332,6 +377,18 @@ insert into public.queued_messages (id, company_id, chat_id, text, request_key) 
   ('1000000c-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '10000004-1111-4000-8000-000000000001', 'Queued for company A', 'queue-company-a-000001'),
   ('1000000c-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '10000004-2222-4000-8000-000000000002', 'Queued for company B', 'queue-company-b-000001');
 
+insert into public.jobs (id, company_id, kind, request_key) values
+  ('1000000f-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'light', 'fixture-job-company-a-000001'),
+  ('1000000f-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', 'light', 'fixture-job-company-b-000001');
+
+insert into public.job_heartbeats (id, company_id, job_id, beat_at, lease_expires_at) values
+  ('10000010-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '1000000f-1111-4000-8000-000000000001', now(), now() + interval '1 minute'),
+  ('10000010-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '1000000f-2222-4000-8000-000000000002', now(), now() + interval '1 minute');
+
+insert into public.daily_usage (id, company_id, day) values
+  ('10000011-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', date '2026-12-20'),
+  ('10000011-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', date '2026-12-20');
+
 insert into public.approvals (id, company_id, approval_id, location_id, run_id, request, status) values
   ('1000000d-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'approval-a-1', 'location-a', 'run-a',
    '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Plan for company A","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb, 'pending'),
@@ -357,12 +414,15 @@ insert into wall_test.fixtures (table_name, pk_column, a_id, b_id) values
   ('answer_marks', 'id', '1000000a-1111-4000-8000-000000000001', '1000000a-2222-4000-8000-000000000002'),
   ('knowledge_files', 'id', '1000000b-1111-4000-8000-000000000001', '1000000b-2222-4000-8000-000000000002'),
   ('queued_messages', 'id', '1000000c-1111-4000-8000-000000000001', '1000000c-2222-4000-8000-000000000002'),
-  ('approvals', 'id', '1000000d-1111-4000-8000-000000000001', '1000000d-2222-4000-8000-000000000002');
+  ('approvals', 'id', '1000000d-1111-4000-8000-000000000001', '1000000d-2222-4000-8000-000000000002'),
+  ('jobs', 'id', '1000000f-1111-4000-8000-000000000001', '1000000f-2222-4000-8000-000000000002'),
+  ('job_heartbeats', 'id', '10000010-1111-4000-8000-000000000001', '10000010-2222-4000-8000-000000000002'),
+  ('daily_usage', 'id', '10000011-1111-4000-8000-000000000001', '10000011-2222-4000-8000-000000000002');
 
 -- Every table's cross-company insert attempt, with valid values for the target
 -- company and fresh unique keys where needed.
 create or replace function wall_test.cross_inserts(
-  p_other uuid, p_owner uuid, p_box uuid, p_chat uuid, p_turn uuid
+  p_other uuid, p_owner uuid, p_box uuid, p_chat uuid, p_turn uuid, p_job uuid
 ) returns text[]
 language sql immutable as $$
   select array[
@@ -380,7 +440,10 @@ language sql immutable as $$
     format($q$insert into public.answer_marks (id, company_id, turn_id, user_id, mark) values (gen_random_uuid(), %L::uuid, %L::uuid, gen_random_uuid(), 'up')$q$, p_other, p_turn),
     format($q$insert into public.knowledge_files (id, company_id, kind, file_name) values (gen_random_uuid(), %L::uuid, 'offer', 'cross-probe.pdf')$q$, p_other),
     format($q$insert into public.queued_messages (id, company_id, chat_id, text, request_key) values (gen_random_uuid(), %L::uuid, %L::uuid, 'Cross probe', 'cross-probe-queue-000001')$q$, p_other, p_chat),
-    format($q$insert into public.approvals (id, company_id, approval_id, location_id, run_id, request) values (gen_random_uuid(), %L::uuid, 'cross-probe-approval-000001', 'location-a', 'run-a', '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Cross probe","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb)$q$, p_other)
+    format($q$insert into public.approvals (id, company_id, approval_id, location_id, run_id, request) values (gen_random_uuid(), %L::uuid, 'cross-probe-approval-000001', 'location-a', 'run-a', '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Cross probe","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb)$q$, p_other),
+    format($q$insert into public.jobs (id, company_id, kind, request_key) values (gen_random_uuid(), %L::uuid, 'light', 'cross-probe-job-000001')$q$, p_other),
+    format($q$insert into public.job_heartbeats (id, company_id, job_id, beat_at, lease_expires_at) values (gen_random_uuid(), %L::uuid, %L::uuid, now(), now() + interval '1 minute')$q$, p_other, p_job),
+    format($q$insert into public.daily_usage (id, company_id, day) values (gen_random_uuid(), %L::uuid, date '2026-12-21')$q$, p_other)
   ];
 $$;
 
@@ -389,7 +452,7 @@ language sql immutable as $$
   select array[
     'companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes', 'chats', 'turns',
     'chat_campaign_links', 'dashboards', 'notes', 'screen_prefs', 'answer_marks', 'knowledge_files',
-    'queued_messages', 'approvals'
+    'queued_messages', 'approvals', 'jobs', 'job_heartbeats', 'daily_usage'
   ];
 $$;
 
@@ -411,6 +474,8 @@ declare
   v_chat_b constant uuid := '10000004-2222-4000-8000-000000000002';
   v_turn_a constant uuid := '10000005-1111-4000-8000-000000000001';
   v_turn_b constant uuid := '10000005-2222-4000-8000-000000000002';
+  v_job_a constant uuid := '1000000f-1111-4000-8000-000000000001';
+  v_job_b constant uuid := '1000000f-2222-4000-8000-000000000002';
   f record;
   v_count bigint;
   v_rows integer;
@@ -420,6 +485,7 @@ declare
   v_other_box uuid;
   v_other_chat uuid;
   v_other_turn uuid;
+  v_other_job uuid;
   v_inserts text[];
   v_labels text[];
   i integer;
@@ -428,6 +494,7 @@ begin
   v_other_box := case when p_other = v_a then v_box_a else v_box_b end;
   v_other_chat := case when p_other = v_a then v_chat_a else v_chat_b end;
   v_other_turn := case when p_other = v_a then v_turn_a else v_turn_b end;
+  v_other_job := case when p_other = v_a then v_job_a else v_job_b end;
 
   for f in select * from wall_test.fixtures order by table_name loop
     v_own_pk := case when p_me = v_a then f.a_id else f.b_id end;
@@ -438,12 +505,23 @@ begin
     execute format('select count(*) from public.%I where company_id = %L::uuid', f.table_name, p_other) into v_count;
     perform wall_test.require(v_count = 0, format('F94-A1 %s session reads %s row(s) of the other company in %s', p_label, v_count, f.table_name));
 
-    execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_own_pk);
-    get diagnostics v_rows = row_count;
-    perform wall_test.require(v_rows = 1, format('F94-A1 %s session updates its own row in %s (rows=%s)', p_label, f.table_name, v_rows));
-    execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_other_pk);
-    get diagnostics v_rows = row_count;
-    perform wall_test.require(v_rows = 0, format('F94-A1 %s session updates %s row(s) of the other company in %s', p_label, v_rows, f.table_name));
+    if has_table_privilege(format('public.%I', f.table_name), 'UPDATE') then
+      execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_own_pk);
+      get diagnostics v_rows = row_count;
+      perform wall_test.require(v_rows = 1, format('F94-A1 %s session updates its own row in %s (rows=%s)', p_label, f.table_name, v_rows));
+    else
+      perform wall_test.expect_refused(
+        format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_own_pk),
+        format('F94-A1 %s session updates its own row in %s', p_label, f.table_name)
+      );
+    end if;
+    begin
+      execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_other_pk);
+      get diagnostics v_rows = row_count;
+      perform wall_test.require(v_rows = 0, format('F94-A1 %s session updates %s row(s) of the other company in %s', p_label, v_rows, f.table_name));
+    exception when insufficient_privilege then
+      null;
+    end;
 
     begin
       execute format('delete from public.%I where %I = %L::uuid', f.table_name, f.pk_column, v_other_pk);
@@ -459,7 +537,7 @@ begin
     );
   end loop;
 
-  v_inserts := wall_test.cross_inserts(p_other, v_other_owner, v_other_box, v_other_chat, v_other_turn);
+  v_inserts := wall_test.cross_inserts(p_other, v_other_owner, v_other_box, v_other_chat, v_other_turn, v_other_job);
   v_labels := wall_test.table_labels();
   for i in 1..array_length(v_inserts, 1) loop
     perform wall_test.expect_refused(v_inserts[i], format('F94-A1 %s session inserts a %s row for the other company', p_label, v_labels[i]));
@@ -474,7 +552,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A1 %s session reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A1 %s session: 15 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
+  perform wall_test.ok(format('F94-A1 %s session: 18 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
 end;
 $$;
 
@@ -506,6 +584,7 @@ declare
   v_other_box uuid;
   v_other_chat uuid;
   v_other_turn uuid;
+  v_other_job uuid;
   v_note_id uuid;
   v_inserts text[];
   v_labels text[];
@@ -516,6 +595,7 @@ begin
   v_other_box := case when p_other = v_a then v_box_a else v_box_b end;
   v_other_chat := case when p_other = v_a then v_chat_a else v_chat_b end;
   v_other_turn := case when p_other = v_a then v_turn_a else v_turn_b end;
+  v_other_job := case when p_other = v_a then '1000000f-1111-4000-8000-000000000001'::uuid else '1000000f-2222-4000-8000-000000000002'::uuid end;
 
   for f in select * from wall_test.fixtures order by table_name loop
     v_own_pk := case when p_me = v_a then f.a_id else f.b_id end;
@@ -565,7 +645,7 @@ begin
   get diagnostics v_rows = row_count;
   perform wall_test.require(v_rows = 1, format('F94-A2 worker (%s) deletes its own note', p_label));
 
-  v_inserts := wall_test.cross_inserts(p_other, v_other_owner, v_other_box, v_other_chat, v_other_turn);
+  v_inserts := wall_test.cross_inserts(p_other, v_other_owner, v_other_box, v_other_chat, v_other_turn, v_other_job);
   v_labels := wall_test.table_labels();
   for i in 1..array_length(v_inserts, 1) loop
     perform wall_test.expect_refused(v_inserts[i], format('F94-A2 worker (%s) inserts a %s row for the other company', p_label, v_labels[i]));
@@ -580,7 +660,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A2 worker (%s) reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A2 worker (%s): 15 tables and 2 views, own rows written, other company refused', p_label));
+  perform wall_test.ok(format('F94-A2 worker (%s): 18 tables and 2 views, own rows written, other company refused', p_label));
 end;
 $$;
 
@@ -636,7 +716,7 @@ begin
     execute format('select count(*) from public.%I where company_id = %L::uuid', f.table_name, p_other) into v_count;
     perform wall_test.require(v_count = 0, format('F94-A4 chosen company session reads %s row(s) of the other company in %s', v_count, f.table_name));
   end loop;
-  perform wall_test.ok('F94-A4 session sees only its chosen company in 15 tables');
+  perform wall_test.ok('F94-A4 session sees only its chosen company in 18 tables');
 end;
 $$;
 
@@ -661,11 +741,40 @@ $$;
 -- 1. The real schema passes the audit before any probe.
 select wall_test.audit();
 do $$ begin perform wall_test.ok('F94-A3 schema audit: every table has company_id and row rules, every view uses security_invoker'); end $$;
+do $$
+declare t record;
+begin
+  for t in select tablename from pg_tables where schemaname = 'public' order by tablename loop
+    perform wall_test.require(
+      exists (select 1 from wall_test.fixtures where table_name = t.tablename),
+      format('table %s has no wall fixture', t.tablename)
+    );
+  end loop;
+  perform wall_test.ok('F94-A1 every public table has a line in wall_test.fixtures');
+end
+$$;
 
 -- 2. F94-A1: each company's signed-in session tries every table and view.
 select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
 set local role authenticated;
 select wall_test.check_sessions('11111111-1111-4111-8111-111111111111'::uuid, '22222222-2222-4222-8222-222222222222'::uuid, 'company A');
+do $$
+begin
+  perform wall_test.expect_refused(
+    $q$update public.companies set app_on = true where company_id = '11111111-1111-4111-8111-111111111111'::uuid$q$,
+    'F94 owner switches its own company app on in public.companies'
+  );
+  perform wall_test.expect_refused(
+    $q$insert into public.paired_boxes (company_id, public_key, box_address) values ('11111111-1111-4111-8111-111111111111'::uuid, 'owner-probe-public-key-000001', 'https://owner-probe.example.test')$q$,
+    'F94 owner pairs its own box in public.paired_boxes'
+  );
+  perform wall_test.expect_refused(
+    $q$delete from public.used_passes where company_id = '11111111-1111-4111-8111-111111111111'::uuid$q$,
+    'F94 owner deletes used passes from public.used_passes'
+  );
+  perform wall_test.ok('F94 owner session cannot switch the app on, pair a box or delete a used pass');
+end
+$$;
 reset role;
 
 select set_config('request.jwt.claims', wall_test.claims_json('22222222-2222-4222-8222-222222222222'::uuid, 'owner', 'b0000000-0000-4000-8000-000000000001'::uuid), true);
@@ -710,20 +819,23 @@ begin
     null;
   end;
   reset row_security;
-  -- A worker cannot become a stronger role or turn off triggers.
-  begin
-    execute 'set local role authenticated';
-    raise exception 'WALL FAIL: F94-A2 worker changed to authenticated';
-  exception when insufficient_privilege then
-    null;
-  end;
+  -- SET ROLE is checked against the session user, and this file runs as a
+  -- superuser, so it cannot be probed with SET ROLE here.
+  perform wall_test.require(
+    (select count(*) from pg_auth_members where member = 'worker'::regrole) = 0,
+    'F94-A2 worker is a member of no role, so it can become no other role'
+  );
+  perform wall_test.require(
+    not pg_has_role('worker', 'authenticated', 'MEMBER'),
+    'F94-A2 worker cannot become authenticated'
+  );
   begin
     execute 'set local session_replication_role = replica';
     raise exception 'WALL FAIL: F94-A2 worker set session_replication_role';
   exception when insufficient_privilege then
     null;
   end;
-  perform wall_test.ok('F94-A2 worker cannot skip row rules: row_security off, role change and replica mode all refused');
+  perform wall_test.ok('F94-A2 worker cannot skip row rules: row_security off and replica mode refused; worker can become no other role');
 end
 $$;
 reset role;
@@ -782,6 +894,31 @@ select wall_test.expect_audit_names(
   'drop table public.wall_probe_bad_check',
   'wall_probe_bad_check',
   'table whose insert or update rule lets a row change company'
+);
+select wall_test.expect_audit_names(
+  array[
+    'create table public.wall_probe_no_write_rule (id uuid primary key default gen_random_uuid(), company_id uuid not null)',
+    'alter table public.wall_probe_no_write_rule enable row level security',
+    'grant select, insert, update, delete on public.wall_probe_no_write_rule to authenticated',
+    'create policy probe_no_write_rule on public.wall_probe_no_write_rule for all to authenticated using (company_id = public.app_company_id()) with check (company_id = public.app_company_id())'
+  ],
+  'drop table public.wall_probe_no_write_rule',
+  'wall_probe_no_write_rule',
+  'table with the company rule but no owner-or-member write rule'
+);
+select wall_test.expect_audit_names(
+  array[
+    'create table public.wall_probe_no_worker_rule (id uuid primary key default gen_random_uuid(), company_id uuid not null)',
+    'alter table public.wall_probe_no_worker_rule enable row level security',
+    'grant select, insert, update, delete on public.wall_probe_no_worker_rule to authenticated',
+    'create policy probe_no_worker_rule on public.wall_probe_no_worker_rule for all to authenticated using (company_id = public.app_company_id()) with check (company_id = public.app_company_id())',
+    'create policy probe_no_worker_rule_insert on public.wall_probe_no_worker_rule as restrictive for insert to authenticated with check (public.app_role() in (''owner'', ''member''))',
+    'create policy probe_no_worker_rule_update on public.wall_probe_no_worker_rule as restrictive for update to authenticated using (public.app_role() in (''owner'', ''member'')) with check (public.app_role() in (''owner'', ''member''))',
+    'create policy probe_no_worker_rule_delete on public.wall_probe_no_worker_rule as restrictive for delete to authenticated using (public.app_role() in (''owner'', ''member''))'
+  ],
+  'drop table public.wall_probe_no_worker_rule',
+  'wall_probe_no_worker_rule',
+  'table with the company rule and write rules but no worker rule'
 );
 select wall_test.expect_audit_names(
   array['create view public.wall_probe_unsafe_view as select company_id from public.chats'],
@@ -968,6 +1105,11 @@ begin
   perform wall_test.require(v_status = 'pending', 'F94-A5 member leaves the approval pending');
 
   perform wall_test.expect_refused(
+    $q$update public.memberships set role = 'owner' where user_id = 'a0000000-0000-4000-8000-000000000002'::uuid$q$,
+    'F94-A5 member promotes itself to owner in public.memberships'
+  );
+
+  perform wall_test.expect_refused(
     $q$insert into public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in) values ('11111111-1111-4111-8111-111111111111'::uuid, 'approval-member-decide', 'location-a', 'run-a', '{"kind":"plan_build"}'::jsonb, 'approved', '{"kind":"owner","id":"member_should_not"}'::jsonb, now(), 'app')$q$,
     'F94-A5 member inserts an already-decided approval'
   );
@@ -980,6 +1122,34 @@ end
 $$;
 reset role;
 release savepoint a5_member;
+
+-- Supabase grants new tables in public to authenticated by default, so the
+-- rules must refuse even when the write privilege is present.
+savepoint default_grants;
+grant insert, update, delete on public.companies, public.memberships to authenticated;
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'member', 'a0000000-0000-4000-8000-000000000002'::uuid), true);
+set local role authenticated;
+do $$
+declare v_rows integer;
+begin
+  update public.memberships set role = 'owner' where user_id = 'a0000000-0000-4000-8000-000000000002'::uuid;
+  get diagnostics v_rows = row_count;
+  perform wall_test.require(v_rows = 0, format('F94-A5 member promotes itself to owner in public.memberships with default grants (rows=%s)', v_rows));
+end
+$$;
+reset role;
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
+set local role authenticated;
+do $$
+declare v_rows integer;
+begin
+  update public.companies set app_on = true where company_id = '11111111-1111-4111-8111-111111111111'::uuid;
+  get diagnostics v_rows = row_count;
+  perform wall_test.require(v_rows = 0, format('F94 owner switches its own company app on in public.companies with default grants (rows=%s)', v_rows));
+end
+$$;
+reset role;
+rollback to savepoint default_grants;
 
 savepoint a5_support;
 select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'support', 'd0000000-0000-4000-8000-000000000001'::uuid), true);
@@ -1010,6 +1180,10 @@ begin
   perform wall_test.expect_refused(
     $q$insert into public.notes (company_id, scope, text, author_id) values ('11111111-1111-4111-8111-111111111111'::uuid, 'company', 'Support write', 'd0000000-0000-4000-8000-000000000001'::uuid)$q$,
     'F94-A5 support inserts a note (support is read only on every table)'
+  );
+  perform wall_test.expect_refused(
+    $q$insert into public.jobs (company_id, kind, request_key) values ('11111111-1111-4111-8111-111111111111'::uuid, 'light', 'support-job-000001')$q$,
+    'F94-A5 support inserts a job in public.jobs (support is read only on jobs too)'
   );
   perform wall_test.expect_refused(
     $q$delete from public.approvals where id = '1000000d-1111-4000-8000-000000000003'::uuid$q$,
@@ -1143,6 +1317,12 @@ begin
   perform wall_test.require((select count(*) from public.knowledge_files) = 2, 'F94-A1 knowledge_files row count unchanged at 2');
   perform wall_test.require((select count(*) from public.queued_messages) = 2, 'F94-A1 queued_messages row count unchanged at 2');
   perform wall_test.require((select count(*) from public.approvals) = 6, 'F94-A1 approvals row count is 6 (4 fixtures, 1 member ask, 1 worker ask)');
+  perform wall_test.require((select count(*) from public.jobs) = 2, 'F94-A1 jobs row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.job_heartbeats) = 2, 'F94-A1 job_heartbeats row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.daily_usage) = 2, 'F94-A1 daily_usage row count unchanged at 2');
+
+  perform wall_test.require((select app_on from public.companies where company_id = '11111111-1111-4111-8111-111111111111'::uuid) = false, 'F94 company A app stays off');
+  perform wall_test.require((select role from public.memberships where user_id = 'a0000000-0000-4000-8000-000000000002'::uuid) = 'member', 'F94-A5 member role stays member');
 
   select status into v_status from public.approvals where id = '1000000d-1111-4000-8000-000000000001'::uuid;
   perform wall_test.require(v_status = 'pending', 'F94-A5 approval A-1 is still pending');
