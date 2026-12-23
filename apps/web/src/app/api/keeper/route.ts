@@ -46,6 +46,8 @@ export function createKeeperHandler(
   };
 }
 
+export const GET = POST;
+
 export async function POST(request: Request): Promise<Response> {
   const token = process.env.CRON_SECRET ?? '';
   if (!isVercelScheduler(request, token)) {

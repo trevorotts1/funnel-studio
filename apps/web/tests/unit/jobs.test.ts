@@ -32,7 +32,7 @@ import {
   type KeeperDeps,
   type TimedEngineSchedule,
 } from '../../src/lib/jobs';
-import { createKeeperHandler, isVercelScheduler } from '../../src/app/api/keeper/route';
+import { GET, POST, createKeeperHandler, isVercelScheduler } from '../../src/app/api/keeper/route';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -125,8 +125,9 @@ async function seedRunning(
 function schedulerRequest(
   headers: Record<string, string>,
   url = 'https://studio.example.test/api/keeper',
+  method = 'POST',
 ): Request {
-  return new Request(url, { method: 'POST', headers });
+  return new Request(url, { method, headers });
 }
 
 // ---------------------------------------------------------------------------
@@ -493,6 +494,44 @@ test('F98-A6: only Vercel scheduler requests with the cron secret can run the ke
   const result = (await allowed.json()) as { status: string; started: Array<{ job_id: string }> };
   assert.equal(result.status, 'ok');
   assert.equal(runs, 1, 'the scheduler ran the keeper once');
+  assert.deepEqual(result.started.map((entry) => entry.job_id), [job.job_id]);
+});
+
+test('F98-A6: Vercel Cron GET requests run the keeper once and other GET callers are refused', async () => {
+  assert.equal(GET, POST, 'the route exports GET alongside POST using the same keeper handler');
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedQueued(store, A, 'light', 'req_f98_auth_get', 0);
+  let runs = 0;
+  const deps = keeper(store, async () => {
+    runs += 1;
+    return { state: 'done' };
+  });
+  const token = 'cron_secret_test_f98';
+  const handler = createKeeperHandler(deps, { schedulerToken: token });
+  const url = 'https://studio.example.test/api/keeper';
+
+  const badRequests: Array<[string, Request]> = [
+    ['no headers', schedulerRequest({}, url, 'GET')],
+    ['wrong bearer', schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer not-the-secret' }, url, 'GET')],
+    ['bearer only, no scheduler header', schedulerRequest({ authorization: `Bearer ${token}` }, url, 'GET')],
+  ];
+  for (const [label, request] of badRequests) {
+    const response = await handler(request);
+    assert.equal(response.status, 401, `${label} is refused`);
+    const body = (await response.json()) as { error: string };
+    assert.equal(body.error, 'unauthorized');
+  }
+  const refused = await GET(schedulerRequest({}, url, 'GET'));
+  assert.equal(refused.status, 401, 'the exported GET route refuses other callers');
+  assert.equal(runs, 0, 'no refused GET caller ran the keeper');
+
+  const allowed = await handler(
+    schedulerRequest({ 'x-vercel-cron': '1', authorization: `Bearer ${token}` }, url, 'GET'),
+  );
+  assert.equal(allowed.status, 200);
+  const result = (await allowed.json()) as { status: string; started: Array<{ job_id: string }> };
+  assert.equal(result.status, 'ok');
+  assert.equal(runs, 1, 'the GET scheduler request ran the keeper once');
   assert.deepEqual(result.started.map((entry) => entry.job_id), [job.job_id]);
 });
 
