@@ -124,6 +124,8 @@ the company's record returned by `/api/session`; never from a box, a cookie or a
 browser value (`appIsOn` accepts only the boolean `true`). A box flag or a string
 is ignored and a malformed record is treated as signed out.
 
+Set `FUNNEL_STUDIO_PAUSED` to `1` in Vercel to stop all new jobs; remove it to carry on.
+
 ## Two frames, one app
 
 - **Inside Command Center's frame** the app sets and reads no cookie. The

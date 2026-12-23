@@ -168,6 +168,74 @@ test('F98-A1: two keepers at the same moment start one job once', async () => {
   assert.equal(toJobState(final).state, 'done');
 });
 
+test('F98-A1: two keepers at the same moment start one heavy job per company', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const first = await seedQueued(store, A, 'heavy', 'req_f98_two_heavy_1', 0);
+  const second = await seedQueued(store, A, 'heavy', 'req_f98_two_heavy_2', 1);
+  let activeForA = 0;
+  let maxActiveForA = 0;
+  const runner: JobRunner = async () => {
+    activeForA += 1;
+    maxActiveForA = Math.max(maxActiveForA, activeForA);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 15));
+    activeForA -= 1;
+    return { state: 'running' };
+  };
+
+  const [run1, run2] = await Promise.all([
+    keeperRun(keeper(store, runner, {}, 1)),
+    keeperRun(keeper(store, runner, {}, 1)),
+  ]);
+
+  assert.ok(maxActiveForA <= 1, `at most one heavy job active for company A (was ${maxActiveForA})`);
+  const started = [...run1.started, ...run2.started];
+  assert.equal(started.length, 1, 'only one of the two keepers started a heavy job');
+  assert.equal(started[0].job_id, first.job_id, 'the first queued heavy job started');
+  const one = (await store.getJob(first.job_id)) as JobRow;
+  const other = (await store.getJob(second.job_id)) as JobRow;
+  assert.ok(one.state === 'running' || one.state === 'done', `the first heavy job ran (state=${one.state})`);
+  assert.equal(other.state, 'queued', 'the second heavy job stayed queued');
+  assert.equal(other.reason, REASON_FIRST_HEAVY);
+  assert.equal(other.reason, 'waiting for the first to finish');
+  assert.equal(other.attempts, 0, 'the second heavy job was never claimed');
+  assert.equal(one.attempts, 1, 'the first heavy job was claimed once');
+});
+
+test('F98-A1: two keepers at once never put more than ten heavy jobs running across companies', async () => {
+  const companyIds = Array.from({ length: 11 }, (_, index) => `company_demo_cap_${index + 1}`);
+  const store = createInMemoryJobStore({
+    companies: companyIds.map((companyId) => ({ company_id: companyId, app_on: false })),
+  });
+  for (let index = 0; index < companyIds.length; index += 1) {
+    await seedQueued(store, companyIds[index], 'heavy', 'req_f98_cap_many', index);
+  }
+  let active = 0;
+  let maxActive = 0;
+  const runner: JobRunner = async () => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 15));
+    active -= 1;
+    return { state: 'running' };
+  };
+
+  const [run1, run2] = await Promise.all([
+    keeperRun(keeper(store, runner, {}, 1)),
+    keeperRun(keeper(store, runner, {}, 1)),
+  ]);
+
+  assert.ok(maxActive <= DEFAULT_GLOBAL_SANDBOX_CAP, `never more than ten heavy jobs active (was ${maxActive})`);
+  const started = [...run1.started, ...run2.started];
+  assert.ok(started.length >= 1, 'the keepers started some heavy jobs');
+  assert.ok(started.length <= DEFAULT_GLOBAL_SANDBOX_CAP, `at most ten heavy jobs started (was ${started.length})`);
+  const running = await store.listJobs({ states: ['running'], kind: 'heavy' });
+  assert.ok(running.length <= DEFAULT_GLOBAL_SANDBOX_CAP, `at most ten heavy rows running (was ${running.length})`);
+  assert.equal(running.length, started.length, 'every started heavy job is running');
+  const queued = await store.listJobs({ states: ['queued'], kind: 'heavy' });
+  assert.ok(queued.length >= 1, 'at least one heavy job waited');
+  for (const job of queued) assert.equal(job.reason, REASON_FREE_BUILDER);
+});
+
 // ---------------------------------------------------------------------------
 // F98-A2 — a job whose heartbeat stopped is taken back within two keeper runs
 // and carried on from stored Results; no finished step runs twice.
@@ -445,6 +513,28 @@ test('F98-A5: the kill switch stops new work and reports paused, never an error'
   assert.equal((await store.getJob(queued.job_id))?.state, 'queued');
 });
 
+test('F98-A5: the production keeper route honours FUNNEL_STUDIO_PAUSED before the runner check', async () => {
+  const previousSecret = process.env.CRON_SECRET;
+  const previousPaused = process.env.FUNNEL_STUDIO_PAUSED;
+  const token = 'cron_secret_test_f98_paused';
+  try {
+    connectJobRunner(null);
+    process.env.CRON_SECRET = token;
+    process.env.FUNNEL_STUDIO_PAUSED = '1';
+    const response = await POST(schedulerRequest({ authorization: `Bearer ${token}` }));
+    assert.equal(response.status, 200, 'a paused app answers normally, not unavailable');
+    const body = (await response.json()) as { status: string; started: unknown[] };
+    assert.equal(body.status, 'paused');
+    assert.deepEqual(body.started, [], 'a paused app starts nothing');
+  } finally {
+    if (previousSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = previousSecret;
+    if (previousPaused === undefined) delete process.env.FUNNEL_STUDIO_PAUSED;
+    else process.env.FUNNEL_STUDIO_PAUSED = previousPaused;
+    connectJobRunner(null);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // F98-A6 — a caller who is not Vercel's scheduler cannot run the keeper.
 // ---------------------------------------------------------------------------
@@ -464,8 +554,6 @@ test('F98-A6: only Vercel scheduler requests with the cron secret can run the ke
   const badRequests: Array<[string, Request]> = [
     ['no headers', schedulerRequest({}, url)],
     ['wrong bearer', schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer not-the-secret' }, url)],
-    ['bearer only, no scheduler header', schedulerRequest({ authorization: `Bearer ${token}` }, url)],
-    ['scheduler header not 1', schedulerRequest({ 'x-vercel-cron': '0', authorization: `Bearer ${token}` }, url)],
     ['empty bearer', schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer ' }, url)],
     ['another scheme', schedulerRequest({ 'x-vercel-cron': '1', authorization: `Basic ${token}` }, url)],
     ['secret in query only', schedulerRequest({ 'x-vercel-cron': '1' }, `${url}?secret=${token}`)],
@@ -484,17 +572,37 @@ test('F98-A6: only Vercel scheduler requests with the cron secret can run the ke
     schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer anything' }),
   );
   assert.equal(closed.status, 401, 'an unset secret admits nobody');
-  assert.equal(isVercelScheduler(schedulerRequest({ 'x-vercel-cron': '1', authorization: `Bearer ${token}` }, url), token), true);
+  assert.equal(
+    isVercelScheduler(schedulerRequest({ authorization: `Bearer ${token}` }, url), token),
+    true,
+    'the bearer alone is enough',
+  );
+  assert.equal(
+    isVercelScheduler(schedulerRequest({ 'x-vercel-cron': '0', authorization: `Bearer ${token}` }, url), token),
+    true,
+    'a scheduler header is not required',
+  );
   assert.equal(isVercelScheduler(schedulerRequest({ 'x-vercel-cron': '1' }, url), token), false);
+  assert.equal(isVercelScheduler(schedulerRequest({ authorization: `Bearer ${token}` }, url), ''), false);
 
   const allowed = await handler(
-    schedulerRequest({ 'x-vercel-cron': '1', authorization: `Bearer ${token}` }, url),
+    schedulerRequest({ authorization: `Bearer ${token}` }, url),
   );
   assert.equal(allowed.status, 200);
   const result = (await allowed.json()) as { status: string; started: Array<{ job_id: string }> };
   assert.equal(result.status, 'ok');
-  assert.equal(runs, 1, 'the scheduler ran the keeper once');
+  assert.equal(runs, 1, 'the scheduler ran the keeper once with the right bearer and no x-vercel-cron header');
   assert.deepEqual(result.started.map((entry) => entry.job_id), [job.job_id]);
+
+  const secondJob = await seedQueued(store, A, 'light', 'req_f98_auth_2', 2);
+  const withHeader = await handler(
+    schedulerRequest({ 'x-vercel-cron': '1', authorization: `Bearer ${token}` }, url),
+  );
+  assert.equal(withHeader.status, 200);
+  const secondResult = (await withHeader.json()) as { status: string; started: Array<{ job_id: string }> };
+  assert.equal(secondResult.status, 'ok');
+  assert.equal(runs, 2, 'a scheduler header value neither helps nor hurts');
+  assert.deepEqual(secondResult.started.map((entry) => entry.job_id), [secondJob.job_id]);
 });
 
 test('F98-A6: Vercel Cron GET requests run the keeper once and other GET callers are refused', async () => {
@@ -513,7 +621,6 @@ test('F98-A6: Vercel Cron GET requests run the keeper once and other GET callers
   const badRequests: Array<[string, Request]> = [
     ['no headers', schedulerRequest({}, url, 'GET')],
     ['wrong bearer', schedulerRequest({ 'x-vercel-cron': '1', authorization: 'Bearer not-the-secret' }, url, 'GET')],
-    ['bearer only, no scheduler header', schedulerRequest({ authorization: `Bearer ${token}` }, url, 'GET')],
   ];
   for (const [label, request] of badRequests) {
     const response = await handler(request);
@@ -526,9 +633,9 @@ test('F98-A6: Vercel Cron GET requests run the keeper once and other GET callers
   assert.equal(runs, 0, 'no refused GET caller ran the keeper');
 
   const allowed = await handler(
-    schedulerRequest({ 'x-vercel-cron': '1', authorization: `Bearer ${token}` }, url, 'GET'),
+    schedulerRequest({ authorization: `Bearer ${token}` }, url, 'GET'),
   );
-  assert.equal(allowed.status, 200);
+  assert.equal(allowed.status, 200, 'a GET with the right bearer and no x-vercel-cron header runs the keeper');
   const result = (await allowed.json()) as { status: string; started: Array<{ job_id: string }> };
   assert.equal(result.status, 'ok');
   assert.equal(runs, 1, 'the GET scheduler request ran the keeper once');
@@ -755,11 +862,15 @@ test('0003_jobs.sql: every new table has company_id, row rules and a company pol
       ),
       `${table} company isolation policy`,
     );
-    assert.match(
-      migrationSql,
-      new RegExp(`grant select, insert, update, delete on public\\.${table} to authenticated;`),
-      `${table} grant`,
-    );
+    if (table === 'daily_usage') {
+      assert.match(migrationSql, /grant select on public\.daily_usage to authenticated;/, 'daily_usage is read-only to people');
+    } else {
+      assert.match(
+        migrationSql,
+        new RegExp(`grant select, insert, update, delete on public\\.${table} to authenticated;`),
+        `${table} grant`,
+      );
+    }
     const columnLines = body
       .split('\n')
       .map((line) => line.trim())
@@ -778,7 +889,41 @@ test('0003_jobs.sql: every new table has company_id, row rules and a company pol
   assert.match(jobs, /stop_requested boolean not null default false/);
   assert.match(migrationSql, /create or replace function public\.app_heartbeat_job\(/);
   assert.match(migrationSql, /create or replace function public\.app_bump_daily_usage\(/);
-  assert.doesNotMatch(migrationSql, /\bcreate index\s+(?!if not exists)/i, 'indexes are safe to apply twice');
+  assert.match(
+    migrationSql,
+    /create unique index if not exists jobs_one_heavy_per_company\s+on public\.jobs \(company_id\)\s+where kind = 'heavy' and state in \('running', 'waiting'\);/,
+    'the database holds the one-heavy-job-per-company rule',
+  );
+  const wallCall = 'select public.app_apply_walls();';
+  const wallAt = migrationSql.indexOf(wallCall);
+  assert.ok(
+    wallAt > migrationSql.indexOf('create table if not exists public.daily_usage'),
+    '0003_jobs.sql reapplies the wall rules after its three tables exist',
+  );
+  const revokeAt = migrationSql.indexOf(
+    'revoke insert, update, delete, truncate on public.daily_usage from authenticated, worker;',
+  );
+  assert.ok(
+    revokeAt > wallAt,
+    'daily_usage is made read-only after app_apply_walls settles the worker grants',
+  );
+  for (const cmd of ['insert', 'update', 'delete']) {
+    assert.match(
+      migrationSql,
+      new RegExp(`if not exists \\(\\s*select 1 from pg_policies\\s*where schemaname = 'public' and tablename = 'daily_usage' and policyname = 'daily_usage_server_only_${cmd}'`),
+      `daily_usage_server_only_${cmd} is guarded`,
+    );
+    assert.match(
+      migrationSql,
+      new RegExp(`create policy daily_usage_server_only_${cmd} on public\\.daily_usage as restrictive for ${cmd} to authenticated, worker`),
+      `daily_usage_server_only_${cmd} rule`,
+    );
+  }
+  assert.doesNotMatch(
+    migrationSql,
+    /\bcreate\s+(?:unique\s+)?index\s+(?!if not exists)/i,
+    'indexes are safe to apply twice',
+  );
   assert.doesNotMatch(migrationSql, /\bcreate table\s+(?!if not exists)/i, 'tables are safe to apply twice');
 });
 

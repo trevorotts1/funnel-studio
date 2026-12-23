@@ -37,6 +37,12 @@ create index if not exists jobs_company_created_idx on public.jobs (company_id, 
 create index if not exists jobs_state_created_idx on public.jobs (state, created_at, id);
 create index if not exists jobs_company_state_idx on public.jobs (company_id, state);
 create index if not exists jobs_company_run_idx on public.jobs (company_id, run_id) where run_id is not null;
+-- One heavy job per company holds its slot while running or waiting on the
+-- owner or an approval. A queued heavy job parked with a reason stays 'queued'
+-- and does not count.
+create unique index if not exists jobs_one_heavy_per_company
+  on public.jobs (company_id)
+  where kind = 'heavy' and state in ('running', 'waiting');
 alter table public.jobs enable row level security;
 do $$
 begin
@@ -139,10 +145,11 @@ begin
   end if;
 end
 $$;
-grant select, insert, update, delete on public.daily_usage to authenticated;
+grant select on public.daily_usage to authenticated;
 
--- One atomic usage bump for the keeper (service role) and F111. Row rules stay
--- in force: a signed-in caller can only bump its own company's row.
+-- One atomic usage bump for the keeper (service role) only. The keeper writes
+-- with the server key; signed-in sessions and the worker cannot write daily
+-- usage (see the rules at the end of this file).
 create or replace function public.app_bump_daily_usage(
   p_company_id uuid,
   p_day date,
@@ -168,4 +175,34 @@ as $$
     sandbox_seconds = public.daily_usage.sandbox_seconds + greatest(p_sandbox_seconds, 0),
     pictures = public.daily_usage.pictures + greatest(p_pictures, 0),
     updated_at = now();
+$$;
+
+-- 0002_walls.sql runs its table loop again for the three tables above and
+-- gives the worker its access. Daily usage stays written only by the keeper
+-- with the server key: people and the worker may read their company's row and
+-- nothing more. The revoke comes after the loop because the loop grants the
+-- worker write access again.
+select public.app_apply_walls();
+revoke insert, update, delete, truncate on public.daily_usage from authenticated, worker;
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'daily_usage' and policyname = 'daily_usage_server_only_insert'
+  ) then
+    execute $policy$create policy daily_usage_server_only_insert on public.daily_usage as restrictive for insert to authenticated, worker with check (false)$policy$;
+  end if;
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'daily_usage' and policyname = 'daily_usage_server_only_update'
+  ) then
+    execute $policy$create policy daily_usage_server_only_update on public.daily_usage as restrictive for update to authenticated, worker using (false) with check (false)$policy$;
+  end if;
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'daily_usage' and policyname = 'daily_usage_server_only_delete'
+  ) then
+    execute $policy$create policy daily_usage_server_only_delete on public.daily_usage as restrictive for delete to authenticated, worker using (false)$policy$;
+  end if;
+end
 $$;

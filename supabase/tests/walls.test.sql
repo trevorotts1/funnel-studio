@@ -342,6 +342,18 @@ insert into public.approvals (id, company_id, approval_id, location_id, run_id, 
   ('1000000d-2222-4000-8000-000000000004', '22222222-2222-4222-8222-222222222222', 'approval-b-2', 'location-b', 'run-b',
    '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-b"},"plan":"Plan for company B, second","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb, 'pending');
 
+insert into public.jobs (id, company_id, kind, state, request_key, attempts, heartbeat_at, lease_expires_at) values
+  ('10000010-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'light', 'running', 'fixture-job-company-a-000001', 1, now(), now() + interval '90 seconds'),
+  ('10000010-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', 'light', 'running', 'fixture-job-company-b-000001', 1, now(), now() + interval '90 seconds');
+
+insert into public.job_heartbeats (id, company_id, job_id, beat_at, lease_expires_at) values
+  ('10000011-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '10000010-1111-4000-8000-000000000001', now(), now() + interval '90 seconds'),
+  ('10000011-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '10000010-2222-4000-8000-000000000002', now(), now() + interval '90 seconds');
+
+insert into public.daily_usage (id, company_id, day, jobs_started, sandbox_seconds, pictures) values
+  ('10000012-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '2026-12-23', 3, 0, 0),
+  ('10000012-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '2026-12-23', 3, 0, 0);
+
 insert into wall_test.fixtures (table_name, pk_column, a_id, b_id) values
   ('companies', 'company_id', '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'),
   ('memberships', 'id', '0e000001-1111-4000-8000-000000000001', '0e000001-2222-4000-8000-000000000002'),
@@ -357,7 +369,10 @@ insert into wall_test.fixtures (table_name, pk_column, a_id, b_id) values
   ('answer_marks', 'id', '1000000a-1111-4000-8000-000000000001', '1000000a-2222-4000-8000-000000000002'),
   ('knowledge_files', 'id', '1000000b-1111-4000-8000-000000000001', '1000000b-2222-4000-8000-000000000002'),
   ('queued_messages', 'id', '1000000c-1111-4000-8000-000000000001', '1000000c-2222-4000-8000-000000000002'),
-  ('approvals', 'id', '1000000d-1111-4000-8000-000000000001', '1000000d-2222-4000-8000-000000000002');
+  ('approvals', 'id', '1000000d-1111-4000-8000-000000000001', '1000000d-2222-4000-8000-000000000002'),
+  ('jobs', 'id', '10000010-1111-4000-8000-000000000001', '10000010-2222-4000-8000-000000000002'),
+  ('job_heartbeats', 'id', '10000011-1111-4000-8000-000000000001', '10000011-2222-4000-8000-000000000002'),
+  ('daily_usage', 'id', '10000012-1111-4000-8000-000000000001', '10000012-2222-4000-8000-000000000002');
 
 -- Every table's cross-company insert attempt, with valid values for the target
 -- company and fresh unique keys where needed.
@@ -380,7 +395,10 @@ language sql immutable as $$
     format($q$insert into public.answer_marks (id, company_id, turn_id, user_id, mark) values (gen_random_uuid(), %L::uuid, %L::uuid, gen_random_uuid(), 'up')$q$, p_other, p_turn),
     format($q$insert into public.knowledge_files (id, company_id, kind, file_name) values (gen_random_uuid(), %L::uuid, 'offer', 'cross-probe.pdf')$q$, p_other),
     format($q$insert into public.queued_messages (id, company_id, chat_id, text, request_key) values (gen_random_uuid(), %L::uuid, %L::uuid, 'Cross probe', 'cross-probe-queue-000001')$q$, p_other, p_chat),
-    format($q$insert into public.approvals (id, company_id, approval_id, location_id, run_id, request) values (gen_random_uuid(), %L::uuid, 'cross-probe-approval-000001', 'location-a', 'run-a', '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Cross probe","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb)$q$, p_other)
+    format($q$insert into public.approvals (id, company_id, approval_id, location_id, run_id, request) values (gen_random_uuid(), %L::uuid, 'cross-probe-approval-000001', 'location-a', 'run-a', '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Cross probe","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb)$q$, p_other),
+    format($q$insert into public.jobs (id, company_id, kind, request_key) values (gen_random_uuid(), %L::uuid, 'light', 'cross-probe-job-000001')$q$, p_other),
+    format($q$insert into public.job_heartbeats (id, company_id, job_id, beat_at, lease_expires_at) values (gen_random_uuid(), %L::uuid, case when %L::uuid = '11111111-1111-4111-8111-111111111111'::uuid then '10000010-1111-4000-8000-000000000001'::uuid else '10000010-2222-4000-8000-000000000002'::uuid end, now(), now() + interval '90 seconds')$q$, p_other, p_other),
+    format($q$insert into public.daily_usage (id, company_id, day) values (gen_random_uuid(), %L::uuid, '2027-01-01')$q$, p_other)
   ];
 $$;
 
@@ -389,7 +407,7 @@ language sql immutable as $$
   select array[
     'companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes', 'chats', 'turns',
     'chat_campaign_links', 'dashboards', 'notes', 'screen_prefs', 'answer_marks', 'knowledge_files',
-    'queued_messages', 'approvals'
+    'queued_messages', 'approvals', 'jobs', 'job_heartbeats', 'daily_usage'
   ];
 $$;
 
@@ -438,12 +456,23 @@ begin
     execute format('select count(*) from public.%I where company_id = %L::uuid', f.table_name, p_other) into v_count;
     perform wall_test.require(v_count = 0, format('F94-A1 %s session reads %s row(s) of the other company in %s', p_label, v_count, f.table_name));
 
-    execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_own_pk);
-    get diagnostics v_rows = row_count;
-    perform wall_test.require(v_rows = 1, format('F94-A1 %s session updates its own row in %s (rows=%s)', p_label, f.table_name, v_rows));
-    execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_other_pk);
-    get diagnostics v_rows = row_count;
-    perform wall_test.require(v_rows = 0, format('F94-A1 %s session updates %s row(s) of the other company in %s', p_label, v_rows, f.table_name));
+    if has_table_privilege(format('public.%I', f.table_name), 'UPDATE') then
+      execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_own_pk);
+      get diagnostics v_rows = row_count;
+      perform wall_test.require(v_rows = 1, format('F94-A1 %s session updates its own row in %s (rows=%s)', p_label, f.table_name, v_rows));
+    else
+      perform wall_test.expect_refused(
+        format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_own_pk),
+        format('F94-A1 %s session updates its own row in %s without update privilege', p_label, f.table_name)
+      );
+    end if;
+    begin
+      execute format('update public.%I set company_id = company_id where %I = %L::uuid', f.table_name, f.pk_column, v_other_pk);
+      get diagnostics v_rows = row_count;
+      perform wall_test.require(v_rows = 0, format('F94-A1 %s session updates %s row(s) of the other company in %s', p_label, v_rows, f.table_name));
+    exception when insufficient_privilege then
+      null;
+    end;
 
     begin
       execute format('delete from public.%I where %I = %L::uuid', f.table_name, f.pk_column, v_other_pk);
@@ -474,7 +503,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A1 %s session reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A1 %s session: 15 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
+  perform wall_test.ok(format('F94-A1 %s session: 18 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
 end;
 $$;
 
@@ -580,7 +609,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A2 worker (%s) reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A2 worker (%s): 15 tables and 2 views, own rows written, other company refused', p_label));
+  perform wall_test.ok(format('F94-A2 worker (%s): 18 tables and 2 views, own rows written, other company refused', p_label));
 end;
 $$;
 
@@ -636,7 +665,7 @@ begin
     execute format('select count(*) from public.%I where company_id = %L::uuid', f.table_name, p_other) into v_count;
     perform wall_test.require(v_count = 0, format('F94-A4 chosen company session reads %s row(s) of the other company in %s', v_count, f.table_name));
   end loop;
-  perform wall_test.ok('F94-A4 session sees only its chosen company in 15 tables');
+  perform wall_test.ok('F94-A4 session sees only its chosen company in 18 tables');
 end;
 $$;
 
@@ -662,11 +691,56 @@ $$;
 select wall_test.audit();
 do $$ begin perform wall_test.ok('F94-A3 schema audit: every table has company_id and row rules, every view uses security_invoker'); end $$;
 
+-- F98: every public table must have a wall fixture so the session and worker
+-- checks below cover it.
+do $$
+declare
+  t record;
+begin
+  for t in select tablename from pg_tables where schemaname = 'public' order by tablename loop
+    perform wall_test.require(
+      exists (select 1 from wall_test.fixtures where table_name = t.tablename),
+      format('table %s has no wall fixture', t.tablename)
+    );
+  end loop;
+  perform wall_test.ok('F98 every public table has a wall fixture');
+end
+$$;
+
 -- 2. F94-A1: each company's signed-in session tries every table and view.
 select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
 set local role authenticated;
 select wall_test.check_sessions('11111111-1111-4111-8111-111111111111'::uuid, '22222222-2222-4222-8222-222222222222'::uuid, 'company A');
 reset role;
+
+-- F98: an owner session cannot reset its company's daily usage.
+savepoint owner_daily_usage;
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
+set local role authenticated;
+do $$
+declare
+  v_rows integer := 0;
+  v_started integer;
+begin
+  begin
+    update public.daily_usage
+       set jobs_started = 0,
+           sandbox_seconds = 0
+     where company_id = '11111111-1111-4111-8111-111111111111'::uuid;
+    get diagnostics v_rows = row_count;
+  exception when insufficient_privilege then
+    v_rows := 0;
+  end;
+  perform wall_test.require(v_rows = 0, format('F98 owner updates %s daily_usage row(s)', v_rows));
+  select jobs_started into v_started
+    from public.daily_usage
+   where company_id = '11111111-1111-4111-8111-111111111111'::uuid;
+  perform wall_test.require(v_started = 3, format('F98 owner reset daily_usage jobs_started to %s', v_started));
+  perform wall_test.ok('F98 an owner session cannot reset its daily usage');
+end
+$$;
+reset role;
+rollback to savepoint owner_daily_usage;
 
 select set_config('request.jwt.claims', wall_test.claims_json('22222222-2222-4222-8222-222222222222'::uuid, 'owner', 'b0000000-0000-4000-8000-000000000001'::uuid), true);
 set local role authenticated;
@@ -698,6 +772,29 @@ savepoint worker_company_a;
 set local role worker;
 select public.worker_set_company('11111111-1111-4111-8111-111111111111'::uuid);
 select wall_test.check_worker('11111111-1111-4111-8111-111111111111'::uuid, '22222222-2222-4222-8222-222222222222'::uuid, 'company A');
+do $$
+declare
+  v_rows bigint;
+begin
+  select count(*) into v_rows from public.app_heartbeat_job(
+    '10000010-1111-4000-8000-000000000001'::uuid,
+    '11111111-1111-4111-8111-111111111111'::uuid,
+    1,
+    now(),
+    now() + interval '90 seconds'
+  );
+  perform wall_test.require(v_rows = 1, format('F98 worker named company A heartbeats its own running job (%s rows)', v_rows));
+  select count(*) into v_rows from public.app_heartbeat_job(
+    '10000010-2222-4000-8000-000000000002'::uuid,
+    '22222222-2222-4222-8222-222222222222'::uuid,
+    1,
+    now(),
+    now() + interval '90 seconds'
+  );
+  perform wall_test.require(v_rows = 0, format('F98 worker named company A heartbeats company B job (%s rows)', v_rows));
+  perform wall_test.ok('F98 the worker heartbeats only its own company''s running job');
+end
+$$;
 do $$
 declare v_rows bigint;
 begin
@@ -742,6 +839,23 @@ select public.worker_set_company(null);
 select wall_test.check_worker_no_company();
 reset role;
 rollback to savepoint worker_no_company;
+
+-- 3b. F98: the database holds the one-heavy-job-per-company rule.
+savepoint heavy_slot;
+insert into public.jobs (id, company_id, kind, state, request_key, attempts, heartbeat_at, lease_expires_at)
+values ('10000013-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'heavy', 'running', 'fixture-heavy-running-a', 1, now(), now() + interval '90 seconds');
+do $$
+begin
+  begin
+    insert into public.jobs (company_id, kind, state, request_key, attempts)
+    values ('11111111-1111-4111-8111-111111111111'::uuid, 'heavy', 'running', 'fixture-heavy-running-second', 1);
+    raise exception 'WALL FAIL: F98 a second heavy running job for company A was allowed';
+  exception when unique_violation then
+    perform wall_test.ok('F98 a second heavy running job for one company is refused');
+  end;
+end
+$$;
+rollback to savepoint heavy_slot;
 
 -- 4. F94-A3: probes fail the audit and name themselves; safe views pass.
 select wall_test.expect_audit_names(
@@ -1012,6 +1126,10 @@ begin
     'F94-A5 support inserts a note (support is read only on every table)'
   );
   perform wall_test.expect_refused(
+    $q$insert into public.jobs (company_id, kind, request_key) values ('11111111-1111-4111-8111-111111111111'::uuid, 'light', 'support-job-000001')$q$,
+    'F98 support inserts a job (support is read only on every table)'
+  );
+  perform wall_test.expect_refused(
     $q$delete from public.approvals where id = '1000000d-1111-4000-8000-000000000003'::uuid$q$,
     'F94-A5 support deletes an approval'
   );
@@ -1143,6 +1261,13 @@ begin
   perform wall_test.require((select count(*) from public.knowledge_files) = 2, 'F94-A1 knowledge_files row count unchanged at 2');
   perform wall_test.require((select count(*) from public.queued_messages) = 2, 'F94-A1 queued_messages row count unchanged at 2');
   perform wall_test.require((select count(*) from public.approvals) = 6, 'F94-A1 approvals row count is 6 (4 fixtures, 1 member ask, 1 worker ask)');
+  perform wall_test.require((select count(*) from public.jobs) = 2, 'F98 jobs row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.job_heartbeats) = 2, 'F98 job_heartbeats row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.daily_usage) = 2, 'F98 daily_usage row count unchanged at 2');
+  perform wall_test.require(
+    (select jobs_started from public.daily_usage where company_id = '11111111-1111-4111-8111-111111111111'::uuid) = 3,
+    'F98 daily_usage jobs_started unchanged at 3'
+  );
 
   select status into v_status from public.approvals where id = '1000000d-1111-4000-8000-000000000001'::uuid;
   perform wall_test.require(v_status = 'pending', 'F94-A5 approval A-1 is still pending');
