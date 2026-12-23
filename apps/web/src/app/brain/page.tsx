@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { BrainScreen } from '../../components/brain/BrainScreen';
 import { normalizeBrainTab } from '../../lib/brain';
+import { BrainHost } from './brain-host';
 
 // S7 — the Brain at /brain. AppFrame's switch and sign-in gate wrap it through
 // layout.tsx. F87 fills the Skills and Knowledge tabs through the
@@ -15,5 +15,5 @@ export default async function BrainPage({
   const resolved = searchParams ? await searchParams : {};
   const raw = resolved.tab;
   const initialTab = normalizeBrainTab(Array.isArray(raw) ? raw[0] : raw);
-  return <BrainScreen initial_tab={initialTab} />;
+  return <BrainHost initialTab={initialTab} />;
 }

@@ -1,0 +1,60 @@
+'use client';
+
+import * as React from 'react';
+import { usePathname } from 'next/navigation';
+import { ChatList } from '../../components/chats/ChatList';
+import { DockedAgent } from '../../components/thread/ConversationScreen';
+import type { ThreadSlots } from '../../components/thread/view';
+import { ThreadSteps } from '../../components/steps/ThreadSteps';
+import { PageChip, ThreadCards } from '../../components/cards';
+import { QuestionCard } from '../../components/ask/QuestionCard';
+import { ChangesBar } from '../../components/changes/ChangesBar';
+import { ComposerBox } from '../../components/composer/ComposerBox';
+
+// The slots the frame (F65) and the conversation (F75) hand to their parts
+// (docs/CONTRACT.md section 5). One place so the layout and /c/:chatId share it.
+
+function chatIdFromPath(pathname: string | null): string | null {
+  const match = /^\/(?:embed\/)?c\/([^/]+)\/?$/.exec(pathname ?? '');
+  if (!match) return null;
+  const id = decodeURIComponent(match[1]);
+  return id === 'new' ? null : id;
+}
+
+function pageRefFromPath(pathname: string | null): string | null {
+  const match = /^\/(?:embed\/)?p\/[^/]+\/([^/]+)\/?$/.exec(pathname ?? '');
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+export function makeThreadSlots(): ThreadSlots {
+  return {
+    composer: (props) => (
+      <ComposerBox chat_id={props.chat_id} page_ref={props.page_ref} working_mode={props.working_mode} />
+    ),
+    steps: (props) => (
+      <ThreadSteps chat_id={props.chat_id} origin_tag={props.origin_tag} turn_id={props.turn_id} />
+    ),
+    cards: (props) => (
+      <ThreadCards chat_id={props.chat_id} turn_id={props.turn_id} open_page_ref={props.open_page_ref} />
+    ),
+    questionCard: (props) => <QuestionCard chat_id={props.chat_id} question_id={props.question_id} />,
+    changesBar: (props) => <ChangesBar chat_id={props.chat_id} page_ref={props.page_ref} />,
+    pageChip: (props) => <PageChip page_ref={props.page_ref} />,
+  };
+}
+
+export function ChatListSlot() {
+  const pathname = usePathname();
+  return <ChatList active_chat_id={chatIdFromPath(pathname)} />;
+}
+
+export function DockedAgentSlot() {
+  const pathname = usePathname();
+  return (
+    <DockedAgent
+      chatId={chatIdFromPath(pathname)}
+      pageRef={pageRefFromPath(pathname)}
+      slots={makeThreadSlots()}
+    />
+  );
+}

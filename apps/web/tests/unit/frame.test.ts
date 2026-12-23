@@ -220,12 +220,32 @@ test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1
     assert.ok(html.includes('fs-account'), `${name}: account chip`);
   }
 
-  // Before the integrator adds a line, every screen entry is greyed and cannot be opened.
-  assert.deepEqual([...foldedSlots()].sort(), ['chat-list', 'frame', 'menu', 'screen:home']);
-  assert.ok(rail.includes(COMING_IN_BUILD));
-  assert.ok(wide.includes(COMING_IN_BUILD));
-  assert.equal((wide.match(/fs-nav-entry-disabled/g) ?? []).length, 13);
-  assert.ok(!wide.includes('href="/team"'));
+  // Every folded entry is a live link and every other entry is greyed. The
+  // expected names are computed from PARTS, never written in by hand.
+  const folded = foldedSlots();
+  assert.deepEqual(
+    [...folded].sort(),
+    [...new Set(PARTS.filter(isPartAvailable).map((part) => part.slot))].sort(),
+    'folded slots are exactly the available parts',
+  );
+  const foldedMenuEntries = NAV_ENTRIES.filter((entry) => isEntryFolded(entry, folded));
+  const greyedMenuEntries = NAV_ENTRIES.filter((entry) => !isEntryFolded(entry, folded));
+  assert.equal(foldedMenuEntries.length + greyedMenuEntries.length, NAV_ENTRIES.length);
+  assert.ok(foldedMenuEntries.length > 0, 'at least one menu entry is live');
+  for (const [name, html] of [['rail', rail], ['wide', wide]] as const) {
+    for (const entry of foldedMenuEntries) {
+      assert.ok(html.includes(`href="${entry.href}"`), `${name}: folded entry ${entry.label} is a live link`);
+    }
+    for (const entry of greyedMenuEntries) {
+      assert.ok(!html.includes(`href="${entry.href}"`), `${name}: greyed entry ${entry.label} is not a link`);
+    }
+    assert.equal(
+      (html.match(/fs-nav-entry-disabled/g) ?? []).length,
+      greyedMenuEntries.length,
+      `${name}: one greyed label per unfolded entry`,
+    );
+    assert.equal(html.includes(COMING_IN_BUILD), greyedMenuEntries.length > 0, `${name}: coming-in-this-build only while an entry is greyed`);
+  }
 
   // With every slot folded in, each entry is a link in the same order.
   const foldedParts: ScreenPart[] = [
@@ -898,6 +918,131 @@ test('F65 loader: a stand-in memory-session event makes a second load with the s
 // F65-A8 — the one browser test reads the parts list and checks widths, looks,
 // both frames, sideways scrolling, keyboard reach and the focus ring.
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// INTEG-D1 — every folded part in PARTS has a live page and route, the frame
+// slots are handed over, and each host page fills its inner parts.
+// ---------------------------------------------------------------------------
+
+function pageFilesForPart(part: ScreenPart): string[] {
+  if (part.slot === 'screen:home' || part.slot === 'frame' || part.slot === 'menu') {
+    return [join(srcDir, 'app/page.tsx')];
+  }
+  if (part.slot === 'screen:conversation' || part.slot === 'chat-list') {
+    return [join(srcDir, 'app/c/[chatId]/page.tsx')];
+  }
+  if (part.slot === 'screen:editor') return [join(srcDir, 'app/p/[campaign]/[page]/page.tsx')];
+  if (part.slot === 'screen:quiz') return [join(srcDir, 'app/q/[quiz]/page.tsx')];
+  return [join(srcDir, 'app', part.path.replace(/^\//, ''), 'page.tsx')];
+}
+
+function readSource(...parts: string[]): string {
+  return readFileSync(join(srcDir, ...parts), 'utf8');
+}
+
+test('INTEG-D1: every folded part in PARTS has a live route and page, and the slots are passed', () => {
+  const available = PARTS.filter(isPartAvailable);
+  for (const part of available) {
+    const files = pageFilesForPart(part);
+    for (const file of files) {
+      assert.ok(existsSync(file), `${part.slot} has a page file at ${relative(srcDir, file)}`);
+    }
+    if (part.slot.startsWith('screen:')) {
+      assert.equal(matchAppRoute(part.path)?.slot, part.slot, `${part.slot} is routed at ${part.path}`);
+    }
+  }
+
+  // Every page folder under src/app is listed in PARTS or is outside the menu.
+  const outsidePages = ['/sign-in', '/embed', '/health', '/admin'];
+  const routes = walkFiles(join(srcDir, 'app'))
+    .filter((file) => /(?:^|\/)page\.tsx$/.test(file))
+    .map((file) => {
+      const dir = relative(join(srcDir, 'app'), dirname(file)).split('\\').join('/');
+      return dir ? `/${dir}` : '/';
+    });
+  for (const route of routes) {
+    if (outsidePages.some((outside) => route === outside || route.startsWith(`${outside}/`))) continue;
+    const expected = normalizePath(route).split('/').filter(Boolean);
+    const matched = available.some((part) => {
+      const actual = normalizePath(part.path).split('/').filter(Boolean);
+      return (
+        actual.length === expected.length &&
+        expected.every((segment, index) => segment.startsWith('[') || segment === actual[index])
+      );
+    });
+    assert.ok(matched, `page ${route} is listed in PARTS or outside the menu`);
+  }
+
+  // The frame receives the chat list, setup pill and docked agent from the root layout.
+  const layout = readSource('app/layout.tsx');
+  assert.ok(layout.includes("from './c/frame-slots'"));
+  assert.ok(layout.includes("from '../components/more/SetupPill'"));
+  assert.match(layout, /'chat-list':\s*<ChatListSlot\s*\/>/);
+  assert.match(layout, /'setup-pill':\s*<SetupPill\s*\/>/);
+  assert.match(layout, /'docked-agent':\s*<DockedAgentSlot\s*\/>/);
+  const frameSlots = readSource('app/c/frame-slots.tsx');
+  for (const name of [
+    'ChatList',
+    'DockedAgent',
+    'ThreadSteps',
+    'ThreadCards',
+    'QuestionCard',
+    'ChangesBar',
+    'ComposerBox',
+    'PageChip',
+  ]) {
+    assert.ok(frameSlots.includes(name), `frame slots use ${name}`);
+  }
+  for (const key of ['composer:', 'steps:', 'cards:', 'questionCard:', 'changesBar:', 'pageChip:']) {
+    assert.ok(frameSlots.includes(key), `thread slot ${key} is filled`);
+  }
+
+  // /c/:chatId fills the conversation's inner parts (F74, F76, F77, F78, F79).
+  assert.ok(readSource('app/c/[chatId]/page.tsx').includes('ConversationScreenHost'));
+  assert.ok(readSource('app/c/[chatId]/conversation-host.tsx').includes('slots={makeThreadSlots()}'));
+
+  // /p/:campaign/:page fills the editor's inner parts (F81, F82, F83).
+  assert.ok(readSource('app/p/[campaign]/[page]/page.tsx').includes('EditorHost'));
+  assert.ok(readSource('app/p/[campaign]/[page]/editor-host.tsx').includes('slots={makeEditorSlots()}'));
+  const editorSlots = readSource('app/p/editor-slots.tsx');
+  for (const slot of [
+    "'editor-selection'",
+    "'editor-blocks'",
+    "'editor-page-chooser'",
+    "'editor-saved-mark'",
+    "'editor-history'",
+  ]) {
+    assert.ok(editorSlots.includes(slot), `editor slot ${slot} is filled`);
+  }
+  for (const name of ['EditorSelection', 'EditorBlocks', 'PageChooser', 'SavedMark', 'HistoryControls']) {
+    assert.ok(editorSlots.includes(name), `editor slot uses ${name}`);
+  }
+
+  // /q/:quiz gives the quiz view the editor frame (F80) and the map (F85).
+  assert.ok(readSource('app/q/[quiz]/page.tsx').includes('QuizStepViewHost'));
+  const quizHost = readSource('app/q/[quiz]/quiz-host.tsx');
+  assert.ok(quizHost.includes('editor_frame'));
+  assert.ok(quizHost.includes('map_view'));
+  assert.ok(quizHost.includes('makeEditorSlots'));
+  assert.ok(quizHost.includes('<MapView target={props.target} />'));
+
+  // /settings hosts F109 'Who looked' and F111 "Today's limits".
+  const settings = readSource('app/settings/page.tsx');
+  assert.ok(settings.includes('who_looked={<WhoLooked />}'));
+  assert.ok(settings.includes('today_limits={<TodayLimits />}'));
+
+  // /brain fills F87's Skills and Knowledge tabs.
+  assert.ok(readSource('app/brain/page.tsx').includes('BrainHost'));
+  const brainHost = readSource('app/brain/brain-host.tsx');
+  assert.ok(brainHost.includes('skills_knowledge'));
+  assert.ok(brainHost.includes('BrainSkillsKnowledge'));
+
+  // The browser test clicks every folded menu entry and checks no Not found panel.
+  const spec = readFileSync(browserSpecFile, 'utf8');
+  assert.ok(spec.includes('INTEG-D1'));
+  assert.ok(spec.includes('fs-notfound'));
+  assert.ok(spec.includes('NAV_ENTRIES'));
+});
 
 test('F65-A8: the browser test and its config cover every part at 1280 and 390, dark and light, top and framed', () => {
   assert.ok(existsSync(browserSpecFile), 'apps/web/tests/browser/funnel-studio.spec.ts exists');
