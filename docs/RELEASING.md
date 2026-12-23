@@ -104,6 +104,8 @@ its own piece; numbers are never renumbered and a file is never edited after
 its piece is folded in. Changes only add: a column is removed in a later
 release, after nothing reads it. Every migration is additive and safe to apply
 twice, and every new table carries `company_id` and row rules in the same file.
+The engine keeps its own tables in schema `ufa` (0011), so each Supabase project
+must list `ufa` under API, Exposed schemas; without it the screens read nothing.
 
 - **On a pull request:** `walls.yml` (F94) starts a throwaway PostgreSQL inside
   the runner, applies every numbered migration in order with `ON_ERROR_STOP=1`
