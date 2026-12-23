@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
 import { NAV_ENTRIES, isEntryFolded } from '../../src/lib/nav';
-import { PARTS, foldedSlots, isPartAvailable } from '../../src/lib/parts';
+import { PARTS, foldedSlots, isPartAvailable, type ScreenPart } from '../../src/lib/parts';
 
 // The phase's one browser test, first version (F65; completed by F93).
 // It reads apps/web/src/lib/parts.ts, so every screen folded in later is opened
@@ -36,6 +36,247 @@ const MODES = ['top', 'frame'] as const;
 
 type Look = (typeof LOOKS)[number];
 type Mode = (typeof MODES)[number];
+
+// F93-A7: every screen S0 to S11 must be either a line in the integrator's
+// parts list (opened by the loop below) or a part hosted inside a folded
+// screen whose host files carry its slot. A screen missing from both fails
+// the coverage check, so a screen cannot quietly drop out of the look.
+type ScreenRequirement = {
+  screen: string;
+  slots?: string[];
+  hostedBy?: { hostSlot: string; files: string[]; tokens: string[] };
+};
+
+const SCREEN_REQUIREMENTS: ScreenRequirement[] = [
+  { screen: 'S0', slots: ['frame'] },
+  { screen: 'S1', slots: ['menu'] },
+  { screen: 'S2', slots: ['chat-list'] },
+  { screen: 'S3', slots: ['screen:home'] },
+  { screen: 'S4', slots: ['screen:conversation'] },
+  {
+    screen: 'S5',
+    hostedBy: {
+      hostSlot: 'screen:conversation',
+      files: ['src/app/c/frame-slots.tsx'],
+      tokens: ['ThreadSteps', 'QuestionCard', 'steps:', 'questionCard:'],
+    },
+  },
+  { screen: 'S6', slots: ['screen:editor'] },
+  { screen: 'S7', slots: ['screen:brain'] },
+  { screen: 'S8', slots: ['screen:results'] },
+  { screen: 'S9', slots: ['screen:quiz'] },
+  {
+    screen: 'S10',
+    hostedBy: {
+      hostSlot: 'screen:quiz',
+      files: ['src/app/q/[quiz]/quiz-host.tsx'],
+      tokens: ['MapView', 'map_view'],
+    },
+  },
+  {
+    screen: 'S11',
+    slots: [
+      'screen:pages',
+      'screen:quizzes',
+      'screen:tests',
+      'screen:leads',
+      'screen:ads',
+      'screen:alerts',
+      'screen:ideas',
+      'screen:team',
+      'screen:settings',
+      'screen:help',
+    ],
+  },
+];
+
+function missingScreens(parts: readonly ScreenPart[]): string[] {
+  const folded = foldedSlots(parts);
+  const sources = new Map<string, string>();
+  const readSource = (file: string): string => {
+    if (!sources.has(file)) sources.set(file, readFileSync(join(process.cwd(), file), 'utf8'));
+    return sources.get(file) as string;
+  };
+  const missing: string[] = [];
+  for (const requirement of SCREEN_REQUIREMENTS) {
+    if (requirement.slots) {
+      const lacking = requirement.slots.filter((slot) => !folded.has(slot));
+      if (lacking.length > 0) missing.push(`${requirement.screen} (${lacking.join(', ')})`);
+      continue;
+    }
+    const hosted = requirement.hostedBy;
+    if (!hosted) continue;
+    if (!folded.has(hosted.hostSlot)) {
+      missing.push(`${requirement.screen} (${hosted.hostSlot} host not folded)`);
+      continue;
+    }
+    let ok = true;
+    try {
+      const text = hosted.files.map(readSource).join('\n');
+      for (const token of hosted.tokens) {
+        if (!text.includes(token)) {
+          ok = false;
+          missing.push(`${requirement.screen} (host lacks ${token})`);
+          break;
+        }
+      }
+    } catch {
+      missing.push(`${requirement.screen} (host source missing)`);
+      ok = false;
+    }
+    void ok;
+  }
+  return missing;
+}
+
+// Stand-in data for S5 (working steps and the question card), used only when
+// F93 opens the conversation with stored events: no live service is called.
+const DEMO_CHAT = 'chat_demo_1';
+const DEMO_ORIGIN = 'studio:chat_demo_1';
+const DEMO_RUN = 'run_demo_1';
+
+function demoStepEvents(): Record<string, unknown>[] {
+  return [
+    {
+      event_id: 'evt_demo_step_1',
+      run_id: DEMO_RUN,
+      occurred_at: '2026-12-23T11:58:10Z',
+      event_type: 'step',
+      step: 'research',
+      state: 'done',
+      line: 'Researched the evening class offer',
+      origin: { door: 'app', ref: DEMO_ORIGIN },
+      command_id: 'cmd_demo_1',
+      turn_id: 'turn_demo_1',
+      chat_id: DEMO_CHAT,
+      kind: 'step',
+      text: 'Researched the evening class offer',
+    },
+    {
+      event_id: 'evt_demo_step_2',
+      run_id: DEMO_RUN,
+      occurred_at: '2026-12-23T11:58:20Z',
+      event_type: 'step',
+      step: 'build',
+      state: 'now',
+      line: 'Building the page',
+      origin: { door: 'app', ref: DEMO_ORIGIN },
+      command_id: 'cmd_demo_2',
+      turn_id: 'turn_demo_1',
+      chat_id: DEMO_CHAT,
+      kind: 'step',
+      text: 'Building the page',
+    },
+  ];
+}
+
+function demoQuestionEvent(): Record<string, unknown> {
+  return {
+    event_id: 'evt_demo_question',
+    run_id: DEMO_RUN,
+    occurred_at: '2026-12-23T11:58:25Z',
+    event_type: 'card',
+    card_kind: 'question',
+    record: { kind: 'question', id: 'q_demo_1' },
+    title: 'Who is the page for?',
+    state: 'waiting_on_owner',
+    origin: { door: 'app', ref: DEMO_ORIGIN },
+    turn_id: 'turn_demo_1',
+    chat_id: DEMO_CHAT,
+    kind: 'card',
+    payload: {
+      question_id: 'q_demo_1',
+      chat_id: DEMO_CHAT,
+      questions: [
+        {
+          question_id: 'q_demo_1',
+          prompt: 'Who is the page for?',
+          why: 'So the page speaks to the right people.',
+          choices: [
+            { label: 'Solo owners', suggested: true },
+            { label: 'Teams', suggested: false },
+          ],
+          suggested_index: 0,
+          allow_custom: true,
+        },
+      ],
+    },
+  };
+}
+
+function demoThreadView(): Record<string, unknown> {
+  return {
+    chat: {
+      chat_id: DEMO_CHAT,
+      company_id: 'company_demo',
+      title: 'Plan my next move',
+      state: 'working',
+      last_activity_at: '2026-12-23T11:58:00Z',
+      hidden: false,
+      campaign_run_ids: [DEMO_RUN],
+      created_at: '2026-12-23T11:57:00Z',
+    },
+    turns: [
+      {
+        turn_id: 'turn_demo_1',
+        company_id: 'company_demo',
+        chat_id: DEMO_CHAT,
+        seq: 1,
+        role: 'owner',
+        text: 'Make me a page for the evening class.',
+        page_ref: null,
+        request_key: 'req_demo_1',
+        edited_from_id: null,
+        origin_tag: DEMO_ORIGIN,
+        created_at: '2026-12-23T11:58:00Z',
+      },
+    ],
+    queued: [],
+    jobs: [],
+    active_job: null,
+    active_job_stop_requested: false,
+    marks: [],
+    events: [],
+    chats: [
+      {
+        chat_id: DEMO_CHAT,
+        title: 'Plan my next move',
+        state: 'working',
+        last_activity_at: '2026-12-23T11:58:00Z',
+        hidden: false,
+      },
+    ],
+    working_mode: 'do_it_for_me',
+    working: true,
+    notice: null,
+    question_id: 'q_demo_1',
+    now_ms: Date.parse('2026-12-23T12:00:00Z'),
+  };
+}
+
+async function installConversationStandIn(page: Page) {
+  await page.route('**/api/message**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, view: demoThreadView() }),
+    });
+  });
+  await page.route('**/api/events**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        chat_id: DEMO_CHAT,
+        origin_tag: DEMO_ORIGIN,
+        events: [...demoStepEvents(), demoQuestionEvent()],
+        next_after: 'evt_demo_question',
+        running: true,
+      }),
+    });
+  });
+}
 
 function standInAnswer(overrides: { app_on?: boolean; frame?: boolean } = {}): SessionAnswer {
   return {
@@ -231,6 +472,8 @@ for (const part of PARTS.filter(isPartAvailable)) {
       for (const mode of MODES) {
         test(`${part.screen} ${part.label}: ${width}px ${look} ${mode}`, async ({ page, baseURL }) => {
           const base = baseURL ?? 'http://127.0.0.1:3100';
+          const errors: string[] = [];
+          page.on('pageerror', (error) => errors.push(String(error)));
           const frame = await openPart(page, base, part.path, width, look, mode);
           await waitReady(frame, width, look, mode);
           const phone = width < 768;
@@ -266,6 +509,14 @@ for (const part of PARTS.filter(isPartAvailable)) {
 
           await expectNoSidewaysScroll(frame, 'initial');
           await auditKeyboard(page, frame);
+
+          // F93-A7: with no stored records (stand-in session only, no data
+          // APIs) every screen still shows a plain loading or empty state and
+          // never a Not found panel, and no script error escapes.
+          const screenText = (await frame.locator('#fs-panel-screen').innerText()).trim();
+          expect(screenText.length, `${part.screen} shows a plain no-data state`).toBeGreaterThan(0);
+          await expect(frame.locator('.fs-notfound'), `${part.screen} has no Not found panel`).toHaveCount(0);
+          expect(errors, `${part.screen} raises no script error`).toEqual([]);
 
           if (phone) {
             const agentTab = frame.locator('[role="tab"]', { hasText: 'Your agent' });
@@ -540,4 +791,117 @@ test('F65-A4: the phone drawer shows the account chip whole', async ({ page, bas
   expect(fit!.menuScrollHeight, 'the phone drawer needs no scrolling to show the chip').toBeLessThanOrEqual(
     fit!.menuClientHeight + 1,
   );
+});
+
+// ---------------------------------------------------------------------------
+// F93-A7 — screen coverage, the two hosted screens with stand-in data, and the
+// states a screen has with no data. Every screen S0 to S11 must be in the
+// parts list or hosted by a folded screen whose host carries its slot; a
+// missing screen fails here. S5 (working steps and question card) is opened
+// with stand-in stored events; S10 (the map) is hosted inside the quiz view.
+// ---------------------------------------------------------------------------
+
+test('F93-A7: every screen S0 to S11 is in the parts list or hosted by a folded screen', async () => {
+  // Self-check: the check catches a screen that drops out of the parts list.
+  const withoutResults = PARTS.filter((part) => part.slot !== 'screen:results');
+  expect(
+    missingScreens(withoutResults),
+    'the coverage check catches S8 when its parts line is missing',
+  ).toContain('S8 (screen:results)');
+
+  const missing = missingScreens(PARTS);
+  expect(
+    missing,
+    `screen S0 to S11 missing from the parts list or its host: ${missing.join('; ')}`,
+  ).toEqual([]);
+  expect(SCREEN_REQUIREMENTS.map((requirement) => requirement.screen)).toEqual([
+    'S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11',
+  ]);
+
+  // Every direct screen has an available part and a path the loop opens.
+  const available = PARTS.filter(isPartAvailable);
+  for (const requirement of SCREEN_REQUIREMENTS) {
+    if (!requirement.slots) continue;
+    for (const slot of requirement.slots) {
+      const part = available.find((entry) => entry.slot === slot);
+      expect(part, `${requirement.screen} slot ${slot} is an available part with a path`).toBeTruthy();
+      expect(part!.path.startsWith('/'), `${requirement.screen} slot ${slot} has an app path`).toBe(true);
+    }
+  }
+});
+
+for (const width of WIDTHS) {
+  for (const look of LOOKS) {
+    test(`F93-A7: S5 working steps and question card with stand-in data: ${width}px ${look}`, async ({
+      page,
+      baseURL,
+    }) => {
+      const base = baseURL ?? 'http://127.0.0.1:3100';
+      await page.setViewportSize({ width, height: 800 });
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(String(error)));
+      await installStandIn(page);
+      await installConversationStandIn(page);
+      await seedTopSession(page, base);
+
+      await page.goto(`${base}/c/${DEMO_CHAT}?look=${look}`, { waitUntil: 'domcontentloaded' });
+      const frame = page.mainFrame();
+      await waitReady(frame, width, look, 'top');
+
+      await frame.waitForSelector('.fs-steps-working', { timeout: 30_000 });
+      await expect(frame.locator('.fs-steps-headline').first()).toHaveText('Working, step 2');
+      await expect(frame.locator('.fs-steps-working').first()).toContainText('Researched the evening class offer');
+      await frame.waitForSelector('[data-question-id="q_demo_1"]', { timeout: 30_000 });
+      await expect(frame.locator('[data-question-id="q_demo_1"]')).toContainText('Who is the page for?');
+      await expect(frame.locator('[data-question-id="q_demo_1"]')).toContainText('Solo owners');
+
+      await expectNoSidewaysScroll(frame, 'S5 working');
+      await auditKeyboard(page, frame);
+      expect(errors, 'S5 raises no script error').toEqual([]);
+    });
+  }
+}
+
+test('F93-A7: the frame shows its loading state, and signed out holds no data', async ({ browser, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+
+  // Loading: the frame with grey outline panels while the session is checked.
+  const loadingContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const loadingPage = await loadingContext.newPage();
+  try {
+    await seedTopSession(loadingPage, base);
+    await loadingPage.route('**/api/session', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(standInAnswer({ frame: false })),
+      });
+    });
+    const navigation = loadingPage.goto(`${base}/?look=dark`, { waitUntil: 'domcontentloaded' });
+    await loadingPage.waitForSelector('.fs-app.fs-loading', { timeout: 30_000 });
+    await navigation;
+    await waitReady(loadingPage.mainFrame(), 1280, 'dark', 'top');
+  } finally {
+    await loadingContext.close();
+  }
+
+  // Signed out: the first-party session cookie is absent, so the middleware
+  // sends the bare shell to sign-in and no menu or company data is drawn.
+  const signedOutContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const signedOutPage = await signedOutContext.newPage();
+  try {
+    await installStandIn(signedOutPage);
+    await signedOutPage.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
+    await signedOutPage.waitForURL((url) => url.pathname === '/sign-in', { timeout: 30_000 });
+    await expect(signedOutPage.locator('nav[aria-label="Main menu"]')).toHaveCount(0);
+    await expect(signedOutPage.locator('.fs-account')).toHaveCount(0);
+    const text = await signedOutPage.locator('body').innerText();
+    expect(text.length).toBeGreaterThan(0);
+    for (const value of ['chat_demo', 'run_demo', 'approval_demo', 'Sample Bakery Co.']) {
+      expect(text.includes(value), `signed out holds no "${value}"`).toBe(false);
+    }
+  } finally {
+    await signedOutContext.close();
+  }
 });
