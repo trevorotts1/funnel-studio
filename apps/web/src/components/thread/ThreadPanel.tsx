@@ -19,7 +19,8 @@ import {
   type Turn,
   type UndoRevisionView,
 } from './view';
-import type { ApprovalDecider, ApprovalViewer, MessageSender } from '../../lib/cards';
+import { ThreadApprovals } from '../approvals/ThreadApprovals';
+import type { ApprovalDecider, ApprovalRecord, ApprovalViewer, MessageSender } from '../../lib/cards';
 
 // F75 — the conversation, drawn once for both places: full width in the
 // middle (S4) and as the docked column on S6 to S11. Every turn comes from the
@@ -313,6 +314,9 @@ export type ThreadPanelProps = {
   viewer?: ApprovalViewer | null;
   on_decide?: ApprovalDecider;
   on_send_message?: MessageSender;
+  approvals?: readonly ApprovalRecord[];
+  approval_viewer?: ApprovalViewer | null;
+  on_decide_approval?: ApprovalDecider;
 };
 
 const noApprovalDecider: ApprovalDecider = async () => {
@@ -331,6 +335,9 @@ export function ThreadPanel({
   viewer = null,
   on_decide,
   on_send_message,
+  approvals,
+  approval_viewer,
+  on_decide_approval,
 }: ThreadPanelProps) {
   const [folded, setFolded] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -464,6 +471,12 @@ export function ThreadPanel({
       <style>{THREAD_CSS}</style>
       {header}
       <div className="fs-thread-scroll">
+        <ThreadApprovals
+          events={view.events}
+          approvals={approvals}
+          viewer={approval_viewer}
+          decide={on_decide_approval}
+        />
         {displayTurns.length === 0 ? (
           <p className="fs-muted">Send a message to start the conversation.</p>
         ) : null}
