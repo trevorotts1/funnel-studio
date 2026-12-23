@@ -5,9 +5,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { SESSION_COOKIE, SESSION_HEADER, encodeSessionCookie, type SessionClaims } from '../../src/lib/auth/session';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
+import { ID_PATTERN } from '../../src/lib/contract/common';
 import {
   DEFAULT_FILTERS,
   STARTING_TILES,
+  currentTileDataSource,
   dashboardViewSchema,
   fetchDashboards,
   fetchTileData,
@@ -29,9 +31,20 @@ import {
   type DashboardRouteContext,
   type DashboardsHandlers,
 } from '../../src/app/api/dashboards/route-factory';
+import {
+  buildTileEngineCommand,
+  defaultTileDataSource,
+  engineCommandEndpoint,
+  makeEngineCommandTransport,
+  makeF95TileDataSource,
+  parseTileCommand,
+  type EngineCommand,
+  type EngineCommandTransport,
+} from '../../src/app/api/dashboards/engine-command';
 import * as dashboardsRoute from '../../src/app/api/dashboards/route';
 import * as dashboardItemRoute from '../../src/app/api/dashboards/[dashboardId]/route';
 import * as tileDataRoute from '../../src/app/api/dashboards/tile-data/route';
+import * as engineRoute from '../../src/app/api/dashboards/engine/route';
 
 const APP = 'https://app.example.test';
 const NOW_ISO = '2026-12-23T12:00:00Z';
@@ -257,6 +270,7 @@ class StandInVerifier implements SessionVerifier {
       owner_id: ownerId,
       role: role as SessionClaims['role'],
       expires_at: '2026-12-23T13:00:00Z',
+      app_on: true,
     });
   }
 
@@ -312,7 +326,14 @@ type Harness = {
   sourceCalls: TileQuery[];
 };
 
-function harness(options: { deps?: boolean; tileSource?: TileSourceMode } = {}): Harness {
+function harness(
+  options: {
+    deps?: boolean;
+    tileSource?: TileSourceMode;
+    f95?: EngineCommandTransport;
+    engineTransport?: EngineCommandTransport;
+  } = {},
+): Harness {
   const db = seeded();
   const verifier = new StandInVerifier();
   verifier.register(TOKEN_A, COMPANY_A, USER_A, 'owner');
@@ -322,8 +343,9 @@ function harness(options: { deps?: boolean; tileSource?: TileSourceMode } = {}):
   verifier.register(TOKEN_BAD_CLAIMS, 'company-a', 'owner-a');
   const sourceCalls: TileQuery[] = [];
   const mode = options.tileSource === undefined ? 'ok' : options.tileSource;
-  const tileSource: TileDataSource | null =
-    mode === null
+  const tileSource: TileDataSource | null = options.f95
+    ? makeF95TileDataSource(options.f95)
+    : mode === null
       ? null
       : {
           async tileData(query: TileQuery): Promise<TileData> {
@@ -340,6 +362,7 @@ function harness(options: { deps?: boolean; tileSource?: TileSourceMode } = {}):
           verifier,
           storeFor: (session) => makeSupabaseDashboardsStore(db as unknown as SupabaseClient, session),
           tileSource,
+          ...(options.engineTransport ? { engineTransport: options.engineTransport } : {}),
         },
   );
   return { db, verifier, handlers, sourceCalls };
@@ -1063,4 +1086,291 @@ test('F88 client calls: list, create, rename, save and tile data use the routes 
   } finally {
     globalThis.fetch = savedFetch;
   }
+});
+
+// ---------------------------------------------------------------------------
+// R3 — a real F95 tile-data source is connected at dashboards startup and runs
+// F71's tile.data through the F95 engine dispatcher for the signed-in company
+// ---------------------------------------------------------------------------
+
+test('R3: the dashboards server starts with a real F95 tile-data source connected', () => {
+  const source = currentTileDataSource();
+  assert.ok(source !== null && typeof source.tileData === 'function', 'startup connected a tile source');
+  assert.equal(source, defaultTileDataSource(), 'the connected source is the real F95 tile source');
+});
+
+test('R3: tile-data runs F71 tile.data through the F95 dispatcher scoped to the signed-in company', async () => {
+  const commands: Array<{ command: EngineCommand; context: unknown }> = [];
+  const f95: EngineCommandTransport = async (command, context) => {
+    commands.push({ command, context });
+    return { state: 'done', details: sampleData(command.inputs as unknown as TileQuery) };
+  };
+  const h = harness({ f95 });
+  const view = {
+    period: { kind: 'days' as const, days: 7 as const },
+    filters: { ...DEFAULT_FILTERS },
+  };
+  const queries = tileQueriesFor(STARTING_TILES, view);
+
+  let res = await h.handlers.tileData(
+    makeRequest('POST', '/api/dashboards/tile-data', { token: TOKEN_A, body: { queries } }),
+  );
+  assert.equal(res.status, 200);
+  const tiles = (await readJson(res)).tiles as Array<{ tile_id: string; data: TileData }>;
+  assert.equal(tiles.length, 7);
+  assert.equal(commands.length, 7, 'F71 was asked once for each tile through F95');
+  for (let i = 0; i < queries.length; i += 1) {
+    const { command, context } = commands[i];
+    assert.equal(command.action, 'tile.data');
+    assert.equal(command.schema_version, '1.0');
+    assert.equal(command.client_id, COMPANY_A, 'company comes from the signed-in session');
+    assert.equal(command.run_id, COMPANY_A);
+    assert.equal(command.workspace_id, COMPANY_A);
+    assert.equal(command.location_id, COMPANY_A);
+    assert.equal(command.binding_id, COMPANY_A);
+    assert.equal(command.source_channel, 'command_line');
+    assert.deepEqual(command.principal, { kind: 'owner', id: USER_A });
+    assert.deepEqual(command.origin, { door: 'app' });
+    assert.match(command.command_id, ID_PATTERN);
+    assert.match(command.request_key, ID_PATTERN);
+    assert.deepEqual(command.inputs, queries[i].query);
+    assert.deepEqual((context as { origin?: string }).origin, APP);
+    assert.equal(tiles[i].tile_id, queries[i].tile_id);
+    assert.deepEqual(tiles[i].data.request, queries[i].query);
+  }
+
+  // Unsigned callers never reach F95; another company is scoped to company B.
+  commands.length = 0;
+  res = await h.handlers.tileData(makeRequest('POST', '/api/dashboards/tile-data', { body: { queries } }));
+  assert.equal(res.status, 401);
+  assert.equal(commands.length, 0);
+  res = await h.handlers.tileData(
+    makeRequest('POST', '/api/dashboards/tile-data', { token: TOKEN_B, body: { queries: [queries[0]] } }),
+  );
+  assert.equal(res.status, 200);
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].command.client_id, COMPANY_B);
+  assert.equal(commands[0].command.run_id, COMPANY_B);
+  assert.equal(commands[0].command.principal.id, USER_B);
+
+  // An F95 refusal is a 502 refusal for the browser, with no numbers invented.
+  const refusing = harness({
+    f95: async () => ({ state: 'refused', message: 'The ledger is stale.' }),
+  });
+  res = await refusing.handlers.tileData(
+    makeRequest('POST', '/api/dashboards/tile-data', { token: TOKEN_A, body: { queries: [queries[0]] } }),
+  );
+  assert.equal(res.status, 502);
+  assert.equal((await readJson(res)).refusal, 'tile_data_unavailable');
+});
+
+test('R3: the dashboards engine route sends signed tile commands through F95 with the session company', async () => {
+  const commands: EngineCommand[] = [];
+  const contexts: Array<{ origin?: string } | undefined> = [];
+  const transport: EngineCommandTransport = async (command, context) => {
+    commands.push(command);
+    contexts.push(context);
+    return { state: 'done', details: { ...command.inputs } };
+  };
+  const h = harness({ engineTransport: transport });
+  const request: DashboardTile = {
+    ...STARTING_TILES[0],
+    period: { ...STARTING_TILES[0].period },
+    filters: { ...STARTING_TILES[0].filters },
+  };
+  const requestInput = {
+    title: request.title,
+    measure: request.measure,
+    grouping: request.grouping,
+    period: request.period,
+    filters: request.filters,
+  };
+  const query: TileQuery = {
+    measure: 'sign_ups',
+    grouping: 'audience',
+    period: { kind: 'range', start: '2026-12-01', end: '2026-12-15' },
+    filters: { campaign_id: 'run_spring', source: 'meta:ad-1', ad_network: 'meta' },
+  };
+
+  let res = await h.handlers.engineCommand(
+    makeRequest('POST', '/api/dashboards/engine', {
+      token: TOKEN_A,
+      body: { command: { name: 'tile.request', input: requestInput } },
+    }),
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(await readJson(res), { state: 'done', details: requestInput });
+  assert.equal(commands.length, 1);
+  const first = commands[0];
+  assert.equal(first.action, 'tile.request');
+  assert.equal(first.client_id, COMPANY_A);
+  assert.equal(first.run_id, COMPANY_A);
+  assert.equal(first.workspace_id, COMPANY_A);
+  assert.equal(first.location_id, COMPANY_A);
+  assert.equal(first.binding_id, COMPANY_A);
+  assert.equal(first.schema_version, '1.0');
+  assert.equal(first.source_channel, 'command_line');
+  assert.equal(first.expected_revision, 0);
+  assert.deepEqual(first.approval_refs, []);
+  assert.deepEqual(first.principal, { kind: 'owner', id: USER_A });
+  assert.deepEqual(first.origin, { door: 'app' });
+  assert.deepEqual(first.inputs, requestInput);
+  assert.equal(contexts[0]?.origin, APP);
+  assert.match(first.command_id, ID_PATTERN);
+  assert.match(first.request_key, ID_PATTERN);
+
+  // Company B's signed command carries B's company, never A's.
+  res = await h.handlers.engineCommand(
+    makeRequest('POST', '/api/dashboards/engine', {
+      token: TOKEN_B,
+      body: { command: { name: 'tile.data', input: query } },
+    }),
+  );
+  assert.equal(res.status, 200);
+  assert.equal(commands.length, 2);
+  assert.equal(commands[1].action, 'tile.data');
+  assert.equal(commands[1].client_id, COMPANY_B);
+  assert.equal(commands[1].run_id, COMPANY_B);
+  assert.equal(commands[1].principal.id, USER_B);
+  assert.deepEqual(commands[1].inputs, query);
+
+  // Unsigned callers, unknown commands, bad inputs and a request-supplied
+  // company never reach F95.
+  commands.length = 0;
+  res = await h.handlers.engineCommand(
+    makeRequest('POST', '/api/dashboards/engine', { body: { command: { name: 'tile.data', input: query } } }),
+  );
+  assert.equal(res.status, 401);
+  const badBodies: unknown[] = [
+    { command: { name: 'page.move_section_up', input: { page: 'p', revision: 1, block_id: 'b' } } },
+    { command: { name: 'tile.data', input: { ...query, client_id: COMPANY_B } } },
+    { command: { name: 'tile.data', input: query, client_id: COMPANY_B } },
+    { command: { name: 'tile.data', input: { ...query, measure: 'nope' } } },
+    { command: { name: 'tile.request', input: { title: 'x' } } },
+    { command: 'tile.data' },
+    { command: { name: 'tile.data', input: query }, extra: true },
+  ];
+  for (const body of badBodies) {
+    res = await h.handlers.engineCommand(
+      makeRequest('POST', '/api/dashboards/engine', { token: TOKEN_A, body }),
+    );
+    assert.equal(res.status, 400, `refused: ${JSON.stringify(body).slice(0, 60)}`);
+    assert.equal((await readJson(res)).refusal, 'bad_request');
+  }
+  res = await h.handlers.engineCommand(
+    makeRequest('POST', '/api/dashboards/engine', { token: TOKEN_A, body: [] }),
+  );
+  assert.equal(res.status, 400);
+  res = await h.handlers.engineCommand(
+    makeRequest('POST', '/api/dashboards/engine', {
+      token: TOKEN_A,
+      body: { command: { name: 'tile.data', input: query }, company_id: COMPANY_B },
+    }),
+  );
+  assert.equal(res.status, 400);
+  assert.equal((await readJson(res)).refusal, 'company_from_session');
+  assert.equal(commands.length, 0, 'refused requests never ask F95');
+
+  // A failing F95 transport answers 502 without any company data.
+  const broken = harness({
+    engineTransport: async () => {
+      throw new Error('engine unavailable');
+    },
+  });
+  res = await broken.handlers.engineCommand(
+    makeRequest('POST', '/api/dashboards/engine', { token: TOKEN_A, body: { command: { name: 'tile.data', input: query } } }),
+  );
+  assert.equal(res.status, 502);
+  const failedJson = await readJson(res);
+  assert.equal(failedJson.refusal, 'tile_data_unavailable');
+  assertNoCompanyData(failedJson, 'engine transport failure');
+});
+
+test('R3: the F95 transport posts the full engine Command to the command entry and defaults to /api/command', async () => {
+  const query: TileQuery = {
+    measure: 'visitors',
+    grouping: 'funnel',
+    period: { kind: 'days', days: 7 },
+    filters: { ...DEFAULT_FILTERS },
+  };
+  const parsed = parseTileCommand({ name: 'tile.data', input: query });
+  assert.ok(parsed);
+  const command = buildTileEngineCommand(parsed, { company_id: COMPANY_A, owner_id: USER_A });
+
+  const sent: Array<{ url: string; init: RequestInit }> = [];
+  const transport = makeEngineCommandTransport({
+    endpoint: () => 'https://engine.example.test/api/command',
+    fetchImpl: async (url, init = {}) => {
+      sent.push({ url: String(url), init });
+      return new Response(JSON.stringify({ state: 'done', details: sampleData(query) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.deepEqual(await transport(command, { origin: APP }), { state: 'done', details: sampleData(query) });
+  assert.equal(sent[0].url, 'https://engine.example.test/api/command');
+  assert.equal(sent[0].init.method, 'POST');
+  assert.equal(
+    sent[0].init.body,
+    JSON.stringify({ company_id: COMPANY_A, command }),
+    'the wrapper company matches the command client_id, as F95 requires',
+  );
+
+  // Parsing keeps only checked tile commands; other engine actions are refused.
+  assert.equal(parseTileCommand({ name: 'page.block_map', input: { page: 'p', revision: 1 } }), null);
+  assert.equal(parseTileCommand({ name: 'tile.data', input: { ...query, period: { kind: 'days', days: 2 } } }), null);
+  assert.deepEqual(parseTileCommand({ name: 'tile.data', input: query }), { name: 'tile.data', input: query });
+
+  // Endpoint resolution: explicit setting wins, else the app address plus
+  // /api/command (keeping any base path).
+  const saved = {
+    app: process.env.APP_ADDRESS,
+    next: process.env.NEXT_PUBLIC_APP_URL,
+    vercel: process.env.VERCEL_URL,
+    explicit: process.env.UFA_ENGINE_COMMAND_URL,
+  };
+  const restore = (name: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  };
+  try {
+    delete process.env.UFA_ENGINE_COMMAND_URL;
+    delete process.env.NEXT_PUBLIC_APP_URL;
+    delete process.env.VERCEL_URL;
+    process.env.APP_ADDRESS = 'https://app.example.test/base/';
+    assert.equal(engineCommandEndpoint(), 'https://app.example.test/base/api/command');
+    delete process.env.APP_ADDRESS;
+    assert.equal(engineCommandEndpoint('https://request.example.test'), 'https://request.example.test/api/command');
+    process.env.UFA_ENGINE_COMMAND_URL = 'https://engine.example.test/command';
+    assert.equal(engineCommandEndpoint('https://request.example.test'), 'https://engine.example.test/command');
+  } finally {
+    restore('APP_ADDRESS', saved.app);
+    restore('NEXT_PUBLIC_APP_URL', saved.next);
+    restore('VERCEL_URL', saved.vercel);
+    restore('UFA_ENGINE_COMMAND_URL', saved.explicit);
+  }
+
+  const unset = makeEngineCommandTransport({ endpoint: () => null });
+  await assert.rejects(unset(command), /not set/);
+  const empty = makeEngineCommandTransport({
+    endpoint: () => 'https://engine.example.test/api/command',
+    fetchImpl: async () => new Response('not json', { status: 502 }),
+  });
+  await assert.rejects(empty(command), /could not be reached/);
+});
+
+test('R3: the exported engine route refuses anonymous callers and accepts POST only', async () => {
+  assert.equal(typeof engineRoute.POST, 'function');
+  assert.equal('GET' in engineRoute, false);
+  const res = await engineRoute.POST(
+    new Request(`${APP}/api/dashboards/engine`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ command: { name: 'tile.data', input: {} } }),
+    }),
+  );
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get('set-cookie'), null);
+  assertNoCompanyData(await readJson(res), 'POST /api/dashboards/engine');
 });
