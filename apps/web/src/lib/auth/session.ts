@@ -28,7 +28,8 @@ export type SessionClaims = {
   owner_id: string;
   role: 'owner' | 'member';
   expires_at: string;
-  app_on: boolean;
+  // Optional only for older stand-ins; requireSession fails closed unless true.
+  app_on?: boolean;
 };
 
 export type SessionBuildRefusal = 'session_wrong_owner' | 'session_wrong_company' | 'session_unavailable';

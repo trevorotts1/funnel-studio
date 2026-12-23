@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { BrandMark, Card } from '../../components/ui/primitives';
 import { httpsOrigin } from '../../lib/auth/address';
 import { setMemorySession } from '../../lib/auth/client';
 import {
@@ -20,6 +21,11 @@ import type { Session } from '../../lib/auth/session';
 // the session runs out.
 
 type Status = 'waiting' | 'trading' | 'signed_in' | 'expired' | 'failed';
+
+const titleStyle: CSSProperties = {
+  margin: 0,
+  fontSize: 'var(--fs-text-title)',
+};
 
 export function EmbedFrame({ children }: { children?: ReactNode }) {
   const [status, setStatus] = useState<Status>('waiting');
@@ -127,10 +133,13 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
       {status === 'signed_in' ? (
         children ?? null
       ) : (
-        <>
-          <h1>Funnel Studio</h1>
-          <p role="status">{message}</p>
-        </>
+        <Card className="fs-signin-card" style={{ width: '100%', padding: 'var(--fs-space-xl)' }}>
+          <BrandMark size={28} />
+          <h1 style={titleStyle}>Funnel Studio</h1>
+          <p role="status" className="fs-muted" style={{ margin: 0 }}>
+            {message}
+          </p>
+        </Card>
       )}
     </main>
   );

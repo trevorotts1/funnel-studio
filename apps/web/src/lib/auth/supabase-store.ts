@@ -279,13 +279,13 @@ export class SupabaseSessionIssuer implements SessionIssuer {
     if (error) throw new Error('company choice could not be stored');
   }
 
-  async issueForOwner(ownerId: string, companyId: string): Promise<IssueOwnerResult> {
+  async issueForOwner(ownerId: string, companyId?: string): Promise<IssueOwnerResult> {
     try {
       const { data: got, error: getError } = await this.client.auth.admin.getUserById(ownerId);
       const email = got?.user?.email;
       if (getError || !email) return { ok: false, reason: 'unknown_owner' };
       // The access token hook stamps the chosen company, checked against memberships.
-      await this.setChosenCompany(ownerId, companyId);
+      if (companyId) await this.setChosenCompany(ownerId, companyId);
       const { data: link, error: linkError } = await this.client.auth.admin.generateLink({ type: 'magiclink', email });
       const hashed = link?.properties?.hashed_token;
       if (linkError || !hashed) return { ok: false, reason: 'unavailable' };

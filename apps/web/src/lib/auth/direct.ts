@@ -134,7 +134,7 @@ export async function verifyDirectSignIn(
     foundUserId = await store.findUserId(email);
     if (foundUserId) {
       membership = pickMembership(await store.getMembershipsForUser(foundUserId), requestedCompany);
-      if (membership) await issuer.setChosenCompany(foundUserId, membership.company_id);
+      if (membership) await issuer.setChosenCompany?.(foundUserId, membership.company_id);
     }
   } catch {
     return refusal('sign_in_unavailable', 'Sign-in is not available right now.', 503);
