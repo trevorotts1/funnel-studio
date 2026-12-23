@@ -141,7 +141,7 @@ function turnRow(id: string, seq: number, text: string, page: string | null = nu
 
 type EngineCall = { url: string; authorization: string | null; body: Row };
 
-function harness(answer: (body: Row) => unknown) {
+function harness(answer: (body: Row) => unknown, companies = [A]) {
   const db = new StandInDatabase();
   db.tables = {
     chats: [{ id: CHAT, company_id: A, title: 'Class', state: 'working', last_activity_at: T, hidden: false, created_at: T, updated_at: T }],
@@ -165,7 +165,7 @@ function harness(answer: (body: Row) => unknown) {
     caf_connections: [{ company_id: A, state: 'linked', note: null, last_worked_at: T, linked_at: T, created_at: T, updated_at: T }],
     approvals: [],
   };
-  const jobs = createInMemoryJobStore({ companies: [{ company_id: A, app_on: true }] });
+  const jobs = createInMemoryJobStore({ companies: companies.map((company_id) => ({ company_id, app_on: true })) });
   const calls: EngineCall[] = [];
   const sandboxes: SandboxCreateParams[] = [];
   const files: string[] = [];
@@ -564,6 +564,38 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
     assert.ok(!stored.includes(value));
   }
   assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).sandbox_seconds, 30, 'its time counts to the daily limit');
+});
+
+test('in one keeper run each page job gets the login of its own company, and timed work names its company and gets none', async () => {
+  const h = harness(() => ({ ok: true, summary: { ran: [], missed: [], next_due_at: null } }), [A, B]);
+  h.db.tables.caf_connections.push({ ...h.db.tables.caf_connections[0], company_id: B });
+  for (const name of ['caf_location_id', 'caf_private_token', 'caf_signin_token']) h.db.secrets[`${B}|${name}`] = `planted-B-${name}`;
+  const jobs = [];
+  for (const company_id of [A, B]) jobs.push(await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { company_id, run_id: RUN }));
+  const loginOf = (jobId: string) => `ufa_job_${jobId.replace(/-/g, '')}`;
+  const rpc = h.db.rpc.bind(h.db);
+  h.db.rpc = async (fn, args) => {
+    h.db.jobLogin = fn === 'app_open_job_login' ? loginOf(args.p_job_id) : null;
+    return rpc(fn, args);
+  };
+  await h.keep();
+
+  assert.deepEqual(new Set((await h.jobs.listJobs()).map((job) => job.state)), new Set(['done']));
+  const ticks = h.calls.filter((call) => call.body.command?.action === ENGINE_TICK_ACTION);
+  assert.deepEqual(ticks.map((call) => [call.body.company_id, call.body.command.client_id]).sort(), [[A, A], [B, B]]);
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(
+    h.db.rpcs.filter((call) => call.fn === 'app_open_job_login').map((call) => call.args.p_job_id).sort(),
+    jobs.map((job) => job.job_id).sort(),
+    'a login for the two page jobs, none for the timed work',
+  );
+  assert.equal(h.sandboxes.length, 2);
+  for (const job of jobs) {
+    const own = h.sandboxes.find((params) => String(params.env?.UFA_WORKER_DB_URL).includes(loginOf(job.job_id)));
+    const claims = JSON.parse(Buffer.from(String(own?.env?.UFA_JOB_FILES_TOKEN).split('.')[1], 'base64url').toString('utf8'));
+    assert.equal(claims.company_id, job.company_id);
+    assert.equal(JSON.stringify(own?.env).includes('planted-B-'), job.company_id === B, 'and only its own company\'s sign-in');
+  }
 });
 
 test('without the files or database setting a heavy job fails in plain words before a sandbox starts', async () => {
