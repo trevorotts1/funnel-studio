@@ -48,6 +48,19 @@ jobs:
             echo "Applying $f"
             "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d wall_test -v ON_ERROR_STOP=1 -f "$f"
           done
+          "$PG_BIN/pg_dump" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d wall_test --schema-only --no-comments > "$RUNNER_TEMP/schema1.sql"
+          echo "Applying every migration a second time"
+          for f in "${migrations[@]}"; do
+            echo "Applying $f"
+            "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d wall_test -v ON_ERROR_STOP=1 -f "$f"
+          done
+          "$PG_BIN/pg_dump" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d wall_test --schema-only --no-comments > "$RUNNER_TEMP/schema2.sql"
+          for f in "$RUNNER_TEMP/schema1.sql" "$RUNNER_TEMP/schema2.sql"; do
+            sed '/^\\restrict/d; /^\\unrestrict/d' "$f" > "$f.filtered"
+            mv "$f.filtered" "$f"
+          done
+          diff -u "$RUNNER_TEMP/schema1.sql" "$RUNNER_TEMP/schema2.sql"
+          echo "ok - every migration applied twice with no error and no schema change"
 
       - name: Run the company-wall test
         run: |
