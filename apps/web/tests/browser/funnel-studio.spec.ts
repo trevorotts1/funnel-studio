@@ -1,4 +1,5 @@
 import { test, expect, type Frame, type Page } from '@playwright/test';
+import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
 import { PARTS, isPartAvailable } from '../../src/lib/parts';
 
 // The phase's one browser test, first version (F65; completed by F93).
@@ -21,6 +22,16 @@ const MODES = ['top', 'frame'] as const;
 
 type Look = (typeof LOOKS)[number];
 type Mode = (typeof MODES)[number];
+
+// Middleware sends any page without a session token to /sign-in; the stand-in
+// data needs this cookie on the document request, top level and inside a frame.
+// SameSite=None because the frame stand-in's outer page is about:blank.
+test.beforeEach(async ({ context, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await context.addCookies([
+    { name: SESSION_COOKIE, value: 'stand-in-session', url: `${base}/`, sameSite: 'None', secure: true },
+  ]);
+});
 
 async function installStandIn(page: Page) {
   await page.route('**/api/session', async (route) => {
