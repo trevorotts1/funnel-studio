@@ -37,9 +37,13 @@ const MODEL_KEY = 'planted-model-key-A';
 const OTHER_KEY = 'planted-model-key-B';
 const ENGINE_SECRET = 'planted-engine-secret';
 const SIGNING_SECRET = 'planted-signing-secret';
-const SANDBOX_DB = 'postgresql://worker.ref:planted-db-password@pooler.supabase.example.test:6543/postgres';
+const DB_PASSWORD = 'planted-db-password';
+const SANDBOX_DB = `postgresql://worker.ref:${DB_PASSWORD}@pooler.supabase.example.test:6543/postgres`;
 const T = '2026-12-23T18:00:00Z';
 const NOW = new Date('2026-12-23T18:05:00Z');
+
+// Node 20 has no WebSocket and the Supabase client will not start without one.
+(globalThis as unknown as Record<string, unknown>).WebSocket ??= class {};
 
 type Row = Record<string, any>;
 
@@ -655,7 +659,7 @@ test('without the files or database setting a heavy job fails in plain words bef
     ['SUPABASE_JWT_SECRET', undefined],
     ['UFA_SANDBOX_DB_URL', undefined],
     ['UFA_SANDBOX_DB_URL', 'planted-not-an-address'],
-    ['UFA_SANDBOX_DB_URL', 'postgresql://worker:planted-db-password@10.0.0.1:6543/postgres'],
+    ['UFA_SANDBOX_DB_URL', `postgresql://worker:${DB_PASSWORD}@10.0.0.1:6543/postgres`],
   ] as const) {
     const right = process.env[name];
     if (value === undefined) delete process.env[name];

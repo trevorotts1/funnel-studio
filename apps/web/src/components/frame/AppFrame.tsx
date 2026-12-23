@@ -146,6 +146,13 @@ export function AppFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frameMode, queryPrefs?.look, queryPrefs?.menu_width]);
 
+  // Inside a frame the saved look arrives with the session, after the first draw.
+  useEffect(() => {
+    if (!frameMode) return;
+    setPrefs((current) => mergePrefs(mergePrefs(current, session?.prefs), queryPrefs));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frameMode, session?.prefs?.look, session?.prefs?.menu_width, queryPrefs?.look, queryPrefs?.menu_width]);
+
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.look = prefs.look;
