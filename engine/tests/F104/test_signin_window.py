@@ -4,12 +4,15 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import signal
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -219,14 +222,6 @@ class SignInWindowTests(unittest.TestCase):
             make_window(browser, idle_limit_seconds=0)  # type: ignore[arg-type]
 
 
-class FakeLocator:
-    def __init__(self, count: int) -> None:
-        self._count = count
-
-    def count(self) -> int:
-        return self._count
-
-
 class FakeKeyboard:
     def __init__(self) -> None:
         self.typed: list[str] = []
@@ -255,20 +250,15 @@ class FakePlaywrightPage:
         *,
         url: str,
         token: Any = None,
-        password_fields: int = 1,
         screen: bytes = b"\x89PNG-production-browser-screen",
     ) -> None:
         self.url = url
         self.token = token
-        self.password_fields = password_fields
         self.screen = screen
         self.keyboard = FakeKeyboard()
         self.mouse = FakeMouse()
         self.navigated: list[str] = []
         self.screenshot_calls = 0
-
-    def locator(self, selector: str) -> FakeLocator:
-        return FakeLocator(self.password_fields if "password" in selector else 0)
 
     def evaluate(self, _script: str) -> Any:
         return self.token
@@ -291,14 +281,19 @@ class FakeCdpOpener:
         return contextlib.nullcontext(self.browser)
 
 
+def typed(key: str) -> Any:
+    """One key on the driver's stdin, the way the sandbox command gets it."""
+    return mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(key.encode("utf-8"))))
+
+
 class ProductionBrowserTests(unittest.TestCase):
     def test_browser_production_forwards_keys_clicks_and_reads_done(self) -> None:
         for name in ("send_key", "send_click", "screenshot_png", "signed_in", "sign_in_token", "close"):
             self.assertTrue(callable(getattr(PlaywrightSignInBrowser, name, None)), f"production SignInBrowser has {name}")
         initial = "https://caf-signin.example.test/sign-in"
-        page = FakePlaywrightPage(url=initial + "#step", token=None, password_fields=1)
+        page = FakePlaywrightPage(url=initial + "#step", token=None)
         closed: list[str] = []
-        browser = PlaywrightSignInBrowser(page, initial_url=initial, closer=lambda: closed.append("closed"))
+        browser = PlaywrightSignInBrowser(page, closer=lambda: closed.append("closed"))
 
         browser.send_key("a")
         browser.send_key("B")
@@ -324,11 +319,10 @@ class ProductionBrowserTests(unittest.TestCase):
         page.token = "bad\ntoken"
         self.assertIsNone(browser.sign_in_token())
 
-        # Leaving the sign-in page without a password field also means signed in.
+        # The emailed-code page is another address with no password field: still not signed in.
         page.token = None
-        page.url = "https://caf-signin.example.test/dashboard"
-        page.password_fields = 0
-        self.assertTrue(browser.signed_in())
+        page.url = "https://caf-signin.example.test/verify-code"
+        self.assertFalse(browser.signed_in())
 
         browser.navigate(initial)
         self.assertEqual(page.navigated, [initial])
@@ -341,40 +335,88 @@ class ProductionBrowserTests(unittest.TestCase):
             base = Path(tmp)
             initial = "https://caf-signin.example.test/sign-in"
             (base / "window.json").write_text(json.dumps({"url": initial}), encoding="utf-8")
-            page = FakePlaywrightPage(url=initial, token=None, password_fields=1)
-            browser = PlaywrightSignInBrowser(page, initial_url=initial)
+            page = FakePlaywrightPage(url=initial, token=None)
+            browser = PlaywrightSignInBrowser(page)
             opener = FakeCdpOpener(browser)
-            planted = "planted-password-hunter2-0123456789"
+            planted = "planted password-hunter2-\u00e9 "
 
             outputs: list[str] = []
             for ch in planted:
                 out = io.StringIO()
-                with contextlib.redirect_stdout(out):
-                    self.assertEqual(signin_browser.main(["key", ch], opener=opener, base_dir=base), 0)
+                with contextlib.redirect_stdout(out), typed(ch):
+                    self.assertEqual(signin_browser.main(["key"], opener=opener, base_dir=base), 0)
                 outputs.append(out.getvalue())
             self.assertEqual("".join(page.keyboard.typed), planted)
             self.assertEqual("".join(outputs), '{"ok":true}\n' * len(planted))
             self.assertNotIn(planted, "".join(outputs))
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(signin_browser.main(["key", "Enter"], opener=opener, base_dir=base), 0)
+            with contextlib.redirect_stdout(out), typed("Enter"):
+                self.assertEqual(signin_browser.main(["key"], opener=opener, base_dir=base), 0)
             self.assertEqual(page.keyboard.pressed, ["Enter"])
             self.assertNotIn("Enter", out.getvalue())
             self.assertEqual(opener.urls, [initial] * (len(planted) + 1))
 
             for bad in ("", "x" * 65, "a\x00b"):
                 out = io.StringIO()
-                with contextlib.redirect_stdout(out):
-                    self.assertEqual(signin_browser.main(["key", bad], opener=opener, base_dir=base), 1)
+                with contextlib.redirect_stdout(out), typed(bad):
+                    self.assertEqual(signin_browser.main(["key"], opener=opener, base_dir=base), 1)
                 self.assertEqual(json.loads(out.getvalue()), {"ok": False, "error": "a typed key is one short string"})
+
+            # A key given as an argument would sit in Vercel's command record: refused.
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(signin_browser.main(["key", "a"], opener=opener, base_dir=base), 1)
+            self.assertEqual(json.loads(out.getvalue()), {"ok": False, "error": "key takes its key on stdin"})
+            self.assertEqual("".join(page.keyboard.typed), planted)
+            for path in base.iterdir():
+                self.assertIn(path.name, ("window.json", "activity"))
+            self.assertEqual((base / "activity").read_bytes(), b"", "the activity file holds a time, never a key")
+
+    def test_browser_driver_counts_idle_time_from_the_last_key_or_click(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            initial = "https://caf-signin.example.test/sign-in"
+            (base / "window.json").write_text(json.dumps({"url": initial}), encoding="utf-8")
+            opener = FakeCdpOpener(PlaywrightSignInBrowser(FakePlaywrightPage(url=initial)))
+
+            def run(argv: list[str]) -> dict[str, Any]:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), typed("a"):
+                    self.assertEqual(signin_browser.main(argv, opener=opener, base_dir=base), 0)
+                return json.loads(out.getvalue())
+
+            for argv in (["key"], ["click", "1", "2"]):
+                (base / "activity").touch()
+                long_ago = time.time() - 700
+                os.utime(base / "activity", (long_ago, long_ago))
+                self.assertGreaterEqual(run(["state"])["idle_seconds"], 700)
+                self.assertGreaterEqual(run(["state"])["idle_seconds"], 700, "looking is not activity")
+                run(argv)
+                self.assertLess(run(["state"])["idle_seconds"], 60)
+
+    def test_browser_driver_launch_starts_the_idle_clock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            initial = "https://caf-signin.example.test/sign-in"
+            page = FakePlaywrightPage(url=initial)
+            fake = mock.MagicMock()
+            with (
+                mock.patch.dict(sys.modules, {"playwright": fake, "playwright.sync_api": fake.sync_api}),
+                mock.patch.object(signin_browser.subprocess, "Popen", return_value=mock.Mock(pid=4242)),
+                mock.patch.object(signin_browser.urllib.request, "urlopen"),
+                mock.patch.object(signin_browser, "_CdpSession", lambda: contextlib.nullcontext(PlaywrightSignInBrowser(page))),
+            ):
+                self.assertEqual(signin_browser.launch_chromium(initial, base_dir=base), {"ok": True})
+            self.assertEqual(page.navigated, [initial])
+            self.assertTrue((base / "activity").exists())
 
     def test_browser_driver_state_token_click_close_and_launch_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             initial = "https://caf-signin.example.test/sign-in"
             (base / "window.json").write_text(json.dumps({"url": initial}), encoding="utf-8")
-            page = FakePlaywrightPage(url=initial, token=None, password_fields=1)
-            browser = PlaywrightSignInBrowser(page, initial_url=initial)
+            page = FakePlaywrightPage(url=initial, token=None)
+            browser = PlaywrightSignInBrowser(page)
             opener = FakeCdpOpener(browser)
 
             def run(argv: list[str], **kwargs: Any) -> tuple[int, dict[str, Any]]:
@@ -383,14 +425,17 @@ class ProductionBrowserTests(unittest.TestCase):
                     code = signin_browser.main(argv, opener=opener, base_dir=base, **kwargs)
                 return code, json.loads(out.getvalue())
 
+            (base / "activity").touch()  # launch leaves it
             code, payload = run(["state"])
+            self.assertLess(payload.pop("idle_seconds"), 60)
             self.assertEqual((code, payload), (0, {"ok": True, "signed_in": False}))
             self.assertEqual((base / "screen.png").read_bytes(), page.screen)
 
-            page.url = "https://caf-signin.example.test/dashboard"
-            page.password_fields = 0
+            planted = "planted-window-sign-in-token-0007"
+            page.token = planted
             (base / "screen.png").unlink()
             code, payload = run(["state"])
+            payload.pop("idle_seconds")
             self.assertEqual((code, payload), (0, {"ok": True, "signed_in": True}))
             self.assertFalse((base / "screen.png").exists(), "no screen picture is kept once signed in")
 
@@ -401,10 +446,16 @@ class ProductionBrowserTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertFalse(payload["ok"])
 
-            planted = "planted-window-sign-in-token-0007"
-            page.token = planted
             code, payload = run(["token"])
-            self.assertEqual((code, payload), (0, {"ok": True, "token": planted}))
+            self.assertEqual((code, payload), (0, {"ok": True}), "the token is never printed")
+            self.assertEqual((base / "token").read_text(encoding="utf-8"), planted)
+            self.assertEqual((base / "token").stat().st_mode & 0o777, 0o600)
+            page.token = None
+            code, payload = run(["token"])
+            self.assertEqual((code, payload), (0, {"ok": True}))
+            self.assertFalse((base / "token").exists(), "no old token is left to read")
+            page.token = planted
+            run(["token"])
 
             (base / "screen.png").write_bytes(b"x")
             (base / "chrome.pid").write_text("4242", encoding="utf-8")
@@ -414,6 +465,8 @@ class ProductionBrowserTests(unittest.TestCase):
             self.assertEqual(killed, [(4242, signal.SIGTERM)])
             self.assertFalse((base / "chrome.pid").exists())
             self.assertFalse((base / "screen.png").exists())
+            self.assertFalse((base / "token").exists())
+            self.assertFalse((base / "activity").exists())
 
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -429,8 +482,8 @@ class ProductionBrowserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             empty = Path(tmp)
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(signin_browser.main(["key", "a"], base_dir=empty), 1)
+            with contextlib.redirect_stdout(out), typed("a"):
+                self.assertEqual(signin_browser.main(["key"], base_dir=empty), 1)
             self.assertEqual(json.loads(out.getvalue()), {"ok": False, "error": "no sign-in window is open"})
 
     def test_browser_driver_has_no_logger_and_writes_no_key_file(self) -> None:
