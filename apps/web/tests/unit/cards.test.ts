@@ -902,15 +902,23 @@ test('F77-D3: ThreadCards classifies page and quiz events; only finished and sta
   assert.ok(html.includes('data-chat-id="chat_demo_1"'));
   assert.ok(html.includes('data-turn-id="turn_demo_1"'));
 
-  // The row holds the two finished cards and the stale page card.
+  // The row holds the two finished cards and the stale page card, and nothing
+  // else: the slice ends at the row section's own close, before the next card.
   const rowStart = html.indexOf('data-page-card-row="true"');
   const rowRegionStart = html.indexOf('data-page-row="true"');
   assert.ok(rowStart >= 0 && rowRegionStart > rowStart);
-  const rowHtml = html.slice(rowStart, html.indexOf('data-card-state="loading"', rowRegionStart));
+  const rowEnd = html.indexOf('</section>', rowStart);
+  assert.ok(rowEnd > rowRegionStart, 'the row section closes after its scroll region');
+  const rowHtml = html.slice(rowStart, rowEnd);
   assert.ok(rowHtml.includes('Solo owners page'));
   assert.ok(rowHtml.includes('Which cake are you'));
   assert.ok(rowHtml.includes('Out of date. Last updated 22 December 2026 at 14:30 UTC.'));
   assert.ok(rowHtml.includes('open now'));
+  // Loading, building, empty and failed shells stay on the ResultCard path.
+  assert.equal(rowHtml.includes('data-card-state="loading"'), false, 'loading outline stays out of the row');
+  assert.equal(rowHtml.includes('Outline page'), false, 'building outline stays out of the row');
+  assert.equal(rowHtml.includes('No page yet.'), false, 'empty shell stays out of the row');
+  assert.equal(rowHtml.includes('The page checks failed.'), false, 'failed shell stays out of the row');
 
   // Loading page event: outline card with its name and Loading word, never a
   // solid card saying No picture stored yet.
