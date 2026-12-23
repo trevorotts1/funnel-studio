@@ -37,6 +37,8 @@ WORKER_ROLE = "worker"
 
 SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 CREATE_TABLE_RE = re.compile(r"^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)", re.IGNORECASE)
+# PostgreSQL cannot infer a type for a parameter it only compares with NULL (`? IS NULL`).
+IS_NULL_TEST_RE = re.compile(r"\s*IS\s+(?:NOT\s+)?NULL\b", re.IGNORECASE)
 
 
 class CloudStoreError(Exception):
@@ -76,7 +78,7 @@ def adapt_sql(sql: str, values: Sequence[Any] = ()) -> Tuple[str, Tuple[Any, ...
             quote = char
             out.append(char)
         elif char == "?":
-            out.append("%s")
+            out.append("CAST(%s AS TEXT)" if IS_NULL_TEST_RE.match(sql, index + 1) else "%s")
         else:
             out.append(char)
         index += 1
