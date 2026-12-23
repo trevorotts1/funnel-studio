@@ -15,7 +15,16 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { SessionVerifier } from '../../lib/auth/issuer';
 import { readSupabaseAdminEnv } from '../../lib/auth/supabase';
-import { SupabaseSessionVerifier } from '../../lib/auth/supabase-store';
+import { SupabaseAuthStore, SupabaseSessionVerifier } from '../../lib/auth/supabase-store';
+import {
+  CafLinkService,
+  CafRefusal,
+  CafSignInManager,
+  SupabaseCafLinkStore,
+  currentSignInWindowStarter,
+  type CafLinkView,
+  type SignInWindowStarter,
+} from '../../lib/caf-link';
 import { ID_PATTERN } from '../../lib/contract/common';
 import {
   ConnectRefusal,
@@ -25,6 +34,7 @@ import {
   type ConnectRecordStore,
   type ConnectService,
   type ConnectionTester,
+  type ConvertAndFlowLinkInput,
   type ConvertAndFlowLinker,
   type ConvertAndFlowReport,
   type ModelConnectionKind,
@@ -231,12 +241,56 @@ export function createSupabaseSecretVault(client: SupabaseClient): SecretVault {
 
 // F104 owns the Convert & Flow link flow (bring from the box, or sign in once
 // in the window) and destroys the stored values on unlink (caf_unlink).
-// shortcut: until F104's link flow is folded into the build branch, Link
-// answers a plain refusal and changes nothing; wire F104's link service here.
-export function createSupabaseCafLinker(client: SupabaseClient): ConvertAndFlowLinker {
+export type SupabaseCafLinkerOptions = {
+  starter?: SignInWindowStarter | null;
+  signInUrl?: string | null;
+  now?: () => number;
+};
+
+function reportFromCafView(view: CafLinkView): ConvertAndFlowReport {
+  return { state: view.state, last_worked_at: view.last_worked_at, note: view.note };
+}
+
+function refusalFromCaf(error: CafRefusal): ConnectRefusal {
+  if (error.status === 400) return new ConnectRefusal('bad_request', error.message, 400);
+  return new ConnectRefusal('caf_link_unavailable', error.message, error.status);
+}
+
+export function createSupabaseCafLinker(
+  client: SupabaseClient,
+  options: SupabaseCafLinkerOptions = {},
+): ConvertAndFlowLinker {
+  const store = new SupabaseCafLinkStore(client);
+  const service = new CafLinkService({ store, boxes: new SupabaseAuthStore(client), now: options.now });
+  const signIn = new CafSignInManager({
+    store,
+    starter: options.starter === undefined ? currentSignInWindowStarter() : options.starter,
+    signInUrl: options.signInUrl === undefined ? (process.env.CAF_SIGNIN_URL ?? null) : options.signInUrl,
+    now: options.now,
+  });
   return {
-    async link(_companyId) {
-      throw new ConnectRefusal('caf_link_unavailable', 'Linking Convert & Flow is not available right now.', 503);
+    async link(companyId, ownerId, input: ConvertAndFlowLinkInput = {}) {
+      try {
+        if (input.request !== undefined) {
+          const view = await service.linkFromBox({
+            companyId,
+            actorId: ownerId,
+            ownerApproved: input.ownerApproved === true,
+            request: input.request,
+          });
+          return reportFromCafView(view);
+        }
+        await signIn.start(companyId, ownerId);
+        return reportFromCafView(await service.status(companyId));
+      } catch (error) {
+        if (error instanceof ConnectRefusal) throw error;
+        if (error instanceof CafRefusal) throw refusalFromCaf(error);
+        throw new ConnectRefusal(
+          'caf_link_unavailable',
+          'Convert & Flow could not be linked right now. Nothing was changed.',
+          503,
+        );
+      }
     },
 
     async unlink(companyId) {
@@ -256,17 +310,136 @@ export function createSupabaseCafLinker(client: SupabaseClient): ConvertAndFlowL
   };
 }
 
-// shortcut: F99's engine host runs the one tool-call test question; until that
-// bridge is wired at fold-in, the test fails honestly in words and changes
-// nothing (F112-A4).
-export const unavailableConnectionTester: ConnectionTester = {
-  async test() {
-    return {
-      ok: false,
-      reason: 'Testing a model connection is not connected yet. Nothing was changed.',
-    };
-  },
+// F99's one tool-call test question runs in the engine host (F95's
+// engine/api/command.py entry). The host command model.test_connection calls
+// ModelConnections.test_connection(company_id, connection_id); the key is read
+// from Vault through the test port and handed over for this one call only.
+export const ENGINE_MODEL_TEST_ACTION = 'model.test_connection';
+const ENGINE_COMMAND_PATH = '/api/command';
+
+export type EngineHostCommand = {
+  client_id: string;
+  action: string;
+  inputs?: Record<string, unknown>;
 };
+
+export type EngineHostCommandRunner = (command: EngineHostCommand) => Promise<unknown>;
+
+// shortcut: the host command is expected at /api/command on the app's own
+// address (or UFA_ENGINE_COMMAND_URL); use the dedicated setting when the Vercel
+// Python function is mounted elsewhere.
+function engineCommandEndpoint(): string | null {
+  const explicit = (process.env.UFA_ENGINE_COMMAND_URL ?? '').trim();
+  if (explicit.length > 0) return explicit;
+  const configured = (
+    process.env.APP_ADDRESS ??
+    process.env.NEXT_PUBLIC_APP_URL ??
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+  ).trim();
+  if (configured.length === 0) return null;
+  try {
+    const base = new URL(configured);
+    if (base.protocol !== 'https:' && base.protocol !== 'http:') return null;
+    return `${base.origin}${base.pathname.replace(/\/+$/, '')}${ENGINE_COMMAND_PATH}`;
+  } catch {
+    return null;
+  }
+}
+
+export function createEngineHostCommandRunner(
+  options: { endpoint?: string | null; fetchImpl?: typeof fetch } = {},
+): EngineHostCommandRunner {
+  return async (command) => {
+    const endpoint = options.endpoint ?? engineCommandEndpoint();
+    if (!endpoint) throw new Error('The engine host command is not connected. Nothing was changed.');
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ company_id: command.client_id, command }),
+    });
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (isRecord(data) && data.ok === false) {
+      const error = data.error;
+      throw new Error(
+        typeof error === 'string' && error.length > 0
+          ? error
+          : 'The engine host command failed. Nothing was changed.',
+      );
+    }
+    if (!response.ok) throw new Error('The engine host command failed. Nothing was changed.');
+    if (data === null) throw new Error('The engine host command gave no answer. Nothing was changed.');
+    return data;
+  };
+}
+
+function proofFromEngineAnswer(answer: unknown): { passed: boolean; reason: string | null } | null {
+  if (!isRecord(answer)) return null;
+  if (answer.state === 'refused' || answer.state === 'failed') {
+    const reason =
+      typeof answer.message === 'string'
+        ? answer.message
+        : typeof answer.reason === 'string'
+          ? answer.reason
+          : null;
+    return { passed: false, reason };
+  }
+  const candidates: unknown[] = [
+    answer.proof,
+    isRecord(answer.details) ? answer.details.proof : null,
+    answer.details,
+    answer,
+  ];
+  for (const candidate of candidates) {
+    if (!isRecord(candidate)) continue;
+    if (typeof candidate.passed === 'boolean') {
+      return {
+        passed: candidate.passed,
+        reason: typeof candidate.reason === 'string' ? candidate.reason : null,
+      };
+    }
+  }
+  return null;
+}
+
+export function createEngineConnectionTester(
+  runCommand: EngineHostCommandRunner = createEngineHostCommandRunner(),
+): ConnectionTester {
+  return {
+    async test(connection, readSecret) {
+      const secret = await readSecret();
+      const answer = await runCommand({
+        client_id: connection.company_id,
+        action: ENGINE_MODEL_TEST_ACTION,
+        inputs: {
+          company_id: connection.company_id,
+          connection_id: connection.connection_id,
+          connection: {
+            connection_id: connection.connection_id,
+            company_id: connection.company_id,
+            connection_name: connection.connection_name,
+            kind: connection.kind,
+            address: connection.address,
+            key_name: connection.key_name,
+          },
+          secret,
+        },
+      });
+      const proof = proofFromEngineAnswer(answer);
+      if (!proof) {
+        return { ok: false, reason: 'The engine gave no test result. Nothing was changed.' };
+      }
+      if (proof.passed) return { ok: true };
+      return { ok: false, reason: proof.reason ?? '' };
+    },
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Production wiring
@@ -300,6 +473,7 @@ export function createConnectSessionClient(
 export type ConnectDepsFactories = {
   makeClient?: ConnectClientFactory;
   tester?: ConnectionTester;
+  engineCommand?: EngineHostCommandRunner;
   cafLinkFactory?: (admin: SupabaseClient) => ConvertAndFlowLinker;
   now?: () => number;
 };
@@ -313,7 +487,7 @@ export function createProductionConnectDeps(
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
   const cafLinkFactory = factories.cafLinkFactory ?? createSupabaseCafLinker;
-  const tester = factories.tester ?? unavailableConnectionTester;
+  const tester = factories.tester ?? createEngineConnectionTester(factories.engineCommand);
   return {
     verifier: new SupabaseSessionVerifier(admin),
     serviceFor: (_companyId, accessToken) => {

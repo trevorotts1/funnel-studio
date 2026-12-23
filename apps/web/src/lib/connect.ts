@@ -14,6 +14,7 @@
 //   from a request body, and every record read back is checked against it.
 
 import type { z } from 'zod';
+import { getMemorySession } from './auth/client';
 import { SESSION_HEADER } from './auth/session-constants';
 import { ID_PATTERN } from './contract/common';
 import {
@@ -305,8 +306,13 @@ export type ConnectionTester = {
 
 // F104 owns the Convert & Flow link flow (bring from the box, or sign in once
 // in the window), destroys its stored values on unlink and returns the new state.
+export type ConvertAndFlowLinkInput = {
+  ownerApproved?: boolean;
+  request?: unknown;
+};
+
 export type ConvertAndFlowLinker = {
-  link(companyId: string): Promise<ConvertAndFlowReport>;
+  link(companyId: string, ownerId: string, input?: ConvertAndFlowLinkInput): Promise<ConvertAndFlowReport>;
   unlink(companyId: string): Promise<ConvertAndFlowReport>;
 };
 
@@ -335,7 +341,7 @@ export type ConnectService = {
   addModelConnection(companyId: string, input: AddModelConnectionInput): Promise<AddModelConnectionResult>;
   chooseModelConnection(companyId: string, connectionId: string): Promise<ConnectionReport>;
   testModelConnection(companyId: string, connectionId: string): Promise<ModelTestResult>;
-  linkConvertAndFlow(companyId: string): Promise<ConnectionReport>;
+  linkConvertAndFlow(companyId: string, ownerId: string, input?: ConvertAndFlowLinkInput): Promise<ConnectionReport>;
   unlinkConvertAndFlow(companyId: string): Promise<ConnectionReport>;
 };
 
@@ -494,10 +500,10 @@ export function createConnectService(options: ConnectServiceOptions): ConnectSer
       return { passed: true, reason: null, report: reportAt(next, caf) };
     },
 
-    async linkConvertAndFlow(companyId) {
+    async linkConvertAndFlow(companyId, ownerId, input) {
       let state: ConvertAndFlowReport;
       try {
-        state = await cafLink.link(companyId);
+        state = await cafLink.link(companyId, ownerId, input);
       } catch (error) {
         if (error instanceof ConnectRefusal) throw error;
         throw new ConnectRefusal('caf_link_unavailable', 'Convert & Flow could not be linked right now. Nothing was changed.', 503);
@@ -575,10 +581,9 @@ export function connectKeyPlan(key: string, shiftKey: boolean, current: number, 
 
 // Session rules follow F96 fix 3: inside Command Center's frame there is no
 // cookie, so every call carries the person's own session token in the session
-// header and omits cookies; as a top page the first-party cookie rides.
-// Until F96's shared client (lib/auth/client.ts) is folded into the build
-// branch, the integrator wires setConnectSessionTokenSource to the page's
-// memory session (one line beside the slot).
+// header and omits cookies; as a top page the first-party cookie rides. The
+// token comes from the shared memory session (lib/auth/client.ts), or from an
+// explicitly injected source when one is set.
 export type ConnectSessionTokenSource = () => string | null;
 
 let sessionTokenSource: ConnectSessionTokenSource | null = null;
@@ -588,13 +593,16 @@ export function setConnectSessionTokenSource(source: ConnectSessionTokenSource |
 }
 
 function currentSessionToken(): string | null {
-  if (!sessionTokenSource) return null;
-  try {
-    const token = sessionTokenSource();
-    return typeof token === 'string' && token.length > 0 ? token : null;
-  } catch {
-    return null;
+  if (sessionTokenSource) {
+    try {
+      const token = sessionTokenSource();
+      if (typeof token === 'string' && token.length > 0) return token;
+    } catch {
+      // fall through to the shared memory session
+    }
   }
+  const token = getMemorySession()?.token;
+  return typeof token === 'string' && token.length > 0 ? token : null;
 }
 
 function framedNow(): boolean {

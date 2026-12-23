@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -41,29 +42,35 @@ import {
   type ConnectionTestOutcome,
   type ConnectionTester,
   type ConnectRecordStore,
+  type ConvertAndFlowLinkInput,
   type ConvertAndFlowLinker,
   type ConvertAndFlowReport,
   type ModelConnectionRecord,
   type SecretVault,
 } from '../../src/lib/connect';
 import { connectionReportSchema, connectionToolsSchema } from '../../src/lib/contract/cloud';
-import { ID_PATTERN } from '../../src/lib/contract/common';
+import { ID_PATTERN, canonicalJson } from '../../src/lib/contract/common';
 import {
   SESSION_COOKIE,
   SESSION_HEADER,
   encodeSessionCookie,
   type SessionClaims,
 } from '../../src/lib/auth/session';
+import { setMemorySession } from '../../src/lib/auth/client';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
+import { registerSignInWindowStarter, type SignInWindowStartRequest } from '../../src/lib/caf-link';
 import { makeConnectHandlers, type ConnectDeps } from '../../src/app/api/connect/route-factory';
 import {
   createConnectSessionClient,
+  createEngineConnectionTester,
+  createEngineHostCommandRunner,
   createProductionConnectDeps,
+  createSupabaseCafLinker,
   createSupabaseConnectRecordStore,
   createSupabaseSecretVault,
   readConnectEnv,
-  unavailableConnectionTester,
   type ConnectEnv,
+  type EngineHostCommand,
 } from '../../src/components/connect/supabase-adapters';
 import * as connectRoute from '../../src/app/api/connect/route';
 import {
@@ -241,12 +248,14 @@ class FakeTester implements ConnectionTester {
 class FakeCafLinker implements ConvertAndFlowLinker {
   linkCalls = 0;
   unlinkCalls = 0;
+  linkLog: Array<{ companyId: string; ownerId: string; input?: ConvertAndFlowLinkInput }> = [];
   linkState: ConvertAndFlowReport = { state: 'linked', last_worked_at: NOW_ISO, note: null };
   linkThrows: Error | null = null;
   unlinkThrows: Error | null = null;
 
-  async link(): Promise<ConvertAndFlowReport> {
+  async link(companyId: string, ownerId: string, input?: ConvertAndFlowLinkInput): Promise<ConvertAndFlowReport> {
     this.linkCalls += 1;
+    this.linkLog.push({ companyId, ownerId, input });
     if (this.linkThrows) throw this.linkThrows;
     return clone(this.linkState);
   }
@@ -1440,7 +1449,8 @@ test('the web route handles every owner action and names only its own adapters',
   assert.ok(adapters.includes('createConnectSessionClient(env, accessToken, makeClient)'));
   assert.equal(adapters.includes('app_connection_secret_put'), true);
   assert.equal(adapters.includes('caf_unlink'), true);
-  assert.equal(typeof unavailableConnectionTester.test, 'function');
+  assert.equal(typeof createEngineConnectionTester, 'function');
+  assert.equal(typeof createEngineHostCommandRunner, 'function');
 });
 
 // ---------------------------------------------------------------------------
@@ -1454,6 +1464,7 @@ function makeFakeSupabase(
   label: 'admin' | 'session',
   calls: FakeCall[],
   tables: Record<string, Array<Record<string, unknown>>>,
+  rpcAnswer?: (fn: string, args: unknown) => { data: unknown; error: unknown },
 ) {
   function query(table: string, op: 'select' | 'upsert', payload?: unknown) {
     const q: {
@@ -1524,7 +1535,7 @@ function makeFakeSupabase(
     },
     async rpc(fn: string, args: unknown) {
       calls.push({ client: label, method: 'rpc', arg: fn, payload: args });
-      return { data: null, error: null };
+      return rpcAnswer ? rpcAnswer(fn, args) : { data: null, error: null };
     },
   };
   return fake as unknown as SupabaseClient;
@@ -1750,6 +1761,359 @@ test('client calls parse every answer and surface the plain refusal', async () =
   assert.equal(typeof buildConnectionReport, 'function');
   assert.equal(buildConnectionReport([], { state: 'not_linked', last_worked_at: null, note: null }, NOW_ISO).browser.lane, 'cloud_browser');
   assert.equal(typeof ConnectRefusal, 'function');
+});
+
+// ---------------------------------------------------------------------------
+// Join repairs: CF-5 real linker, CF-6 memory session token, CF-8 real tester.
+// ---------------------------------------------------------------------------
+
+function makeFakeCafClient(pairedBoxes: Record<string, Record<string, unknown>>) {
+  const calls: Array<{ method: string; arg: string; payload?: unknown }> = [];
+  let connectionRow: Record<string, unknown> | null = null;
+  const client = {
+    from(table: string) {
+      calls.push({ method: 'from', arg: table });
+      return {
+        select: (_cols?: string) => ({
+          eq: (col: string, val: unknown) => ({
+            maybeSingle: async () => {
+              if (table === 'paired_boxes') {
+                const row = Object.values(pairedBoxes).find((item) => item.id === val);
+                return { data: row ?? null, error: null };
+              }
+              if (table === 'caf_connections') {
+                return {
+                  data: connectionRow && connectionRow.company_id === val ? connectionRow : null,
+                  error: null,
+                };
+              }
+              return { data: null, error: null };
+            },
+          }),
+        }),
+      };
+    },
+    async rpc(fn: string, args: Record<string, unknown>) {
+      calls.push({ method: 'rpc', arg: fn, payload: args });
+      if (fn === 'caf_store_link') {
+        connectionRow = {
+          company_id: args.p_company_id,
+          state: 'linked',
+          note: null,
+          last_worked_at: null,
+          linked_at: NOW_ISO,
+          updated_at: NOW_ISO,
+        };
+        return { data: connectionRow, error: null };
+      }
+      return { data: null, error: null };
+    },
+  };
+  return { client: client as unknown as SupabaseClient, calls };
+}
+
+let connectBoxRequestCounter = 0;
+
+function signedBoxRequest(
+  companyId: string,
+  privateKey: ReturnType<typeof generateKeyPairSync>['privateKey'],
+  values: { location_id: string; private_token: string; signin_token: string },
+): Record<string, unknown> {
+  const payload = {
+    box_id: 'box_a',
+    company_id: companyId,
+    issued_at: NOW_ISO,
+    request_key: `req_cf58_${++connectBoxRequestCounter}`,
+    values,
+  };
+  const signature = cryptoSign(null, Buffer.from(canonicalJson(payload), 'utf8'), privateKey).toString('base64url');
+  return { ...payload, signature };
+}
+
+test('CF-6 framed calls fall back to the shared memory session token', () => {
+  try {
+    setConnectSessionTokenSource(null);
+    setMemorySession({ token: TOKEN_A });
+    const framed = connectRequestInit('GET');
+    const headers = framed.headers as Record<string, string>;
+    assert.equal(headers[SESSION_HEADER], TOKEN_A);
+    assert.equal(headers['x-fs-frame'], '1');
+    assert.equal(framed.credentials, 'omit');
+
+    setConnectSessionTokenSource(() => TOKEN_A_MEMBER);
+    assert.equal(
+      (connectRequestInit('GET').headers as Record<string, string>)[SESSION_HEADER],
+      TOKEN_A_MEMBER,
+      'an explicit source wins',
+    );
+
+    setConnectSessionTokenSource(() => '');
+    assert.equal(
+      (connectRequestInit('GET').headers as Record<string, string>)[SESSION_HEADER],
+      TOKEN_A,
+      'an empty source falls back to the memory session',
+    );
+
+    setMemorySession(null);
+    setConnectSessionTokenSource(null);
+    const top = connectRequestInit('GET');
+    assert.equal((top.headers as Record<string, string>)[SESSION_HEADER], undefined);
+    assert.equal((top.headers as Record<string, string>)['x-fs-frame'], '0');
+    assert.equal(top.credentials, 'same-origin');
+  } finally {
+    setConnectSessionTokenSource(null);
+    setMemorySession(null);
+  }
+});
+
+test('CF-5 link_caf threads the verified owner id and passes a signed box request on', async () => {
+  const h = makeHarness();
+  const box = {
+    box_id: 'box_a',
+    company_id: COMPANY_A,
+    issued_at: NOW_ISO,
+    request_key: 'req_cf5',
+    values: { location_id: 'loc', private_token: 'priv', signin_token: 'sig' },
+    signature: 'standin-signature',
+  };
+  let res = await h.handlers.post(
+    makeRequest('POST', { token: TOKEN_A, body: { action: 'link_caf', owner_approved: true, request: box } }),
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(h.linker.linkLog.at(-1), {
+    companyId: COMPANY_A,
+    ownerId: USER_A,
+    input: { ownerApproved: true, request: box },
+  });
+
+  res = await h.handlers.post(makeRequest('POST', { token: TOKEN_A, body: { action: 'link_caf' } }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(h.linker.linkLog.at(-1), { companyId: COMPANY_A, ownerId: USER_A, input: undefined });
+
+  const before = h.linker.linkCalls;
+  for (const body of [
+    { action: 'link_caf', company_id: COMPANY_B },
+    { action: 'link_caf', owner_approved: 'yes' },
+    { action: 'link_caf', extra: 1 },
+  ]) {
+    const refused = await h.handlers.post(makeRequest('POST', { token: TOKEN_A, body }));
+    assert.equal(refused.status, 400);
+  }
+  assert.equal(h.linker.linkCalls, before, 'refused link bodies never reach the linker');
+});
+
+test('CF-5 the production linker links from a signed box request and starts the sign-in window', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pairedBoxes: Record<string, Record<string, unknown>> = {
+    box_a: {
+      id: 'box_a',
+      company_id: COMPANY_A,
+      public_key: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      box_address: 'https://cc-a.example.test',
+      paired_at: NOW_ISO,
+      revoked_at: null,
+    },
+  };
+  const starts: SignInWindowStartRequest[] = [];
+  const starter = async (startRequest: SignInWindowStartRequest) => {
+    starts.push(startRequest);
+    return {
+      async sendKey() {},
+      async sendClick() {},
+      async poll() {
+        return { state: 'open' as const, done: false, closed: false, screenshot: null, message: null };
+      },
+      async takeToken() {
+        return null;
+      },
+      async close() {},
+    };
+  };
+  registerSignInWindowStarter(starter);
+  try {
+    const fake = makeFakeCafClient(pairedBoxes);
+    const linker = createSupabaseCafLinker(fake.client, {
+      signInUrl: 'https://caf-signin.example.test/sign-in',
+      now: () => NOW,
+    });
+    const values = { location_id: 'cf5-location', private_token: 'cf5-private', signin_token: 'cf5-signin' };
+    const request = signedBoxRequest(COMPANY_A, privateKey, values);
+
+    await assert.rejects(
+      () => linker.link(COMPANY_A, USER_A, { ownerApproved: false, request }),
+      (error: unknown) =>
+        error instanceof ConnectRefusal && error.status === 403 && /owner must say yes/.test(error.message),
+    );
+    assert.equal(
+      fake.calls.filter((call) => call.method === 'rpc' && call.arg === 'caf_store_link').length,
+      0,
+      'no owner yes: nothing is stored',
+    );
+
+    const linked = await linker.link(COMPANY_A, USER_A, { ownerApproved: true, request });
+    assert.equal(linked.state, 'linked');
+    assert.equal(linked.last_worked_at, null);
+    assert.equal(linked.note, null);
+    const storeCall = fake.calls.find((call) => call.method === 'rpc' && call.arg === 'caf_store_link');
+    assert.deepEqual(storeCall?.payload, {
+      p_company_id: COMPANY_A,
+      p_location_id: values.location_id,
+      p_private_token: values.private_token,
+      p_signin_token: values.signin_token,
+    });
+    assert.equal(JSON.stringify(linked).includes(values.private_token), false);
+
+    const emptyFake = makeFakeCafClient(pairedBoxes);
+    const windowLinker = createSupabaseCafLinker(emptyFake.client, {
+      signInUrl: 'https://caf-signin.example.test/sign-in',
+      now: () => NOW,
+    });
+    const beforeStart = await windowLinker.link(COMPANY_A, USER_A);
+    assert.equal(beforeStart.state, 'not_linked');
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].company_id, COMPANY_A);
+    assert.equal(starts[0].purpose, 'sign_in');
+    assert.equal(starts[0].persistent, false);
+    assert.deepEqual(starts[0].allowed_hosts, ['caf-signin.example.test']);
+  } finally {
+    registerSignInWindowStarter(null);
+  }
+});
+
+test('CF-8 the production tester reads the key from Vault and maps the engine host proof', async () => {
+  const store = new FakeRecordStore();
+  store.seed(COMPANY_A, seededRecordsA());
+  const vault = new FakeVault();
+  vault.seed(COMPANY_A, keyNameForConnection(CONN_A2), FAKE_KEY);
+  const commands: EngineHostCommand[] = [];
+  const tester = createEngineConnectionTester(async (command) => {
+    commands.push(command);
+    return { state: 'done', details: { passed: true, reason: null } };
+  });
+  const service = createConnectService({ records: store, vault, tester, cafLink: new FakeCafLinker(), now: () => NOW });
+  const passed = await service.testModelConnection(COMPANY_A, CONN_A2);
+  assert.equal(passed.passed, true);
+  assert.equal(passed.reason, null);
+  assert.equal(vault.readCalls, 1, 'the key is read from Vault through the test port');
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].client_id, COMPANY_A);
+  assert.equal(commands[0].action, 'model.test_connection');
+  assert.equal(commands[0].inputs?.company_id, COMPANY_A);
+  assert.equal(commands[0].inputs?.connection_id, CONN_A2);
+  assert.equal(commands[0].inputs?.secret, FAKE_KEY);
+  assert.equal(JSON.stringify(passed).includes(FAKE_KEY), false);
+  const passedRecord = store.state(COMPANY_A).records.find((item) => item.connection_id === CONN_A2);
+  assert.equal(passedRecord?.healthy, true);
+  assert.equal(passedRecord?.last_passed_at, NOW_ISO);
+
+  const saves = store.saves;
+  const failing = createConnectService({
+    records: store,
+    vault,
+    cafLink: new FakeCafLinker(),
+    now: () => NOW,
+    tester: createEngineConnectionTester(async () => ({
+      state: 'done',
+      proof: { passed: false, reason: `The provider refused the key ${FAKE_KEY}.` },
+    })),
+  });
+  const failed = await failing.testModelConnection(COMPANY_A, CONN_A2);
+  assert.equal(failed.passed, false);
+  assert.equal(String(failed.reason).includes(FAKE_KEY), false);
+  assert.ok(String(failed.reason).includes('[hidden]'));
+  assert.equal(store.saves, saves, 'a failed test saves nothing');
+
+  const empty = createEngineConnectionTester(async () => ({ state: 'done' }));
+  const emptyService = createConnectService({ records: store, vault, tester: empty, cafLink: new FakeCafLinker(), now: () => NOW });
+  const noProof = await emptyService.testModelConnection(COMPANY_A, CONN_A2);
+  assert.equal(noProof.passed, false);
+  assert.equal(noProof.reason, 'The engine gave no test result. Nothing was changed.');
+});
+
+test('CF-8 the engine host command runner posts the F95 command shape and surfaces a plain refusal', async () => {
+  const sent: Array<{ url: string; init: RequestInit }> = [];
+  const runner = createEngineHostCommandRunner({
+    endpoint: 'https://app.example.test/api/command',
+    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push({ url: String(input), init: init ?? {} });
+      return new Response(JSON.stringify({ ok: true, proof: { passed: true, reason: null } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch,
+  });
+  const command: EngineHostCommand = {
+    client_id: COMPANY_A,
+    action: 'model.test_connection',
+    inputs: { connection_id: CONN_A1, secret: FAKE_KEY },
+  };
+  const answer = await runner(command);
+  assert.deepEqual(answer, { ok: true, proof: { passed: true, reason: null } });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, 'https://app.example.test/api/command');
+  assert.equal(sent[0].init.method, 'POST');
+  const body = JSON.parse(String(sent[0].init.body)) as Record<string, unknown>;
+  assert.equal(body.company_id, COMPANY_A);
+  assert.deepEqual(body.command, command);
+
+  const refusing = createEngineHostCommandRunner({
+    endpoint: 'https://app.example.test/api/command',
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ ok: false, error: 'The engine refused the command: InvalidInput' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch,
+  });
+  await assert.rejects(() => refusing(command), /refused the command/);
+});
+
+test('CF-8 production deps wire the model test through the engine host command', async () => {
+  const calls: FakeCall[] = [];
+  const adminTables: Record<string, Array<Record<string, unknown>>> = {
+    companies: [{ company_id: COMPANY_A, app_on: true }],
+  };
+  const a2 = record(CONN_A2, COMPANY_A, { healthy: false, last_passed_at: null });
+  const sessionTables: Record<string, Array<Record<string, unknown>>> = {
+    model_connections: [{ ...a2 }],
+  };
+  const makeClient = ((url: string, key: string) => {
+    const isAdmin = key === 'server-key-standin';
+    return isAdmin
+      ? makeFakeSupabase('admin', calls, adminTables, (fn) =>
+          fn === 'app_connection_secret_read' ? { data: FAKE_KEY, error: null } : { data: null, error: null },
+        )
+      : makeFakeSupabase('session', calls, sessionTables);
+  }) as unknown as NonNullable<Parameters<typeof createProductionConnectDeps>[1]>['makeClient'];
+  const env: ConnectEnv = {
+    url: 'https://db.example.test',
+    adminKey: 'server-key-standin',
+    publicKey: 'public-key-standin',
+  };
+  const commands: EngineHostCommand[] = [];
+  const deps = createProductionConnectDeps(env, {
+    makeClient,
+    now: () => NOW,
+    engineCommand: async (command) => {
+      commands.push(command);
+      return { state: 'done', proof: { passed: true, reason: null } };
+    },
+  });
+  const service = deps.serviceFor(COMPANY_A, TOKEN_A);
+  const result = await service.testModelConnection(COMPANY_A, CONN_A2);
+  assert.equal(result.passed, true);
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].action, 'model.test_connection');
+  assert.equal(commands[0].client_id, COMPANY_A);
+  assert.equal(commands[0].inputs?.connection_id, CONN_A2);
+  assert.equal(commands[0].inputs?.secret, FAKE_KEY);
+  const readCalls = calls.filter((call) => call.method === 'rpc' && call.arg === 'app_connection_secret_read');
+  assert.equal(readCalls.length, 1);
+  assert.equal(readCalls[0].client, 'admin');
+  assert.deepEqual(readCalls[0].payload, { p_company_id: COMPANY_A, p_name: keyNameForConnection(CONN_A2) });
+  const saved = (sessionTables.model_connections ?? []).find((row) => row.connection_id === CONN_A2);
+  assert.equal(saved?.healthy, true);
+  assert.equal(saved?.last_passed_at, NOW_ISO);
+  assert.equal(JSON.stringify(result).includes(FAKE_KEY), false);
 });
 
 
