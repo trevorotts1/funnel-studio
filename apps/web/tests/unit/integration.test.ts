@@ -5,6 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
@@ -910,7 +911,7 @@ function makeCrossWorld() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const authStore = new MemoryAuthStore();
-  authStore.addBox({ id: 'box_a', company_id: COMPANY, public_key: publicKeyPem, box_address: CC_A });
+  authStore.addBox({ id: 'box_a', company_id: COMPANY, public_key: publicKeyPem, box_address: CC_A, owner_user_id: OWNER });
   authStore.addMembership(COMPANY, OWNER, 'owner');
   const approvals = makeApprovalWorld(log, threads, authStore);
   const revisions: RevisionRecord[] = [];
