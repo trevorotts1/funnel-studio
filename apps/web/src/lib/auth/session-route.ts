@@ -1,0 +1,158 @@
+import { verifyDirectSignIn, requestSignInCode } from './direct';
+import type { AuthDeps } from './deps';
+import { authenticateRequest, jsonResponse } from './http';
+import { tradePass } from './pass';
+import { readSessionHeader, serializeSessionCookie } from './session';
+
+// POST /api/session:
+//   JSON { pass }               trade a pass (framed path; no cookie set or read)
+//   JSON { email }              send a direct sign-in code
+//   JSON { email, code }        check the code, give a session and one cookie
+//   form post with pass field   top-page pass with a paired Referer, sets one cookie
+// GET /api/session:
+//   the framed path reads the session from the x-ufa-session header only.
+
+export function makeSessionRoute(getDeps: () => AuthDeps | null) {
+  async function GET(request: Request): Promise<Response> {
+    const headerToken = readSessionHeader(request);
+    if (!headerToken) {
+      return jsonResponse({ ok: false, refusal: 'no_session', message: 'A session is needed.' }, 401);
+    }
+    const deps = getDeps();
+    if (!deps) {
+      return jsonResponse({ ok: false, refusal: 'session_unavailable', message: 'Sign-in is not available right now.' }, 503);
+    }
+    const found = await authenticateRequest(request, deps.verifier, { allowCookie: false });
+    if (!found.ok) {
+      return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
+    }
+    return jsonResponse({
+      ok: true,
+      session: {
+        company_id: found.claims.company_id,
+        owner_id: found.claims.owner_id,
+        role: found.claims.role,
+        expires_at: found.claims.expires_at,
+      },
+    });
+  }
+
+  async function POST(request: Request): Promise<Response> {
+    const deps = getDeps();
+    if (!deps) {
+      return jsonResponse({ ok: false, refusal: 'session_unavailable', message: 'Sign-in is not available right now.' }, 503);
+    }
+    const nowMs = deps.now ? deps.now() : Date.now();
+    try {
+      const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
+      if (contentType.startsWith('application/x-www-form-urlencoded') || contentType.startsWith('multipart/form-data')) {
+        return await handlePassForm(request, deps, nowMs);
+      }
+
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, refusal: 'bad_request', message: 'Send JSON.' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return jsonResponse({ ok: false, refusal: 'bad_request', message: 'Send a pass or an email address.' }, 400);
+      }
+      const fields = body as Record<string, unknown>;
+
+      if (fields.pass !== undefined) {
+        const result = await tradePass(
+          deps.store,
+          deps.issuer,
+          { pass: fields.pass, appAddress: deps.appAddress },
+          nowMs,
+        );
+        if (!result.ok) {
+          return jsonResponse({ ok: false, refusal: result.refusal, message: result.message }, result.status);
+        }
+        // No Set-Cookie on the framed trade: the session rides in the answer
+        // and lives in the page's memory.
+        return jsonResponse({ ok: true, session: result.session });
+      }
+
+      if (fields.email !== undefined) {
+        if ('code' in fields && fields.code !== undefined) {
+          const result = await verifyDirectSignIn(
+            deps.store,
+            deps.issuer,
+            { email: fields.email, code: fields.code, companyId: fields.company_id },
+            nowMs,
+          );
+          if (!result.ok) {
+            return jsonResponse({ ok: false, refusal: result.refusal, message: result.message }, result.status);
+          }
+          return jsonResponse(
+            { ok: true, session: result.session },
+            200,
+            { 'set-cookie': serializeSessionCookie(result.session, nowMs) },
+          );
+        }
+        const result = await requestSignInCode(deps.store, deps.issuer, { email: fields.email }, nowMs);
+        if (!result.ok) {
+          return jsonResponse({ ok: false, refusal: result.refusal, message: result.message }, result.status);
+        }
+        return jsonResponse({ ok: true, message: result.message });
+      }
+
+      return jsonResponse({ ok: false, refusal: 'bad_request', message: 'Send a pass or an email address.' }, 400);
+    } catch {
+      return jsonResponse({ ok: false, refusal: 'session_unavailable', message: 'Sign-in is not available right now.' }, 503);
+    }
+  }
+
+  return { GET, POST };
+}
+
+function passFromForm(form: FormData): unknown {
+  const text = form.get('pass') ?? form.get('pass_json');
+  if (typeof text === 'string' && text.trim().length > 0) {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  const fields = ['company_id', 'owner_id', 'pass_id', 'issued_at', 'expires_at', 'audience', 'box_id', 'signature'];
+  if (!fields.every((name) => typeof form.get(name) === 'string')) return null;
+  const candidate: Record<string, string> = {};
+  for (const name of fields) candidate[name] = String(form.get(name));
+  return candidate;
+}
+
+async function handlePassForm(request: Request, deps: AuthDeps, nowMs: number): Promise<Response> {
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return jsonResponse({ ok: false, refusal: 'bad_request', message: 'The form could not be read.' }, 400);
+  }
+  const pass = passFromForm(form);
+  if (!pass) {
+    return jsonResponse({ ok: false, refusal: 'pass_malformed', message: 'The pass is not in the pass shape.' }, 400);
+  }
+  // The browser's Referer names the sender. Command Center's page must send
+  // it; a missing or foreign Referer is refused before the pass is consumed.
+  const senderOrigin = request.headers.get('referer') ?? '';
+  const result = await tradePass(
+    deps.store,
+    deps.issuer,
+    { pass, appAddress: deps.appAddress, senderOrigin },
+    nowMs,
+  );
+  if (!result.ok) {
+    return jsonResponse({ ok: false, refusal: result.refusal, message: result.message }, result.status);
+  }
+  return new Response(null, {
+    status: 303,
+    headers: {
+      location: '/',
+      'cache-control': 'no-store',
+      'set-cookie': serializeSessionCookie(result.session, nowMs),
+    },
+  });
+}
