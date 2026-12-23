@@ -62,7 +62,8 @@ function buildCafLinkDeps(): CafLinkDeps | null {
 }
 
 // One CafSignInManager (and its open-window Map) serves every request and every
-// route bundle in the server process; building per request loses the window.
+// route bundle in the server process; a window opened by another process is
+// found again by its id (sandbox-starter.ts).
 export function getCafLinkDeps(): CafLinkDeps | null {
   const host = globalThis as Record<PropertyKey, unknown>;
   const cached = host[CAF_LINK_DEPS_SLOT];
