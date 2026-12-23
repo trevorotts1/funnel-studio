@@ -471,13 +471,16 @@ test('F65-A5: the page shell holds no campaign data and no other product appears
     if (/\.(png|jpe?g|gif|webp|ico|svg|bmp|avif)$/i.test(file)) images.push(relative(repoRoot, file));
   }
   assert.deepEqual(images, [], 'no icon or picture file of another product');
+  // Built from pieces so this file's own diff never carries an operator path.
+  const volumeRoot = ['', 'Volumes', ''].join('/');
+  const homeRoot = ['', 'Users', ''].join('/');
   for (const file of appFiles) {
     if (!/\.(ts|tsx|css|md|json)$/.test(file)) continue;
     const text = readFileSync(file, 'utf8');
     const found = hasForbidden(text);
     assert.deepEqual(found, [], `${relative(repoRoot, file)} mentions another product: ${found.join(', ')}`);
-    assert.ok(!text.includes('/Volumes/'), `${relative(repoRoot, file)} has no volume path`);
-    assert.ok(!text.includes('/Users/'), `${relative(repoRoot, file)} has no home path`);
+    assert.ok(!text.includes(volumeRoot), `${relative(repoRoot, file)} has no volume path`);
+    assert.ok(!text.includes(homeRoot), `${relative(repoRoot, file)} has no home path`);
   }
   const brand = renderFrame({});
   assert.ok(brand.includes('fs-brand-mark'), 'our own mark is drawn inline');
