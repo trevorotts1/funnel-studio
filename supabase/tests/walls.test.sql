@@ -389,6 +389,22 @@ insert into public.daily_usage (id, company_id, day) values
   ('10000011-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', date '2026-12-20'),
   ('10000011-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', date '2026-12-20');
 
+insert into public.support_windows (id, company_id, support_account, reason, started_at, expires_at) values
+  ('10000012-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'fixture_support', 'Fixture window A', now(), now() + interval '60 minutes'),
+  ('10000012-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', 'fixture_support', 'Fixture window B', now(), now() + interval '60 minutes');
+
+insert into public.access_log (id, company_id, actor_kind, actor_id, action, window_id) values
+  ('10000013-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'support', 'fixture_support', 'window_opened', '10000012-1111-4000-8000-000000000001'),
+  ('10000013-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', 'support', 'fixture_support', 'window_opened', '10000012-2222-4000-8000-000000000002');
+
+insert into public.secret_reads (id, company_id, job_id, reader, secret_name) values
+  ('10000014-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '1000000f-1111-4000-8000-000000000001', 'engine', 'fixture_secret'),
+  ('10000014-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '1000000f-2222-4000-8000-000000000002', 'engine', 'fixture_secret');
+
+insert into public.files (id, company_id, storage_path, file_name, mime_type, bytes, kind) values
+  ('10000015-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111/fixture-a.pdf', 'fixture-a.pdf', 'application/pdf', 1, 'upload'),
+  ('10000015-2222-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '22222222-2222-4222-8222-222222222222/fixture-b.pdf', 'fixture-b.pdf', 'application/pdf', 1, 'upload');
+
 insert into public.approvals (id, company_id, approval_id, location_id, run_id, request, status) values
   ('1000000d-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'approval-a-1', 'location-a', 'run-a',
    '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Plan for company A","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb, 'pending'),
@@ -417,7 +433,11 @@ insert into wall_test.fixtures (table_name, pk_column, a_id, b_id) values
   ('approvals', 'id', '1000000d-1111-4000-8000-000000000001', '1000000d-2222-4000-8000-000000000002'),
   ('jobs', 'id', '1000000f-1111-4000-8000-000000000001', '1000000f-2222-4000-8000-000000000002'),
   ('job_heartbeats', 'id', '10000010-1111-4000-8000-000000000001', '10000010-2222-4000-8000-000000000002'),
-  ('daily_usage', 'id', '10000011-1111-4000-8000-000000000001', '10000011-2222-4000-8000-000000000002');
+  ('daily_usage', 'id', '10000011-1111-4000-8000-000000000001', '10000011-2222-4000-8000-000000000002'),
+  ('support_windows', 'id', '10000012-1111-4000-8000-000000000001', '10000012-2222-4000-8000-000000000002'),
+  ('access_log', 'id', '10000013-1111-4000-8000-000000000001', '10000013-2222-4000-8000-000000000002'),
+  ('secret_reads', 'id', '10000014-1111-4000-8000-000000000001', '10000014-2222-4000-8000-000000000002'),
+  ('files', 'id', '10000015-1111-4000-8000-000000000001', '10000015-2222-4000-8000-000000000002');
 
 -- Every table's cross-company insert attempt, with valid values for the target
 -- company and fresh unique keys where needed.
@@ -443,7 +463,11 @@ language sql immutable as $$
     format($q$insert into public.approvals (id, company_id, approval_id, location_id, run_id, request) values (gen_random_uuid(), %L::uuid, 'cross-probe-approval-000001', 'location-a', 'run-a', '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Cross probe","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb)$q$, p_other),
     format($q$insert into public.jobs (id, company_id, kind, request_key) values (gen_random_uuid(), %L::uuid, 'light', 'cross-probe-job-000001')$q$, p_other),
     format($q$insert into public.job_heartbeats (id, company_id, job_id, beat_at, lease_expires_at) values (gen_random_uuid(), %L::uuid, %L::uuid, now(), now() + interval '1 minute')$q$, p_other, p_job),
-    format($q$insert into public.daily_usage (id, company_id, day) values (gen_random_uuid(), %L::uuid, date '2026-12-21')$q$, p_other)
+    format($q$insert into public.daily_usage (id, company_id, day) values (gen_random_uuid(), %L::uuid, date '2026-12-21')$q$, p_other),
+    format($q$insert into public.support_windows (id, company_id, support_account, reason, started_at, expires_at) values (gen_random_uuid(), %L::uuid, 'fixture_support', 'Cross probe', now(), now() + interval '60 minutes')$q$, p_other),
+    format($q$insert into public.access_log (id, company_id, actor_kind, actor_id, action) values (gen_random_uuid(), %L::uuid, 'admin', 'fixture_admin', 'company_created')$q$, p_other),
+    format($q$insert into public.secret_reads (id, company_id, reader, secret_name) values (gen_random_uuid(), %L::uuid, 'engine', 'fixture_secret')$q$, p_other),
+    format($q$insert into public.files (id, company_id, storage_path, file_name, mime_type, bytes, kind) values (gen_random_uuid(), %L::uuid, %L::text || '/cross-probe.pdf', 'cross-probe.pdf', 'application/pdf', 1, 'upload')$q$, p_other, p_other)
   ];
 $$;
 
@@ -452,7 +476,8 @@ language sql immutable as $$
   select array[
     'companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes', 'chats', 'turns',
     'chat_campaign_links', 'dashboards', 'notes', 'screen_prefs', 'answer_marks', 'knowledge_files',
-    'queued_messages', 'approvals', 'jobs', 'job_heartbeats', 'daily_usage'
+    'queued_messages', 'approvals', 'jobs', 'job_heartbeats', 'daily_usage',
+    'support_windows', 'access_log', 'secret_reads', 'files'
   ];
 $$;
 
@@ -552,7 +577,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A1 %s session reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A1 %s session: 18 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
+  perform wall_test.ok(format('F94-A1 %s session: 22 tables and 2 views read, inserted, updated and deleted nothing of the other company', p_label));
 end;
 $$;
 
@@ -660,7 +685,7 @@ begin
   select count(*) from public.chat_overview where company_id = p_other into v_count;
   perform wall_test.require(v_count = 0, format('F94-A2 worker (%s) reads %s chat_overview row(s) of the other company', p_label, v_count));
 
-  perform wall_test.ok(format('F94-A2 worker (%s): 18 tables and 2 views, own rows written, other company refused', p_label));
+  perform wall_test.ok(format('F94-A2 worker (%s): 22 tables and 2 views, own rows written, other company refused', p_label));
 end;
 $$;
 
@@ -716,7 +741,7 @@ begin
     execute format('select count(*) from public.%I where company_id = %L::uuid', f.table_name, p_other) into v_count;
     perform wall_test.require(v_count = 0, format('F94-A4 chosen company session reads %s row(s) of the other company in %s', v_count, f.table_name));
   end loop;
-  perform wall_test.ok('F94-A4 session sees only its chosen company in 18 tables');
+  perform wall_test.ok('F94-A4 session sees only its chosen company in 22 tables');
 end;
 $$;
 
@@ -854,6 +879,54 @@ select public.worker_set_company(null);
 select wall_test.check_worker_no_company();
 reset role;
 rollback to savepoint worker_no_company;
+
+-- 3c. F109: the oversight tables are append only: the worker reads its own
+-- company's rows and cannot write them; even the table owner cannot change or
+-- delete a logged row.
+savepoint oversight_worker;
+set local role worker;
+select public.worker_set_company('11111111-1111-4111-8111-111111111111'::uuid);
+do $$
+declare v_count bigint;
+begin
+  select count(*) into v_count from public.support_windows where company_id = '11111111-1111-4111-8111-111111111111'::uuid;
+  perform wall_test.require(v_count = 1, format('F109 worker reads its own support_windows rows (rows=%s)', v_count));
+  select count(*) into v_count from public.access_log where company_id = '22222222-2222-4222-8222-222222222222'::uuid;
+  perform wall_test.require(v_count = 0, format('F109 worker reads %s access_log row(s) of the other company', v_count));
+  perform wall_test.require(not has_table_privilege('public.support_windows', 'INSERT'), 'F109 worker cannot insert support_windows');
+  perform wall_test.require(not has_table_privilege('public.access_log', 'UPDATE'), 'F109 worker cannot update access_log');
+  perform wall_test.require(not has_table_privilege('public.secret_reads', 'DELETE'), 'F109 worker cannot delete secret_reads');
+  perform wall_test.expect_refused(
+    $q$insert into public.access_log (company_id, actor_kind, actor_id, action) values ('11111111-1111-4111-8111-111111111111'::uuid, 'admin', 'worker_should_not', 'company_created')$q$,
+    'F109 worker inserts an access_log row'
+  );
+  perform wall_test.ok('F109 worker reads its own oversight rows and cannot write them');
+end
+$$;
+reset role;
+rollback to savepoint oversight_worker;
+
+savepoint oversight_append_only;
+do $$
+declare v_msg text := '';
+begin
+  begin
+    update public.access_log set actor_id = 'changed' where id = '10000013-1111-4000-8000-000000000001'::uuid;
+  exception when others then
+    v_msg := sqlerrm;
+  end;
+  perform wall_test.require(v_msg = 'the access log cannot be changed or deleted', format('F109 access_log update raised: %s', coalesce(nullif(v_msg, ''), 'no error')));
+  v_msg := '';
+  begin
+    delete from public.support_windows where id = '10000012-1111-4000-8000-000000000001'::uuid;
+  exception when others then
+    v_msg := sqlerrm;
+  end;
+  perform wall_test.require(v_msg = 'the access log cannot be changed or deleted', format('F109 support_windows delete raised: %s', coalesce(nullif(v_msg, ''), 'no error')));
+  perform wall_test.ok('F109 the append-only trigger refuses updates and deletes for every role');
+end
+$$;
+rollback to savepoint oversight_append_only;
 
 -- 4. F94-A3: probes fail the audit and name themselves; safe views pass.
 select wall_test.expect_audit_names(
@@ -1320,6 +1393,10 @@ begin
   perform wall_test.require((select count(*) from public.jobs) = 2, 'F94-A1 jobs row count unchanged at 2');
   perform wall_test.require((select count(*) from public.job_heartbeats) = 2, 'F94-A1 job_heartbeats row count unchanged at 2');
   perform wall_test.require((select count(*) from public.daily_usage) = 2, 'F94-A1 daily_usage row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.support_windows) = 2, 'F109 support_windows row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.access_log) = 2, 'F109 access_log row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.secret_reads) = 2, 'F109 secret_reads row count unchanged at 2');
+  perform wall_test.require((select count(*) from public.files) = 2, 'F108 files row count unchanged at 2');
 
   perform wall_test.require((select app_on from public.companies where company_id = '11111111-1111-4111-8111-111111111111'::uuid) = false, 'F94 company A app stays off');
   perform wall_test.require((select role from public.memberships where user_id = 'a0000000-0000-4000-8000-000000000002'::uuid) = 'member', 'F94-A5 member role stays member');

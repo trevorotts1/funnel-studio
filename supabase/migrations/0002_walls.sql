@@ -6,8 +6,10 @@
 -- rules' other half: how the company and the role reach a session, how the
 -- engine's worker names one company at a time under the same row rules, and
 -- the views the app reads. Every migration that creates a table must end
--- with select public.app_apply_walls();. Every statement is safe to apply
--- twice: the second run creates and changes nothing.
+-- with select public.app_apply_walls(); (the append-only oversight tables in
+-- 0007_oversight.sql are the one exception: they carry their own read-only
+-- rules). Every statement is safe to apply twice: the second run creates and
+-- changes nothing.
 
 -- Roles are created only when missing, so Supabase's own roles are untouched.
 do $$
@@ -289,6 +291,13 @@ begin
         and a.attnum > 0
         and not a.attisdropped
     ) then
+      -- 0007's oversight tables are append only: 0007 gives them their own
+      -- read-only rules for authenticated and worker, so a later run of this
+      -- function must not add write rules or worker write access to them.
+      if t.relname::text in ('support_windows', 'access_log', 'secret_reads') then
+        continue;
+      end if;
+
       if not exists (
         select 1 from pg_policies
         where schemaname::text = 'public'

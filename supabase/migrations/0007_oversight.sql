@@ -177,8 +177,31 @@ begin
   end if;
 end
 $$;
-revoke insert, update, delete, truncate on public.support_windows, public.access_log, public.secret_reads from authenticated;
-grant select on public.support_windows, public.access_log, public.secret_reads to authenticated;
+revoke insert, update, delete, truncate on public.support_windows, public.access_log, public.secret_reads from authenticated, worker;
+grant select on public.support_windows, public.access_log, public.secret_reads to authenticated, worker;
+
+-- The engine's worker reads the oversight rows of the one company it named for
+-- this transaction and never writes them: the log stays append only. This is
+-- the same read-only worker access as the five ownership and sign-in tables in
+-- 0002_walls.sql; app_apply_walls() skips these append-only tables, so their
+-- read-only rules are written here.
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['support_windows', 'access_log', 'secret_reads'] loop
+    if not exists (
+      select 1 from pg_policies
+      where schemaname = 'public' and tablename::text = t and policyname::text = t || '_worker_read'
+    ) then
+      execute format(
+        'create policy %I on public.%I for select to worker using (company_id = public.worker_company_id())',
+        t || '_worker_read', t
+      );
+    end if;
+  end loop;
+end
+$$;
 
 -- Append-only rule (F109-A3): no role can change, delete or truncate an
 -- oversight row through the database, including the server's own key.
