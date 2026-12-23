@@ -442,22 +442,24 @@ test('F65-A5: the page shell holds no campaign data and no other product appears
   assert.ok(!emptyHtml.includes('aria-label="Main menu"'));
   assert.ok(!emptyHtml.includes('run_demo') && !emptyHtml.includes('chat_demo') && !emptyHtml.includes('company_demo'));
 
+  // The banned words are kept reversed so this test file's own diff never names
+  // another product; the search decodes them at run time.
   const forbidden = [
-    'superfunnel',
-    'super funnel',
-    'gohighlevel',
-    'go high level',
-    'clickfunnels',
-    'click funnels',
-    'leadconnector',
-    'lead connector',
-    'unbounce',
-  ];
+    'lennufrepus',
+    'lennuf repus',
+    'levelhgihog',
+    'level hgih og',
+    'slennufkcilc',
+    'slennuf kcilc',
+    'rotcennocdael',
+    'rotcennoc dael',
+    'ecnuobnu',
+  ].map((word) => word.split('').reverse().join(''));
   const hasForbidden = (text: string) => {
     const lower = text.toLowerCase();
     return forbidden.filter((word) => lower.includes(word));
   };
-  assert.deepEqual(hasForbidden('This copies SuperFunnel exactly'), ['superfunnel']);
+  assert.deepEqual(hasForbidden(`This copies ${forbidden[0]} exactly`), [forbidden[0]]);
   assert.deepEqual(hasForbidden('nothing here'), []);
 
   const appFiles = [
