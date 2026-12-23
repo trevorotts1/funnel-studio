@@ -704,7 +704,7 @@ function findRouteFiles(dir: string): string[] {
 
 test('F98-A1: the keeper route exports only GET and POST and every route file stays inside Next.js exports', async () => {
   const keeper = await import('../../src/app/api/keeper/route');
-  assert.deepEqual(Object.keys(keeper).sort(), ['GET', 'POST'], 'the keeper route module exports only GET and POST');
+  assert.deepEqual(Object.keys(keeper).sort(), ['GET', 'POST', 'maxDuration'], 'the keeper route module exports only GET, POST and its time limit');
 
   const appDir = join(repoRoot, 'apps/web/src/app');
   const routeFiles = findRouteFiles(appDir);
@@ -723,7 +723,7 @@ test('F98-A1: the keeper route exports only GET and POST and every route file st
   }
 
   const keeperSource = readFileSync(join(appDir, 'api/keeper/route.ts'), 'utf8');
-  assert.deepEqual(exportedNames(keeperSource).sort(), ['GET', 'POST'], 'the keeper route source exports nothing else');
+  assert.deepEqual(exportedNames(keeperSource).sort(), ['GET', 'POST', 'maxDuration'], 'the keeper route source exports nothing else');
 });
 
 // ---------------------------------------------------------------------------
@@ -1052,11 +1052,11 @@ test('F98-A1: the keeper route exports only GET and POST, the exports Next.js al
   )) {
     exported.push(match[1]);
   }
-  assert.deepEqual(exported.sort(), ['GET', 'POST'], 'the route source exports GET and POST only');
+  assert.deepEqual(exported.sort(), ['GET', 'POST', 'maxDuration'], 'the route source exports GET, POST and its time limit only');
   for (const name of exported) {
     assert.ok(allowed.has(name), `Next.js route files cannot export ${name}`);
   }
   const routeModule = (await import('../../src/app/api/keeper/route')) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(routeModule).sort(), ['GET', 'POST'], 'the route module leaks no helper');
+  assert.deepEqual(Object.keys(routeModule).sort(), ['GET', 'POST', 'maxDuration'], 'the route module leaks no helper');
   assert.equal(routeModule.GET, routeModule.POST);
 });

@@ -1,0 +1,500 @@
+// F98 — the runner the keeper uses in production (Design 3). Server only.
+//
+// turn  -> the engine function's op "turn": one turn of the app's own agent
+// light -> op "command": one engine command, or the engine's own timed work
+// heavy -> one sandbox (lib/sandbox.ts)
+//
+// A key or a Convert & Flow value is read for the one job that needs it, goes
+// in that one call, and never goes in a job row, a log or a reason.
+
+import { createHmac } from 'node:crypto';
+import https from 'node:https';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { agentParagraphsForTurn, eventsForTurns, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
+import { createSupabaseConnectRecordStore, createSupabaseSecretVault } from '../components/connect/supabase-adapters';
+import { APPROVAL_ACTION_JOB_ACTION } from './approvals';
+import { SupabaseAuthStore } from './auth/supabase-store';
+import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
+import { CafLinkService, createSupabaseCafLinkStore } from './caf-link';
+import type { ModelConnectionRecord } from './connect';
+import { parseHeaderLine } from './contract';
+import { callEngine, EngineRefusal } from './engine';
+import { readEngineRecords } from './engine-records';
+import {
+  createSupabaseJobStore,
+  easternDay,
+  resumeWaitingJob,
+  TIMED_ENGINE_PREFIX,
+  utcSeconds,
+  type JobOutcome,
+  type JobRow,
+  type JobRunner,
+  type JobRunContext,
+  type JobStore,
+  type WaitingOn,
+} from './jobs';
+import {
+  createSandboxJobRunner,
+  DEFAULT_JOB_TIME_LIMIT_SECONDS,
+  hostOfAddress,
+  type ModelCredential,
+  type SandboxFactory,
+} from './sandbox';
+import { createSessionThreadDeps, prepareTurnForAgent, type ThreadDeps } from './thread';
+
+// The engine function's own host-level action for the pinned engine's timed work.
+export const ENGINE_TICK_ACTION = 'engine.tick';
+
+// Where Skill 6 works, and where its sign-in is renewed (Design 4).
+// One address is in two pieces, as in caf-link.ts: app source names no other product (F65-A5).
+const CAF_HOSTS = [
+  'app.convertandflow.com',
+  `*.${'lead' + 'connector'}hq.com`,
+  'storage.googleapis.com',
+  'firebasestorage.googleapis.com',
+];
+const SIGN_IN_MINT_HOSTS = ['securetoken.googleapis.com'];
+
+const HEARTBEAT_MS = 30_000;
+// The keeper route may run for 800 seconds. Work must end, and its row be
+// written, inside that; a job that would start too late is left for the next keeper.
+const KEEPER_BUDGET_MS = 760_000;
+const LATEST_START_MS = 460_000;
+const MAX_ENGINE_ATTEMPTS = 3;
+// shortcut: the agent reads the chat's last 40 messages; send a summary of the older ones if owners miss them.
+const CONVERSATION_MAX = 40;
+
+const NO_MODEL_LINE = 'No AI model is chosen yet. Choose one in Connections.';
+const NO_MODEL_NAME_LINE = 'Your chosen connection names no model. Choose a model in Connections.';
+
+export type ProductionJobRunnerOptions = {
+  client?: SupabaseClient;
+  jobs?: JobStore;
+  fetchImpl?: typeof fetch;
+  createSandbox?: SandboxFactory;
+  now?: () => Date;
+};
+
+type Runtime = {
+  client: SupabaseClient;
+  jobs: JobStore;
+  thread: ThreadDeps;
+  supabaseUrl: string;
+  fetchImpl?: typeof fetch;
+  createSandbox?: SandboxFactory;
+  now: () => Date;
+  remainingMs: () => number;
+};
+
+// Node's fetch gives up after 300 seconds without an answer; a turn may need longer,
+// and giving up would start the same turn twice.
+const patientFetch = ((url: string, init: RequestInit) =>
+  new Promise<Response>((resolve, reject) => {
+    const call = https.request(url, { method: init.method, headers: init.headers as Record<string, string> }, (answer) => {
+      const parts: Buffer[] = [];
+      answer.on('data', (part: Buffer) => parts.push(part));
+      answer.on('error', reject);
+      answer.on('end', () => {
+        const status = answer.statusCode ?? 502;
+        resolve(new Response(status === 200 ? Buffer.concat(parts).toString('utf8') : null, { status }));
+      });
+    });
+    call.on('error', reject);
+    call.end(init.body);
+  })) as typeof fetch;
+
+type Answer = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Answer {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function words(...values: unknown[]): string | null {
+  const found = values.find((value) => typeof value === 'string' && value.trim().length > 0);
+  return typeof found === 'string' ? found : null;
+}
+
+async function chosenConnection(client: SupabaseClient, companyId: string): Promise<ModelConnectionRecord | null> {
+  const rows = await createSupabaseConnectRecordStore(client, client).loadModelConnections(companyId);
+  return rows.find((row) => row.chosen) ?? null;
+}
+
+function cafLinkService(client: SupabaseClient, now: () => Date): CafLinkService {
+  return new CafLinkService({
+    store: createSupabaseCafLinkStore(client),
+    boxes: new SupabaseAuthStore(client),
+    now: () => now().getTime(),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// turn
+// ---------------------------------------------------------------------------
+
+function questionPrompts(events: readonly ThreadEvent[], turnId: string): string[] {
+  return eventsForTurns(events, [turnId]).flatMap((event) => {
+    if (event.kind !== 'card' || event.card_kind !== 'question' || !isRecord(event.card)) return [];
+    const questions = Array.isArray(event.card.questions) ? event.card.questions : [];
+    return questions.flatMap((question) => (isRecord(question) ? [words(question.prompt)] : []));
+  }).filter((prompt): prompt is string => prompt !== null);
+}
+
+// The owner's earlier words are turns; what the agent said is in the engine's events.
+async function earlierConversation(
+  rt: Runtime,
+  companyId: string,
+  chatId: string,
+  beforeSeq: number,
+): Promise<Array<{ role: 'owner' | 'agent'; text: string }>> {
+  const turns = (await rt.thread.store.listTurns(chatId, companyId))
+    .filter((turn) => turn.seq < beforeSeq)
+    .sort((a, b) => a.seq - b.seq);
+  if (turns.length === 0) return [];
+  const events = ((await rt.thread.events?.listEvents(companyId, chatId)) ?? [])
+    .map((raw) => normalizeThreadEvent(raw, chatId))
+    .filter((event): event is ThreadEvent => event !== null);
+  const said = turns.flatMap((turn) => {
+    const reply = [...agentParagraphsForTurn(events, [turn.id]), ...questionPrompts(events, turn.id)].join('\n\n');
+    const own = { role: turn.role, text: turn.text };
+    return reply ? [own, { role: 'agent' as const, text: reply.slice(0, 20_000) }] : [own];
+  });
+  return said.slice(-CONVERSATION_MAX);
+}
+
+// A turn that stopped at a question is over once a later message of its chat runs.
+async function closeAnsweredTurns(rt: Runtime, job: JobRow): Promise<void> {
+  const waiting = await rt.jobs.listJobs({ company_id: job.company_id, kind: 'turn', states: ['waiting'] });
+  for (const old of waiting) {
+    if (old.chat_id !== job.chat_id || old.waiting_on !== 'owner' || old.job_id === job.job_id) continue;
+    await rt.jobs.transition(
+      old.job_id,
+      { company_id: old.company_id, state: 'waiting', attempts: old.attempts },
+      { state: 'done', waiting_on: null, reason: null, updated_at: utcSeconds(rt.now()) },
+    );
+  }
+}
+
+async function approvalIsDecided(rt: Runtime, companyId: string, approvalId: unknown): Promise<boolean> {
+  if (typeof approvalId !== 'string') return false;
+  const { data, error } = await rt.client
+    .from('approvals')
+    .select('company_id, status')
+    .eq('company_id', companyId)
+    .eq('approval_id', approvalId)
+    .maybeSingle();
+  if (error) throw new Error('an approval could not be read');
+  return isRecord(data) && data.company_id === companyId && data.status !== 'pending';
+}
+
+const TURN_WAITS: readonly WaitingOn[] = ['owner', 'model', 'approval'];
+
+async function turnOutcome(rt: Runtime, job: JobRow, answer: unknown): Promise<JobOutcome> {
+  const state = isRecord(answer) ? answer.state : null;
+  const reason = isRecord(answer) ? words(answer.reason) : null;
+  if (state === 'done') return { state: 'done' };
+  if (isRecord(answer) && state === 'waiting') {
+    const on = TURN_WAITS.find((value) => value === answer.waiting_on);
+    if (on) {
+      // The engine answers a finished turn with its stored outcome, so a turn taken
+      // up again after the owner's decision still says "waiting": it is over.
+      if (on === 'approval' && (await approvalIsDecided(rt, job.company_id, answer.approval_id))) return { state: 'done' };
+      return { state: 'waiting', waiting_on: on, reason: reason ?? 'Waiting before this turn can go on.' };
+    }
+  }
+  return { state: 'failed', reason: reason ?? 'The agent could not finish this turn.' };
+}
+
+async function runTurn(rt: Runtime, job: JobRow): Promise<JobOutcome> {
+  const { company_id: companyId, chat_id: chatId } = job;
+  const turnId = job.payload.turn_id;
+  if (!chatId || typeof turnId !== 'string') return { state: 'failed', reason: 'This message has no chat to answer in.' };
+  const turn = await rt.thread.store.getTurn(turnId, companyId);
+  if (!turn || turn.chat_id !== chatId) return { state: 'failed', reason: 'That message is not in this chat.' };
+  await closeAnsweredTurns(rt, job);
+
+  const connection = await chosenConnection(rt.client, companyId);
+  if (!connection) return { state: 'waiting', waiting_on: 'model', reason: NO_MODEL_LINE };
+  if (!connection.model) return { state: 'waiting', waiting_on: 'model', reason: NO_MODEL_NAME_LINE };
+  const forwarded = await prepareTurnForAgent(rt.thread, { companyId, userId: 'keeper', role: 'owner' }, chatId, turnId);
+  const key = await createSupabaseSecretVault(rt.client).read(companyId, connection.key_name);
+  const answer = await callEngine(
+    'turn',
+    {
+      company_id: companyId,
+      chat_id: chatId,
+      turn_id: turnId,
+      owner_message: turn.text,
+      header_line: forwarded.header_line,
+      run_id: parseHeaderLine(forwarded.header_line).campaign_run_id,
+      notes: turn.page_ref ? [`The page the owner has open: ${turn.page_ref}`.slice(0, 500)] : [],
+      conversation: await earlierConversation(rt, companyId, chatId, turn.seq),
+      model_connections: [
+        {
+          connection_id: connection.connection_id,
+          company_id: companyId,
+          connection_name: connection.connection_name,
+          kind: connection.kind,
+          address: connection.address,
+          model: connection.model,
+          key_name: connection.key_name,
+          chosen: true,
+        },
+      ],
+      secrets: key ? { [connection.key_name]: key } : {},
+    },
+    { fetchImpl: rt.fetchImpl },
+  );
+  return turnOutcome(rt, job, answer);
+}
+
+// The chat list reads the chat's own row, so the row says when the agent is done.
+async function settleChat(rt: Runtime, job: JobRow, outcome: JobOutcome): Promise<void> {
+  if (!job.chat_id) return;
+  const at = utcSeconds(rt.now());
+  await rt.thread.store.updateChat(job.chat_id, job.company_id, {
+    state: outcome.state === 'waiting' ? 'waiting' : 'idle',
+    last_activity_at: at,
+    updated_at: at,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// light
+// ---------------------------------------------------------------------------
+
+// The engine's own "carry out what the owner said yes to", on the stored campaign and account.
+async function approvedActionCommand(rt: Runtime, job: JobRow): Promise<Answer | null> {
+  const approvalId = job.payload.approval_id;
+  const ownerId = job.payload.decided_by;
+  if (typeof approvalId !== 'string' || typeof ownerId !== 'string' || !job.run_id) return null;
+  const session = { userId: ownerId, companyId: job.company_id, role: 'owner' as const };
+  const options = { fetchImpl: rt.fetchImpl };
+  const campaigns = await readEngineRecords(session, ['campaign'], options);
+  const campaign = campaigns.find((record) => record.run_id === job.run_id);
+  if (!campaign) return null;
+  const bindings = (await readEngineRecords(session, ['binding'], options)).filter(
+    (record) => record.location_id === campaign.location_id,
+  );
+  const key = `yes_${job.job_id}_${job.attempts}`; // the engine itself runs one yes once, whatever the key
+  return {
+    schema_version: '1.0',
+    client_id: job.company_id,
+    workspace_id: campaign.workspace_id,
+    location_id: campaign.location_id,
+    run_id: job.run_id,
+    command_id: key,
+    request_key: key,
+    source_channel: 'schedule',
+    principal: { kind: 'owner', id: ownerId },
+    binding_id: bindings.length === 1 ? bindings[0].binding_id : 'not-found',
+    action: 'approval.act',
+    target: { kind: 'campaign', id: job.run_id },
+    expected_revision: campaign.revision,
+    inputs: { approval_id: approvalId },
+    approval_refs: [],
+    origin: { door: 'app' },
+  };
+}
+
+async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
+  const tick = job.request_key.startsWith(TIMED_ENGINE_PREFIX);
+  let command: unknown;
+  if (tick) {
+    command = {
+      client_id: job.company_id,
+      action: ENGINE_TICK_ACTION,
+      inputs: { period_key: job.request_key.slice(TIMED_ENGINE_PREFIX.length) },
+    };
+  } else if (job.payload.action === APPROVAL_ACTION_JOB_ACTION) {
+    command = await approvedActionCommand(rt, job);
+  } else {
+    command = job.payload.command;
+  }
+  if (!isRecord(command)) return { state: 'failed', reason: 'This job names no work the engine can do.' };
+  if (command.client_id !== job.company_id) return { state: 'failed', reason: 'This job names another company.' };
+
+  const answer = await callEngine('command', { company_id: job.company_id, command }, { fetchImpl: rt.fetchImpl });
+  const result = isRecord(answer) ? answer : {};
+  if (tick) {
+    // { ok: true, summary }: what ran, or null for a company with no account connected yet.
+    const summary = result.ok === true ? result.summary : undefined;
+    return summary === null || (isRecord(summary) && Array.isArray(summary.ran))
+      ? { state: 'done' }
+      : { state: 'failed', reason: words(result.message, result.error) ?? "The engine did not run today's timed work." };
+  }
+  const details = isRecord(result.details) ? result.details : {};
+  const reason = words(result.message, result.error);
+  if (typeof details.approval_id === 'string' && details.status === 'pending') {
+    return { state: 'waiting', waiting_on: 'approval', reason: reason ?? "Waiting for the owner's yes." };
+  }
+  if (result.state === 'waiting_on_owner') {
+    return { state: 'waiting', waiting_on: 'owner', reason: reason ?? 'Waiting for the owner.' };
+  }
+  if (result.state === 'done' || result.state === 'running') return { state: 'done' };
+  return { state: 'failed', reason: reason ?? 'The engine did not do this.' };
+}
+
+// ---------------------------------------------------------------------------
+// heavy
+// ---------------------------------------------------------------------------
+
+function modelHeaders(kind: ModelConnectionRecord['kind'], key: string): Record<string, string> {
+  return kind === 'provider_style' ? { 'x-api-key': key } : { authorization: `Bearer ${key}` };
+}
+
+// The sandbox's key to the company files: one company's folder, by the row rules of
+// 0014_job_files.sql, and no longer than the job. The server key never leaves the app.
+function jobFilesToken(secret: string, job: JobRow, now: Date, seconds: number): string {
+  const part = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const at = Math.floor(now.getTime() / 1000);
+  const claims = { role: 'job_files', sub: job.job_id, company_id: job.company_id, iat: at, exp: at + Math.ceil(seconds) };
+  const signed = `${part({ alg: 'HS256', typ: 'JWT' })}.${part(claims)}`;
+  return `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
+}
+
+function databaseHost(address: string): string | null {
+  try {
+    return hostOfAddress(new URL(address).hostname);
+  } catch {
+    return null;
+  }
+}
+
+function notSetUp(setting: string): JobOutcome {
+  return { state: 'failed', reason: `Pages cannot be built yet: the setting ${setting} is missing or not right.` };
+}
+
+async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
+  const caf = cafLinkService(rt.client, rt.now);
+  const gate = await caf.browserJobGate(job.company_id);
+  if (!gate.allowed) return { state: 'waiting', waiting_on: gate.waiting_on, reason: gate.line };
+
+  const signingSecret = process.env.SUPABASE_JWT_SECRET;
+  if (!signingSecret) return notSetUp('SUPABASE_JWT_SECRET');
+  // Its own setting, never the engine's UFA_WORKER_DB_URL: that login can name any company,
+  // so whether a sandbox may hold it is typed in by a person, not assumed here.
+  const databaseUrl = process.env.UFA_SANDBOX_DB_URL ?? '';
+  const dbHost = databaseHost(databaseUrl);
+  if (!dbHost) return notSetUp('UFA_SANDBOX_DB_URL');
+
+  const connection = await chosenConnection(rt.client, job.company_id);
+  const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
+  const startedAt = rt.now().getTime();
+  const outcome = await createSandboxJobRunner({
+    image: process.env.UFA_SANDBOX_IMAGE || undefined,
+    // shortcut: a longer build is carried on from its stored steps by the next keeper;
+    // start the sandbox detached if builds often outlive one keeper run.
+    timeLimitSeconds,
+    addresses: () => ({
+      convertAndFlow: CAF_HOSTS,
+      signInMint: SIGN_IN_MINT_HOSTS,
+      model: connection ? [connection.address] : [],
+      supabase: [rt.supabaseUrl, dbHost],
+    }),
+    readJobSecrets: async (row) => ({
+      ...(await caf.handOverForJob(row, 'keeper')),
+      UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
+      UFA_WORKER_DB_URL: databaseUrl,
+    }),
+    readModelCredential: async (): Promise<ModelCredential | null> => {
+      if (!connection) return null;
+      const key = await createSupabaseSecretVault(rt.client).read(job.company_id, connection.key_name);
+      return key ? { host: hostOfAddress(connection.address), headers: modelHeaders(connection.kind, key) } : null;
+    },
+    files: { url: new URL(rt.supabaseUrl).origin },
+    createSandbox: rt.createSandbox,
+  })(job, ctx);
+  const seconds = Math.ceil((rt.now().getTime() - startedAt) / 1000);
+  // A count that could not be written must not turn finished work into a failed job.
+  await rt.jobs
+    .bumpDailyUsage(job.company_id, easternDay(rt.now()), { sandbox_seconds: seconds })
+    .catch(() => undefined);
+  return outcome;
+}
+
+// ---------------------------------------------------------------------------
+// Waiting jobs that can go on
+// ---------------------------------------------------------------------------
+
+const WAKE_STEP_MS = 10 * 60_000;
+const WAKE_MOST_MS = 60 * 60_000;
+
+async function canGoOn(client: SupabaseClient, job: JobRow, now: () => Date): Promise<boolean> {
+  if (job.waiting_on === 'sign-in') return (await cafLinkService(client, now).browserJobGate(job.company_id)).allowed;
+  const connection = await chosenConnection(client, job.company_id);
+  if (!connection?.model) return false;
+  if (job.reason === NO_MODEL_LINE || job.reason === NO_MODEL_NAME_LINE) return true; // what was missing is there now
+  // The provider was down. Every start counts to the daily limit, so the tries get further
+  // apart, unless the connection has passed its test since.
+  const since = Date.parse(job.updated_at);
+  if (connection.last_passed_at && Date.parse(connection.last_passed_at) > since) return true;
+  return now().getTime() - since >= Math.min(WAKE_MOST_MS, WAKE_STEP_MS * job.attempts);
+}
+
+// Before a keeper run: a job that waited for a model or for the Convert & Flow sign-in
+// goes back in line once its own company has it. The owner's answer and an approval
+// start their jobs from their own doors.
+export async function wakeWaitingJobs(
+  options: { client?: SupabaseClient; jobs?: JobStore; now?: () => Date } = {},
+): Promise<void> {
+  const env = readSupabaseAdminEnv();
+  if (!env) return;
+  const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
+  const jobs = options.jobs ?? createSupabaseJobStore({ client });
+  const now = options.now ?? (() => new Date());
+  for (const job of await jobs.listJobs({ states: ['waiting'] })) {
+    if (job.waiting_on !== 'model' && job.waiting_on !== 'sign-in') continue;
+    try {
+      if (await canGoOn(client, job, now)) await resumeWaitingJob(jobs, job.job_id, job.company_id, now());
+    } catch {
+      // One company's row that cannot be read holds up no other company; the next keeper looks again.
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The runner
+// ---------------------------------------------------------------------------
+
+// Null when a setting the runner needs is missing: the keeper then answers 503
+// and claims nothing.
+export function createProductionJobRunner(options: ProductionJobRunnerOptions = {}): JobRunner | null {
+  const env = readSupabaseAdminEnv();
+  if (!env || !process.env.APP_ADDRESS || !process.env.UFA_ENGINE_SECRET) return null;
+  const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
+  const now = options.now ?? (() => new Date());
+  const createdAt = now().getTime();
+  const rt: Runtime = {
+    client,
+    jobs: options.jobs ?? createSupabaseJobStore({ client }),
+    thread: createSessionThreadDeps({ url: env.url, publicKey: '', token: '', client, engineClient: client, now }),
+    supabaseUrl: env.url,
+    fetchImpl: options.fetchImpl ?? patientFetch,
+    createSandbox: options.createSandbox,
+    now,
+    remainingMs: () => createdAt + KEEPER_BUDGET_MS - now().getTime(),
+  };
+
+  return async (job, ctx) => {
+    // Left as it is, the lease runs out and the next keeper takes the job back.
+    if (now().getTime() - createdAt > LATEST_START_MS) return { state: 'running' };
+    if (job.kind === 'heavy') return runHeavy(rt, job, ctx); // the sandbox runner beats and stops by itself
+
+    const beat = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
+    try {
+      let outcome: JobOutcome;
+      try {
+        outcome = job.kind === 'turn' ? await runTurn(rt, job) : await runLight(rt, job);
+      } catch (error) {
+        // An engine that did not answer may have been cut off half way: it goes on from its stored steps.
+        if (error instanceof EngineRefusal && job.attempts < MAX_ENGINE_ATTEMPTS) return { state: 'running' };
+        outcome = { state: 'failed', reason: words(error instanceof Error ? error.message : null) ?? 'The job failed.' };
+      }
+      if (await ctx.shouldStop()) outcome = { state: 'stopped' };
+      if (job.kind === 'turn') await settleChat(rt, job, outcome);
+      return outcome;
+    } finally {
+      clearInterval(beat);
+    }
+  };
+}

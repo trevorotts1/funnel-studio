@@ -1528,6 +1528,11 @@ function activeTurnJob(rows: readonly JobRow[]): JobRow | null {
   return active.find((job) => job.state === 'running' || job.state === 'waiting') ?? active[0];
 }
 
+// A turn that asked the owner a question holds nothing back: the next message is the answer.
+function notAsking(rows: readonly JobRow[]): JobRow[] {
+  return rows.filter((job) => job.waiting_on !== 'owner');
+}
+
 async function jobByRequestKey(deps: ThreadDeps, companyId: string, requestKey: string): Promise<JobRow | null> {
   const rows = await deps.jobs.listJobs({ company_id: companyId });
   return rows.find((job) => job.request_key === requestKey) ?? null;
@@ -1701,7 +1706,7 @@ export async function sendOwnerMessage(
   }
 
   const jobsBefore = await chatJobs(deps, companyId, chat.id);
-  const running = activeTurnJob(jobsBefore);
+  const running = activeTurnJob(notAsking(jobsBefore));
   if (running) {
     const { queued, created } = await deps.store.insertQueued({
       company_id: companyId,
@@ -1783,7 +1788,7 @@ export async function promoteQueuedAfterTurn(
   const id = requireId(chatId, 'chat_id');
   const chat = await requireChat(deps, companyId, id);
   const existingJobs = await chatJobs(deps, companyId, chat.id);
-  if (activeTurnJob(existingJobs)) return null;
+  if (activeTurnJob(notAsking(existingJobs))) return null;
 
   const pending = (await deps.store.listQueued(chat.id, companyId)).filter((row) => row.consumed_at === null);
   if (pending.length === 0) return null;
