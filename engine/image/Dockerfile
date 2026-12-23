@@ -20,6 +20,10 @@ RUN python -m pip install --no-cache-dir "playwright==1.64.0" \
     && python -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/ufa/browsers
 
+# The hosts start skill scripts with a clean environment, without the ENV above,
+# so every Python in the image sets the browser folder itself when it starts.
+RUN echo 'import os; os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "/opt/ufa/browsers")' > "$(python -c 'import site; print(site.getsitepackages()[0])')/ufa_browsers.pth"
+
 # What the packed skills import: Pillow and jsonschema at Skill 71's own test
 # pins, click and requests as Skill 44's setup.py asks.
 RUN python -m pip install --no-cache-dir "pillow==11.3.0" "jsonschema==4.23.0" "click>=8.0.0" "requests>=2.28.0"

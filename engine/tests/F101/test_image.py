@@ -53,7 +53,7 @@ class ImageRecipeTests(unittest.TestCase):
             ]),
             "the image copies only the host code and the pinned pack",
         )
-        self.assertNotIn(".env", DOCKERFILE)
+        self.assertNotRegex(DOCKERFILE, r"\.env(?!iron)")  # an environment file, not os.environ
         self.assertNotIn("COPY . ", DOCKERFILE)
         self.assertNotIn("docker build --build-arg", BUILD_SH)
         self.assertNotIn("--secret", DOCKERFILE)
@@ -66,6 +66,21 @@ class ImageRecipeTests(unittest.TestCase):
         # Skill 71's validate_design.py and Skill 44's caf import these when they load.
         for package in ("pillow", "jsonschema", "click", "requests"):
             self.assertRegex(DOCKERFILE, rf'pip install .*"{package}[=>]=')
+
+    def test_a_child_with_a_clean_environment_still_finds_the_browser(self):
+        """Runs the recipe's own line in a throwaway venv, then starts its Python with only PATH, as the hosts do."""
+        lines = [line for line in DOCKERFILE.splitlines() if line.startswith("RUN ") and "ufa_browsers.pth" in line]
+        self.assertEqual(len(lines), 1, "the recipe writes the browser startup file once")
+        with tempfile.TemporaryDirectory() as folder:
+            venv = Path(folder) / "venv"
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+            env = {"PATH": os.pathsep.join([str(venv / "bin"), os.defpath])}
+            subprocess.run(["sh", "-c", lines[0].removeprefix("RUN ")], env=env, check=True)
+            child = subprocess.run(
+                [str(venv / "bin" / "python"), "-c", "import os; print(os.environ.get('PLAYWRIGHT_BROWSERS_PATH'))"],
+                env=env, capture_output=True, text=True,
+            )
+        self.assertEqual(child.stdout.strip(), "/opt/ufa/browsers", child.stderr)
 
     def test_build_context_holds_host_code_that_runs_alone(self):
         """Runs build.sh with a stand-in vercel, then loads the host code from the context alone."""
