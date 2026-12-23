@@ -165,6 +165,12 @@ function ApprovalWordsView({ item }: { item: GoLiveItem }) {
             <dd>{words.amount}</dd>
           </div>
         ) : null}
+        {words.follow_up ? (
+          <div className="fs-changes-approval-row">
+            <dt>Follow-up</dt>
+            <dd>{words.follow_up}</dd>
+          </div>
+        ) : null}
       </dl>
       {words.pages.length > 0 ? (
         <div data-sheet-pages="true">
