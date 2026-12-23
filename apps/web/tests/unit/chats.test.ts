@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -31,6 +32,7 @@ import {
   type ChatRecord,
 } from '../../src/lib/chats';
 import { SESSION_COOKIE, SESSION_HEADER, encodeSessionCookie, type SessionClaims } from '../../src/lib/auth/session';
+import { setMemorySession } from '../../src/lib/auth/client';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import {
   makeChatsHandlers,
@@ -1265,7 +1267,8 @@ test('F73 client calls: list, new, rename and hide send the right request and re
     assert.equal(created.chat_id, CHAT_TODAY_OLD);
     assert.equal(calls[2].url, CHATS_ROUTE);
     assert.equal(calls[2].init.method, 'POST');
-    assert.equal((calls[2].init.headers as Record<string, string>)['content-type'], 'application/json');
+    assert.equal(new Headers(calls[2].init.headers).get('content-type'), 'application/json');
+    assert.equal(new Headers(calls[2].init.headers).get('x-fs-frame'), '0');
     assert.equal(calls[2].init.body, JSON.stringify({ first_message: 'Quiz: which cake are you' }));
 
     nextAnswer = { status: 200, body: { ok: true, chat: sample } };
@@ -1288,6 +1291,100 @@ test('F73 client calls: list, new, rename and hide send the right request and re
     nextAnswer = { status: 500, body: { ok: false, message: 'The chats could not be loaded.' } };
     await assert.rejects(fetchChats(), /The chats could not be loaded\./);
   } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('F73G-D1 ChatList is exported for the chat-list slot and marks the chat named in the address open', () => {
+  assert.equal(typeof ChatList, 'function', 'the frame chat-list slot can mount the exported ChatList');
+
+  const chats = companyAChats();
+  const paths = [
+    [`/c/${CHAT_TODAY_NEW}`, CHAT_TODAY_NEW],
+    [`/embed/c/${CHAT_30}`, CHAT_30],
+  ];
+  for (const [path, openId] of paths) {
+    const html = renderToStaticMarkup(
+      createElement(PathnameContext.Provider, { value: path }, createElement(ChatList, { chats, now_ms: NOW })),
+    );
+    assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1, `${path}: exactly one open chat`);
+    assert.equal((html.match(/data-open="true"/g) ?? []).length, 1, `${path}: exactly one data-open row`);
+    assert.ok(html.includes('>Chats<'));
+    for (const title of [
+      'Spring cake page',
+      'Quiz: which cake are you',
+      'Match page to the wedding ad',
+      'What worked in March',
+      'First sign-up page',
+    ]) {
+      assert.ok(html.includes(`>${title}<`), `${path}: lists thread ${title}`);
+    }
+    const rowStart = html.indexOf(`data-chat-id="${openId}"`);
+    assert.ok(rowStart >= 0, `${path}: the chat named in the address is listed`);
+    const rowEnd = html.indexOf('</li>', rowStart);
+    const openRow = html.slice(rowStart, rowEnd);
+    assert.ok(openRow.includes('aria-current="page"'), `${path}: the chat named in the address is marked open`);
+    assert.ok(openRow.includes('data-open="true"'));
+  }
+
+  const newChat = renderToStaticMarkup(
+    createElement(PathnameContext.Provider, { value: '/c/new' }, createElement(ChatList, { chats, now_ms: NOW })),
+  );
+  assert.equal((newChat.match(/aria-current="page"/g) ?? []).length, 0, '/c/new opens no listed chat');
+
+  const explicitNone = renderToStaticMarkup(
+    createElement(
+      PathnameContext.Provider,
+      { value: `/c/${CHAT_TODAY_NEW}` },
+      createElement(ChatList, { active_chat_id: null, chats, now_ms: NOW }),
+    ),
+  );
+  assert.equal((explicitNone.match(/aria-current="page"/g) ?? []).length, 0, 'explicit null means no open chat');
+
+  const explicitOpen = renderToStaticMarkup(
+    createElement(
+      PathnameContext.Provider,
+      { value: `/c/${CHAT_TODAY_NEW}` },
+      createElement(ChatList, { active_chat_id: CHAT_30, chats, now_ms: NOW }),
+    ),
+  );
+  const explicitRow = explicitOpen.slice(
+    explicitOpen.indexOf(`data-chat-id="${CHAT_30}"`),
+    explicitOpen.indexOf('</li>', explicitOpen.indexOf(`data-chat-id="${CHAT_30}"`)),
+  );
+  assert.ok(explicitRow.includes('aria-current="page"'), 'an explicit active_chat_id is still honoured');
+});
+
+test('F73G-D1 chat calls use apiFetch so a memory session rides inside the frame', async () => {
+  const savedFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init: init ?? {} });
+    return new Response(JSON.stringify({ ok: true, chats: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  try {
+    setMemorySession({ token: TOKEN_A });
+    await fetchChats();
+    assert.equal(calls.length, 1);
+    const framedHeaders = new Headers(calls[0].init.headers);
+    assert.equal(framedHeaders.get(SESSION_HEADER), TOKEN_A);
+    assert.equal(framedHeaders.get('x-fs-frame'), '1');
+    assert.equal(calls[0].init.credentials, 'omit');
+    assert.equal(calls[0].init.cache, 'no-store');
+
+    setMemorySession(null);
+    await fetchChats();
+    assert.equal(calls.length, 2);
+    const topHeaders = new Headers(calls[1].init.headers);
+    assert.equal(topHeaders.get(SESSION_HEADER), null);
+    assert.equal(topHeaders.get('x-fs-frame'), '0');
+    assert.equal(calls[1].init.credentials, 'same-origin');
+    assert.equal(calls[1].init.cache, 'no-store');
+  } finally {
+    setMemorySession(null);
     globalThis.fetch = savedFetch;
   }
 });
