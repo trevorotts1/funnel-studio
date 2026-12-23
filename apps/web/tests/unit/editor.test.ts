@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -19,6 +19,18 @@ import {
 } from '../../src/lib/preview';
 import type { BlockMap } from '../../src/lib/contract';
 import PageEditorRoute, { metadata } from '../../src/app/p/[campaign]/[page]/page';
+import { EditorHost } from '../../src/app/p/[campaign]/[page]/editor-host';
+import { makeEditorSlots } from '../../src/app/p/editor-slots';
+import {
+  EDITOR_COMMAND_ROUTE,
+  blockMapCommand,
+  blockMapFromAnswer,
+  commandAnswerAccepted,
+  commandChangesBlockMap,
+  loadEditorBlockMap,
+  makeEditorCommandRunner,
+  toEngineCommand,
+} from '../../src/components/editor/command-client';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) => join(here, '../fixtures', name);
@@ -602,4 +614,256 @@ test('F80 opening and failure: loading card with Back; a page that cannot be loa
   assert.ok(failed.includes('href="/c/new"'));
   assert.ok(!failed.includes('<iframe'));
   assert.ok(!failed.includes('Opening your page'));
+});
+
+// ---------------------------------------------------------------------------
+// ICC-3 — the /p host supplies the F95 command runner and loads the block map
+// ---------------------------------------------------------------------------
+
+test('ICC-3: the editor command runner posts app and editor commands to the F95 dispatcher route', async () => {
+  assert.equal(EDITOR_COMMAND_ROUTE, '/api/command');
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const fakeFetch = (async (input: any, init?: RequestInit) => {
+    requests.push({ url: String(input), init });
+    return new Response(JSON.stringify({ state: 'done', message: 'Saved.', details: { revision: 4 } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  const runner = makeEditorCommandRunner({ fetchImpl: fakeFetch });
+
+  // F82/F83 app command: {name, input} leaves as the engine Command shape.
+  const appAnswer = await runner({
+    name: 'page.move_section_down',
+    input: { page: PAGE_REF, revision: REVISION, block_id: 'block_section_1' },
+  });
+  assert.deepEqual(appAnswer, { state: 'done', message: 'Saved.', details: { revision: 4 } });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/api/command');
+  assert.equal(requests[0].init?.method, 'POST');
+  const appSent = JSON.parse(String(requests[0].init?.body));
+  assert.deepEqual(appSent, {
+    command: {
+      action: 'page.move_section_down',
+      inputs: { page: PAGE_REF, revision: REVISION, block_id: 'block_section_1' },
+    },
+  });
+  assert.equal('client_id' in appSent.command, false, 'the company comes from the session, never the browser');
+  assert.equal('company_id' in appSent.command, false);
+
+  // F81 command: the action, inputs, target, run id and expected revision are kept.
+  const editCommand = {
+    action: 'page.change_text',
+    inputs: { page_key: 'solo', version: 'A', revision: REVISION, offset: 14, old_text: 'Solo', new_text: 'New' },
+    run_id: 'run_demo_1',
+    target: { kind: 'page', id: PAGE_REF },
+    expected_revision: REVISION,
+  };
+  await runner(editCommand);
+  assert.equal(requests.length, 2);
+  const editSent = JSON.parse(String(requests[1].init?.body));
+  assert.deepEqual(editSent.command, editCommand);
+
+  // A browser-supplied company is stripped, invalid commands send nothing, and
+  // an unreachable engine or a JSON refusal becomes a plain refusal answer.
+  assert.deepEqual(toEngineCommand({ action: 'page.set_style', inputs: {}, client_id: 'other', company_id: 'other' }), {
+    action: 'page.set_style',
+    inputs: {},
+  });
+  assert.equal(toEngineCommand(null), null);
+  const invalid = await runner('not a command');
+  assert.equal((invalid as any).ok, false);
+  assert.equal(requests.length, 2);
+
+  const down = await makeEditorCommandRunner({
+    fetchImpl: (async () => {
+      throw new Error('offline');
+    }) as typeof fetch,
+  })({ name: 'page.history', input: { page: PAGE_REF } });
+  assert.equal((down as any).ok, false);
+  assert.match((down as any).message, /could not be reached/);
+
+  const refused = await makeEditorCommandRunner({
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ ok: false, message: 'A session is needed.' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch,
+  })({ name: 'page.history', input: { page: PAGE_REF } });
+  assert.deepEqual(refused, { ok: false, message: 'A session is needed.' });
+
+  const unauthorized = await makeEditorCommandRunner({
+    fetchImpl: (async () => new Response('not json', { status: 401 })) as typeof fetch,
+  })({ name: 'page.history', input: { page: PAGE_REF } });
+  assert.equal((unauthorized as any).ok, false);
+  assert.match((unauthorized as any).message, /Sign in again/);
+});
+
+test('ICC-3: the host loads the block map via page.block_map for the shown revision and tracks page writes', async () => {
+  const map = BLOCK_MAP;
+  const calls: unknown[] = [];
+  const answer = { ok: true, result: { state: 'done', details: { block_map: map } } };
+  const loaded = await loadEditorBlockMap(
+    async (command: unknown) => {
+      calls.push(command);
+      return answer;
+    },
+    map.page,
+    map.revision,
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], blockMapCommand(map.page, map.revision));
+  assert.equal((calls[0] as any).name, 'page.block_map');
+  assert.deepEqual((calls[0] as any).input, { page: map.page, revision: map.revision });
+  assert.equal(loaded?.page, map.page);
+  assert.equal(loaded?.revision, map.revision);
+  assert.equal(loaded?.blocks.length, 7);
+
+  // The same load through the real client posts one page.block_map command.
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const viaClient = await loadEditorBlockMap(
+    makeEditorCommandRunner({
+      fetchImpl: (async (input: any, init?: RequestInit) => {
+        requests.push({ url: String(input), init });
+        return new Response(JSON.stringify(answer), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    }),
+    map.page,
+    map.revision,
+  );
+  assert.equal(viaClient?.blocks.length, 7);
+  assert.equal(requests[0].url, '/api/command');
+  assert.deepEqual(JSON.parse(String(requests[0].init?.body)), {
+    command: { action: 'page.block_map', inputs: { page: map.page, revision: map.revision } },
+  });
+
+  // Only the map of the asked page and revision is accepted.
+  assert.equal(blockMapFromAnswer({ state: 'done', details: map }, { page: map.page, revision: map.revision })?.page, map.page);
+  assert.equal(blockMapFromAnswer({ result: { payload: { block_map: map } } }, { page: map.page, revision: map.revision })?.revision, map.revision);
+  assert.equal(blockMapFromAnswer({ state: 'done', details: map }, { page: map.page, revision: map.revision + 1 }), null);
+  assert.equal(blockMapFromAnswer({ state: 'done', details: { blocks: [] } }), null);
+  assert.equal(blockMapFromAnswer(null), null);
+  assert.equal(await loadEditorBlockMap(undefined, map.page, map.revision), null);
+
+  // Page writes refresh the map; reads and approvals do not.
+  assert.equal(commandChangesBlockMap({ name: 'page.move_section_down', input: {} }), true);
+  assert.equal(commandChangesBlockMap({ action: 'page.change_text', inputs: {} }), true);
+  assert.equal(commandChangesBlockMap({ action: 'page.undo_revision', inputs: {} }), true);
+  assert.equal(commandChangesBlockMap({ name: 'page.block_map', input: {} }), false);
+  assert.equal(commandChangesBlockMap({ name: 'page.history', input: {} }), false);
+  assert.equal(commandChangesBlockMap({ name: 'page.versions', input: {} }), false);
+  assert.equal(commandChangesBlockMap({ action: 'approval.ask', inputs: {} }), false);
+  assert.equal(commandAnswerAccepted({ state: 'done', details: { revision: 4 } }), true);
+  assert.equal(commandAnswerAccepted({ ok: true, result: { state: 'done' } }), true);
+  assert.equal(commandAnswerAccepted({ state: 'refused', message: 'No.' }), false);
+  assert.equal(commandAnswerAccepted({ ok: false, message: 'No.' }), false);
+  assert.equal(commandAnswerAccepted({ ok: true, result: { ok: false, message: 'No.' } }), false);
+});
+
+test('ICC-3: makeEditorSlots forwards run_command and the revision callback to the editor parts', () => {
+  const runner = async () => ({ state: 'done' });
+  const onRevision = (_revision: number) => {};
+  const slots = makeEditorSlots();
+  const selection = slots['editor-selection']!({
+    page_ref: PAGE_REF,
+    revision: REVISION,
+    block_map: BLOCK_MAP,
+    run_command: runner,
+    on_revision: onRevision,
+  }) as ReactElement<any>;
+  assert.equal(selection.props.run_command, runner);
+  assert.equal(selection.props.on_revision, onRevision);
+  assert.equal(selection.props.block_map, BLOCK_MAP);
+
+  const blocks = slots['editor-blocks']!({
+    page_ref: PAGE_REF,
+    revision: REVISION,
+    block_map: BLOCK_MAP,
+    selected_block_id: 'block_heading_1',
+    run_command: runner,
+    on_revision: onRevision,
+  }) as ReactElement<any>;
+  assert.equal(blocks.props.run_command, runner);
+  assert.equal(blocks.props.on_revision, onRevision);
+  assert.equal(blocks.props.selected_block_id, 'block_heading_1');
+
+  const chooser = slots['editor-page-chooser']!({
+    page_ref: PAGE_REF,
+    revision: REVISION,
+    run_command: runner,
+    on_revision: onRevision,
+  }) as ReactElement<any>;
+  assert.equal(chooser.props.run_command, runner);
+  assert.equal(chooser.props.on_load_revision, onRevision);
+
+  const history = slots['editor-history']!({
+    page_ref: PAGE_REF,
+    revision: REVISION,
+    run_command: runner,
+    on_revision: onRevision,
+  }) as ReactElement<any>;
+  assert.equal(history.props.run_command, runner);
+  assert.equal(history.props.on_revision_change, onRevision);
+
+  const saved = slots['editor-saved-mark']!({ page_ref: PAGE_REF, revision: REVISION }) as React.ReactElement<any>;
+  assert.deepEqual(saved.props, { page_ref: PAGE_REF, revision: REVISION });
+});
+
+test('ICC-3: EditorFrame passes the host runner and revision callback into its slot parts', () => {
+  const seen: SeenSlot[] = [];
+  const runner = async () => ({ state: 'done' });
+  const revisions: number[] = [];
+  const onRevision = (revision: number) => revisions.push(revision);
+  renderEditor({
+    block_map: BLOCK_MAP,
+    selected_block_id: 'block_heading_1',
+    run_command: runner,
+    on_revision: onRevision,
+    slots: makeSlots(seen),
+  });
+  for (const slot of ['editor-selection', 'editor-blocks', 'editor-page-chooser', 'editor-history']) {
+    const call = seen.find((entry) => entry.slot === slot);
+    assert.ok(call, `${slot} mounted`);
+    assert.equal(call?.props.run_command, runner, `${slot} gets the host run_command`);
+    assert.equal(typeof call?.props.on_revision, 'function', `${slot} follows the shown revision`);
+    call?.props.on_revision(REVISION + 1);
+  }
+  assert.deepEqual(revisions, [REVISION + 1, REVISION + 1, REVISION + 1, REVISION + 1]);
+  const savedMark = seen.find((entry) => entry.slot === 'editor-saved-mark');
+  assert.deepEqual(savedMark?.props, { page_ref: PAGE_REF, revision: REVISION });
+
+  // With the real slots, the overlays and top-bar parts are non-empty once the
+  // block map is loaded.
+  const realHtml = renderEditor({
+    block_map: BLOCK_MAP,
+    run_command: runner,
+    on_revision: onRevision,
+    slots: makeEditorSlots(),
+  });
+  assert.ok(realHtml.includes('data-component="editor-selection"'));
+  assert.ok(realHtml.includes('data-slot="editor-blocks"'));
+  assert.ok(realHtml.includes('data-page-chooser="true"'));
+  assert.ok(realHtml.includes('data-history-controls="true"'));
+});
+
+test('ICC-3: EditorHost wires the command runner, block map load and revision refresh for /p', () => {
+  const source = readFileSync(join(here, '../../src/app/p/[campaign]/[page]/editor-host.tsx'), 'utf8');
+  assert.ok(source.includes('makeEditorCommandRunner'));
+  assert.ok(source.includes('loadEditorBlockMap'));
+  assert.ok(source.includes('block_map={blockMap}'));
+  assert.ok(source.includes('run_command={runCommand}'));
+  assert.ok(source.includes('on_revision={handleRevision}'));
+  assert.ok(source.includes('blockMapRefresh'));
+  assert.ok(source.includes('commandChangesBlockMap'));
+  assert.ok(source.includes('slots={makeEditorSlots()}'));
+
+  const html = renderToStaticMarkup(
+    createElement(EditorHost, { campaign: 'run_demo_1', page: 'solo:A', revision: REVISION }),
+  );
+  assert.ok(html.includes('Opening your page'));
+  assert.ok(html.includes('data-editor-loading="true"'));
+  assert.ok(html.includes('data-revision="3"'));
 });

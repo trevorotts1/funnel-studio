@@ -61,10 +61,14 @@ import { EDITOR_CSS } from './editor-css';
 // Selecting and changing things belong to F81 and F82; versions, history, undo
 // and redo belong to F83. They mount through the editor slots below.
 
+export type EditorFrameRunCommand = (command: unknown) => Promise<unknown> | unknown;
+
 export type EditorSelectionSlotProps = {
   page_ref: string;
   revision: number;
   block_map: BlockMap;
+  run_command?: EditorFrameRunCommand;
+  on_revision?: (revision: number) => void;
 };
 
 export type EditorBlocksSlotProps = EditorSelectionSlotProps & {
@@ -74,13 +78,20 @@ export type EditorBlocksSlotProps = EditorSelectionSlotProps & {
 export type EditorRevisionSlotProps = {
   page_ref: string;
   revision: number;
+  run_command?: EditorFrameRunCommand;
+  on_revision?: (revision: number) => void;
+};
+
+export type EditorSavedMarkSlotProps = {
+  page_ref: string;
+  revision: number;
 };
 
 export type EditorSlots = {
   'editor-selection'?: (props: EditorSelectionSlotProps) => ReactNode;
   'editor-blocks'?: (props: EditorBlocksSlotProps) => ReactNode;
   'editor-page-chooser'?: (props: EditorRevisionSlotProps) => ReactNode;
-  'editor-saved-mark'?: (props: EditorRevisionSlotProps) => ReactNode;
+  'editor-saved-mark'?: (props: EditorSavedMarkSlotProps) => ReactNode;
   'editor-history'?: (props: EditorRevisionSlotProps) => ReactNode;
 };
 
@@ -98,7 +109,8 @@ export type EditorFrameProps = {
   approval?: Approval | null;
   publish_request?: ApprovalRequest | null;
   is_draft?: boolean;
-  run_command?: (command: EditorCommand) => Promise<unknown> | unknown;
+  run_command?: EditorFrameRunCommand;
+  on_revision?: (revision: number) => void;
   session_token?: string | null;
   fetchImpl?: typeof fetch;
   selection_script?: string | null;
@@ -283,6 +295,7 @@ export function EditorFrame({
   publish_request,
   is_draft,
   run_command,
+  on_revision,
   session_token,
   fetchImpl,
   selection_script,
@@ -398,7 +411,23 @@ export function EditorFrame({
     asked_revision: state.asked_revision,
     asked_status: state.asked_status,
   });
-  const revisionSlotProps: EditorRevisionSlotProps = { page_ref: pageRef, revision: shownRevision };
+  const savedMarkProps: EditorSavedMarkSlotProps = { page_ref: pageRef, revision: shownRevision };
+  const slotExtras = run_command !== undefined || on_revision !== undefined;
+  function showSlotRevision(revision: number) {
+    if (!Number.isInteger(revision) || revision < 1) return;
+    dispatch({ type: 'show_revision', revision });
+    on_revision?.(revision);
+  }
+  const revisionSlotProps: EditorRevisionSlotProps = {
+    page_ref: pageRef,
+    revision: shownRevision,
+    ...(slotExtras
+      ? {
+          ...(run_command !== undefined ? { run_command } : {}),
+          on_revision: showSlotRevision,
+        }
+      : {}),
+  };
 
   async function askToPublish() {
     if (state.asking || banner.ask_disabled) return;
@@ -439,7 +468,17 @@ export function EditorFrame({
       <>
         <EditorSlot name="editor-selection" className="fs-editor-overlay">
           {blockMap && slots?.['editor-selection']
-            ? slots['editor-selection']({ page_ref: pageRef, revision: shownRevision, block_map: blockMap })
+            ? slots['editor-selection']({
+                page_ref: pageRef,
+                revision: shownRevision,
+                block_map: blockMap,
+                ...(slotExtras
+                  ? {
+                      ...(run_command !== undefined ? { run_command } : {}),
+                      on_revision: showSlotRevision,
+                    }
+                  : {}),
+              })
             : null}
         </EditorSlot>
         <EditorSlot name="editor-blocks" className="fs-editor-overlay">
@@ -449,6 +488,12 @@ export function EditorFrame({
                 revision: shownRevision,
                 block_map: blockMap,
                 selected_block_id: selected_block_id ?? null,
+                ...(slotExtras
+                  ? {
+                      ...(run_command !== undefined ? { run_command } : {}),
+                      on_revision: showSlotRevision,
+                    }
+                  : {}),
               })
             : null}
         </EditorSlot>
@@ -476,7 +521,7 @@ export function EditorFrame({
             {slots?.['editor-page-chooser']?.(revisionSlotProps) ?? null}
           </EditorSlot>
           <EditorSlot name="editor-saved-mark">
-            {slots?.['editor-saved-mark']?.(revisionSlotProps) ?? null}
+            {slots?.['editor-saved-mark']?.(savedMarkProps) ?? null}
           </EditorSlot>
         </div>
 
