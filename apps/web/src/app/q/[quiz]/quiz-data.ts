@@ -10,6 +10,7 @@
 import { mapSchema, quizStepsSchema } from '../../../lib/contract/cards';
 import { ID_PATTERN, mediaRefSchema } from '../../../lib/contract/common';
 import type { QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
+import { ENGINE_SCHEMA } from '../../../lib/engine-store';
 
 export type StoredQuizData = {
   quiz_id: string;
@@ -27,7 +28,7 @@ export type StoredQuizData = {
 // The small slice of the Supabase client this reader uses, so tests can pass a
 // stand-in without importing the client library into this module.
 export type QuizDbClient = {
-  from(table: string): QuizDbQuery;
+  schema(name: string): { from(table: string): QuizDbQuery };
 };
 
 export type QuizDbQuery = PromiseLike<{ data?: unknown; error?: unknown }> & {
@@ -437,7 +438,7 @@ export async function readStoredQuiz(
   let recordRows: unknown[] = [];
   try {
     const result = await client
-      .from('records')
+      .schema(ENGINE_SCHEMA).from('records')
       .select('*')
       .eq('client_id', companyId)
       .eq('kind', 'quiz')
@@ -462,7 +463,7 @@ export async function readStoredQuiz(
 
   let eventRows: unknown[] = [];
   try {
-    let query = client.from('events').select('*').eq('client_id', companyId);
+    let query = client.schema(ENGINE_SCHEMA).from('events').select('*').eq('client_id', companyId);
     if (runId) query = query.eq('run_id', runId);
     const result = await query.order('seq', { ascending: false }).limit(2000);
     if (!result.error && Array.isArray(result.data)) eventRows = result.data;

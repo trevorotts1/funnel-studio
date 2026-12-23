@@ -32,6 +32,7 @@ import {
 } from './contract/cloud';
 import { StoreRefusal, validateSession, type StoreSession } from './store';
 import { createJob, SupabaseJobStore, type JobStore } from './jobs';
+import { ENGINE_SCHEMA } from './engine-store';
 
 export const APPROVALS_ROUTE = '/api/approvals';
 
@@ -370,7 +371,7 @@ export class SupabasePublishRecordSource implements PublishRecordSource {
 
   async loadPublishPages(companyId: string, locationId: string, runId: string): Promise<StoredPublishPage[]> {
     const { data, error } = await this.client
-      .from('records')
+      .schema(ENGINE_SCHEMA).from('records')
       .select('client_id, kind, record_id, revision, seq, run_id, text')
       .eq('client_id', companyId)
       .eq('run_id', runId)
@@ -518,7 +519,7 @@ export class SupabaseApprovalEventWriter implements ApprovalEventWriter {
     const workspace = await this.workspaceFor(parsed);
     const event = buildApprovalEvent(parsed, { occurred_at: options.occurred_at, workspace_id: workspace });
     const existing = await this.client
-      .from('events')
+      .schema(ENGINE_SCHEMA).from('events')
       .select('event_id')
       .eq('client_id', parsed.company_id)
       .eq('event_id', event.event_id)
@@ -526,7 +527,7 @@ export class SupabaseApprovalEventWriter implements ApprovalEventWriter {
     if (existing.error) throw new Error('the approval event could not be read');
     if (existing.data) return;
     const last = await this.client
-      .from('events')
+      .schema(ENGINE_SCHEMA).from('events')
       .select('seq')
       .eq('client_id', parsed.company_id)
       .order('seq', { ascending: false })
@@ -537,7 +538,7 @@ export class SupabaseApprovalEventWriter implements ApprovalEventWriter {
     const lastSeq = typeof lastRow === 'number' || typeof lastRow === 'string' ? Number(lastRow) : 0;
     const seq = Number.isFinite(lastSeq) ? lastSeq + 1 : 1;
     const text = canonicalJson(event);
-    const { error } = await this.client.from('events').insert({
+    const { error } = await this.client.schema(ENGINE_SCHEMA).from('events').insert({
       client_id: parsed.company_id,
       event_id: event.event_id,
       run_id: parsed.run_id,
@@ -555,7 +556,7 @@ export class SupabaseApprovalEventWriter implements ApprovalEventWriter {
   // with no campaign record stored, the company id is the safe opaque fallback.
   private async workspaceFor(approval: ApprovalRecord): Promise<string> {
     const { data, error } = await this.client
-      .from('records')
+      .schema(ENGINE_SCHEMA).from('records')
       .select('text')
       .eq('client_id', approval.company_id)
       .eq('kind', 'campaign')

@@ -1145,6 +1145,11 @@ class FakeSupabase {
     return this.tables[table] ?? [];
   }
 
+  schema(name: string) {
+    assert.equal(name, 'ufa', "engine tables are read in the engine's schema");
+    return this;
+  }
+
   from(table: string) {
     return new FakeTable(this, table);
   }

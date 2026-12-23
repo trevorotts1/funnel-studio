@@ -404,6 +404,11 @@ class RecordingClient {
   private readonly tables = new Map<string, StoredRow[]>();
   private idSeq = 0;
 
+  schema(name: string) {
+    assert.equal(name, 'ufa', "engine tables are read in the engine's schema");
+    return this;
+  }
+
   from(table: string): RecordingQuery {
     return new RecordingQuery(this, table);
   }

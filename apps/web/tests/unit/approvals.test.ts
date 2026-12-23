@@ -1197,7 +1197,16 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
     return api;
   }
 
-  return { client: { from: (name: string) => builder(name) }, tables };
+  // Engine tables (events, records) are in schema ufa; the app's own tables stay in public.
+  const from = (engine: boolean) => (name: string) => {
+    assert.equal(engine, name === 'events' || name === 'records', `${name} is read in its own schema`);
+    return builder(name);
+  };
+  const schema = (name: string) => {
+    assert.equal(name, 'ufa');
+    return { from: from(true) };
+  };
+  return { client: { from: from(false), schema }, tables };
 }
 
 test('FA-1: the approval card is mounted in the thread UI, and a decision goes through the real decision route', async () => {

@@ -1244,7 +1244,11 @@ function cardEventRow(seq: number, content: unknown, companyId = 'company-a'): R
 }
 
 function fakeQuizDb(tables: Record<string, Record<string, unknown>[]>, ignoreFilters = false): QuizDbClient {
-  return {
+  const db = {
+    schema(name: string) {
+      assert.equal(name, 'ufa');
+      return db;
+    },
     from(table: string) {
       const rows = [...(tables[table] ?? [])];
       const filters: Array<[string, unknown]> = [];
@@ -1292,6 +1296,7 @@ function fakeQuizDb(tables: Record<string, Record<string, unknown>[]>, ignoreFil
       return query;
     },
   };
+  return db;
 }
 
 function storedFixtureData() {
@@ -1398,7 +1403,10 @@ test('ICC-4: readStoredQuiz reads the latest quiz record and its events for the 
   assert.equal(await readStoredQuiz(client, 'company-c', 'quiz_demo_1'), null);
   assert.equal(await readStoredQuiz(client, 'company-a', 'bad/id'), null);
 
-  const failing: QuizDbClient = {
+  const failing = {
+    schema() {
+      return failing;
+    },
     from() {
       const query = {
         select: () => query,
