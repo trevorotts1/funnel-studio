@@ -40,6 +40,9 @@ const SANDBOX_DB = 'postgresql://worker.ref:planted-db-password@pooler.supabase.
 const T = '2026-12-23T18:00:00Z';
 const NOW = new Date('2026-12-23T18:05:00Z');
 
+// Node 20 has no WebSocket and the Supabase client will not start without one.
+(globalThis as unknown as Record<string, unknown>).WebSocket ??= class {};
+
 type Row = Record<string, any>;
 
 // Just enough of the database client: filters, order, one row, update, insert, rpc.
