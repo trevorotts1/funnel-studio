@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { BrandMark, Card } from '../../components/ui/primitives';
 import { httpsOrigin } from '../../lib/auth/address';
-import { setMemorySession } from '../../lib/auth/client';
+import { getMemorySession, setMemorySession } from '../../lib/auth/client';
 import {
   msUntilFreshPass,
   passFromMessage,
@@ -28,8 +28,11 @@ const titleStyle: CSSProperties = {
 };
 
 export function EmbedFrame({ children }: { children?: ReactNode }) {
-  const [status, setStatus] = useState<Status>('waiting');
-  const [message, setMessage] = useState('Waiting for Command Center to send the sign-in pass.');
+  const remembered = getMemorySession();
+  const [status, setStatus] = useState<Status>(remembered ? 'signed_in' : 'waiting');
+  const [message, setMessage] = useState(
+    remembered ? 'You are signed in.' : 'Waiting for Command Center to send the sign-in pass.',
+  );
   const sessionRef = useRef<Session | null>(null);
   const parentOriginRef = useRef<string | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
