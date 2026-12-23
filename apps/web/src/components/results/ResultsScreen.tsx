@@ -52,7 +52,9 @@ import {
   type ResultsState,
   type TileData,
   type TileDataAnswer,
+  type TileFilters,
   type TileQueryItem,
+  type TileRequest,
 } from '../../lib/tiles';
 import { PHONE_BREAKPOINT } from '../ui/tokens';
 import { Button, cx, EmptyState, LoadingCard, Tag } from '../ui/primitives';
@@ -60,7 +62,14 @@ import { Button, cx, EmptyState, LoadingCard, Tag } from '../ui/primitives';
 const LazyDraggableGrid = lazy(() => import('./DraggableGrid'));
 const LazyTrendChart = lazy(() => import('./TrendChart'));
 
-export type AddTileSlotProps = { dashboard_name: string };
+// F88's add-tile slot (docs/CONTRACT.md section 5): F89's Add tile window joins
+// the open arrange draft through on_add and closes through on_close.
+export type AddTileSlotProps = {
+  dashboard_name: string;
+  on_close: () => void;
+  on_add: (request: TileRequest) => void;
+  filters?: TileFilters;
+};
 
 export type ResultsScreenProps = {
   // Stand-ins for rendering without a network call; when omitted the screen
@@ -973,7 +982,14 @@ export function ResultsScreen({
       ) : null}
 
       <div id="fs-slot-add-tile" data-slot="add-tile" className="fs-results-slot">
-        {add_tile && state.add_tile_open ? add_tile({ dashboard_name: active.dashboard_name }) : null}
+        {add_tile && state.add_tile_open
+          ? add_tile({
+              dashboard_name: active.dashboard_name,
+              on_close: () => dispatch({ type: 'close_add_tile' }),
+              on_add: (request) => dispatch({ type: 'draft_add', tile: request }),
+              filters: state.filters,
+            })
+          : null}
       </div>
 
       {loadError ? (

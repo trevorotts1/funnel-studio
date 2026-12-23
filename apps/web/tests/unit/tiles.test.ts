@@ -1,12 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ResultsScreen, TileCard } from '../../src/components/results/ResultsScreen';
+import { ResultsScreen, TileCard, type AddTileSlotProps } from '../../src/components/results/ResultsScreen';
+import { ResultsHost, makeAddTileSlot } from '../../src/app/results/results-host';
+import { AddTileWindow } from '../../src/components/asktile/AddTileWindow';
+import {
+  MESSAGE_ROUTE,
+  TILE_ENGINE_ROUTE,
+  makeTileCommandRunner,
+  makeTileWordsSender,
+} from '../../src/components/results/tile-command-client';
+import { ID_PATTERN } from '../../src/lib/contract/common';
+import { askAgentForTile, type TileCommandRunner } from '../../src/lib/tile-request';
 import {
   DEFAULT_DASHBOARD_NAME,
   DEFAULT_FILTERS,
@@ -30,6 +40,7 @@ import {
   formatTileValue,
   initialResultsState,
   layoutMatchesTiles,
+  makeEngineTileDataSource,
   nextTileId,
   noDataReason,
   normalizeDashboardName,
@@ -782,6 +793,230 @@ test('F88-A2/A3: view changes never alter saved dashboards, and active tiles com
   assert.equal(state.dashboards[0].tiles.length, 7);
   const afterCancel = resultsReducer(arranged, { type: 'cancel_arrange' });
   assert.deepEqual(activeTiles(afterCancel), STARTING_TILES);
+});
+
+// ---------------------------------------------------------------------------
+// R3 — a real TileDataSource runs F71's tile.data through the F95 dispatcher
+// ---------------------------------------------------------------------------
+
+test('R3: a real TileDataSource runs F71 tile.data through the engine command seam', async () => {
+  const query: TileQuery = {
+    measure: 'visitors',
+    grouping: 'funnel',
+    period: { kind: 'days', days: 7 },
+    filters: { ...DEFAULT_FILTERS },
+  };
+  const calls: Array<{ command: unknown; scope: unknown }> = [];
+  const source = makeEngineTileDataSource(async (command, scope) => {
+    calls.push({ command, scope });
+    return { state: 'done', details: sampleData({ request: query }) };
+  });
+  const data = await source.tileData(query, { company_id: 'company-a', owner_id: 'owner-a' });
+  assert.deepEqual(data, sampleData({ request: query }));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].command, { name: 'tile.data', input: query });
+  assert.deepEqual(calls[0].scope, { company_id: 'company-a', owner_id: 'owner-a' });
+
+  // F71 refusals and mismatched or malformed answers are refused, never drawn.
+  const refused = makeEngineTileDataSource(() => ({ state: 'refused', message: 'The ledger is stale.' }));
+  await assert.rejects(refused.tileData(query), /The ledger is stale\./);
+  const wrong = makeEngineTileDataSource(() => ({
+    state: 'done',
+    details: sampleData({ request: { ...query, period: { kind: 'days', days: 30 } } }),
+  }));
+  await assert.rejects(wrong.tileData(query), /different tile request/);
+  const silent = makeEngineTileDataSource(() => ({ state: 'done', details: { nope: true } }));
+  await assert.rejects(silent.tileData(query));
+});
+
+// ---------------------------------------------------------------------------
+// R4 — the results host mounts the real Add tile window with real suppliers
+// ---------------------------------------------------------------------------
+
+test('R4: the results host mounts AddTileWindow in the add-tile slot with the real F95 runner and F75 sender', () => {
+  const html = renderToStaticMarkup(
+    createElement(ResultsHost, {
+      dashboards: [savedMain()],
+      tile_data: startingData(),
+      phone: false,
+      initial_state: {
+        mode: 'arrange',
+        draft: { tiles: cloneStarting(), layout: startingLayout(STARTING_TILES) },
+        add_tile_open: true,
+      },
+    }),
+  );
+  assert.ok(html.includes('data-slot="add-tile"'));
+  assert.ok(html.includes('data-component="add-tile-window"'));
+  assert.ok(html.includes('data-dashboard-name="Main"'));
+  assert.ok(html.includes('Add tile'));
+});
+
+test('R4: ResultsScreen passes on_add and on_close to the add-tile slot, and Add forwards AddedTile.request', () => {
+  const request = fixture('tile-request.json') as TileRequest;
+  const data = sampleData({
+    request: { measure: request.measure, grouping: request.grouping, period: request.period, filters: request.filters },
+  });
+
+  // ResultsScreen supplies the reducer callbacks and the screen filter to its slot.
+  let seen: AddTileSlotProps | null = null;
+  renderToStaticMarkup(
+    createElement(ResultsScreen, {
+      dashboards: [savedMain()],
+      tile_data: startingData(),
+      phone: false,
+      add_tile: (props: AddTileSlotProps) => {
+        seen = props;
+        return createElement('div');
+      },
+      initial_state: {
+        mode: 'arrange',
+        draft: { tiles: cloneStarting(), layout: startingLayout(STARTING_TILES) },
+        add_tile_open: true,
+      },
+    }),
+  );
+  assert.ok(seen);
+  const slotProps = seen as AddTileSlotProps;
+  assert.equal(slotProps.dashboard_name, 'Main');
+  assert.equal(typeof slotProps.on_close, 'function');
+  assert.equal(typeof slotProps.on_add, 'function');
+  assert.deepEqual(slotProps.filters, DEFAULT_FILTERS);
+
+  // The host's slot mounts the real AddTileWindow with both suppliers and
+  // forwards AddedTile.request through on_add, closing through on_close.
+  const run_command: TileCommandRunner = async () => ({ state: 'done' });
+  const send_words = async () => ({ ok: true });
+  const slot = makeAddTileSlot({ run_command, send_words });
+  const closed: number[] = [];
+  const added: TileRequest[] = [];
+  const element = slot({
+    dashboard_name: 'Main',
+    on_close: () => closed.push(1),
+    on_add: (tileRequest) => added.push(tileRequest),
+    filters: { ...DEFAULT_FILTERS },
+  }) as ReactElement<{
+    dashboard_name: string;
+    run_command: unknown;
+    send_words: unknown;
+    filters: unknown;
+    onAdd: (tile: { title: string; request: TileRequest; data: TileData }) => void;
+    onClose: () => void;
+  }>;
+  assert.equal(element.type, AddTileWindow);
+  assert.equal(element.props.dashboard_name, 'Main');
+  assert.equal(element.props.run_command, run_command);
+  assert.equal(element.props.send_words, send_words);
+  assert.deepEqual(element.props.filters, DEFAULT_FILTERS);
+  element.props.onAdd({ title: request.title, request, data });
+  assert.deepEqual(added, [request]);
+  element.props.onClose();
+  assert.equal(closed.length, 1);
+
+  // That forwarded request is the one draft_add places through addTile.
+  let state = initialResultsState({ dashboards: [savedMain()] });
+  state = resultsReducer(state, { type: 'enter_arrange' });
+  state = resultsReducer(state, { type: 'draft_add', tile: added[0] });
+  assert.equal(state.draft?.tiles.length, 8);
+  assert.equal(state.draft?.tiles[7].measure, request.measure);
+  assert.equal(state.draft?.tiles[7].grouping, request.grouping);
+  assert.equal(state.add_tile_open, false);
+});
+
+test('R4: the browser tile runner posts tile.request and tile.data to the engine route, and send_words uses F75', async () => {
+  const request = fixture('tile-request.json') as TileRequest;
+  const query: TileQuery = {
+    measure: 'sign_ups',
+    grouping: 'audience',
+    period: request.period,
+    filters: { ...DEFAULT_FILTERS },
+  };
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const runner = makeTileCommandRunner({
+    fetchImpl: async (url, init = {}) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ state: 'done', details: request }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.deepEqual(await runner({ name: 'tile.request', input: request }), { state: 'done', details: request });
+  assert.equal(calls[0].url, TILE_ENGINE_ROUTE);
+  assert.equal(TILE_ENGINE_ROUTE, '/api/dashboards/engine');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.body, JSON.stringify({ command: { name: 'tile.request', input: request } }));
+
+  await runner({ name: 'tile.data', input: query });
+  assert.equal(calls[1].init.body, JSON.stringify({ command: { name: 'tile.data', input: query } }));
+
+  // A refused or unreachable engine comes back as a refusal, never a tile.
+  const refused = makeTileCommandRunner({
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ ok: false, error: 'The engine refused that request.' }), { status: 400 }),
+  });
+  assert.deepEqual(await refused({ name: 'tile.data', input: query }), {
+    ok: false,
+    error: 'The engine refused that request.',
+  });
+  const offline = makeTileCommandRunner({
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+  });
+  await assert.rejects(Promise.resolve(offline({ name: 'tile.data', input: query })), /could not be reached/);
+
+  // The default runner goes through the app's framed session fetch, not a bare call.
+  const savedFetch = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    urls.push(String(input));
+    return new Response(JSON.stringify({ state: 'done', details: sampleData({ request: query }) }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await makeTileCommandRunner()({ name: 'tile.data', input: query });
+    assert.equal(urls[0], TILE_ENGINE_ROUTE);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+
+  // send_words sends the owner's words through F75's message path; without a
+  // tile request card back the window waits and asks the engine nothing.
+  const messages: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const sender = makeTileWordsSender({
+    fetchImpl: async (url, init = {}) => {
+      messages.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      return new Response(JSON.stringify({ ok: true, kind: 'turn' }), { status: 200 });
+    },
+  });
+  const outcome = await askAgentForTile(
+    {
+      sendWords: sender,
+      runCommand: async () => {
+        throw new Error('engine must not be asked before a tile request card comes back');
+      },
+    },
+    { dashboard_name: 'Main', sentence: 'Sign-ups by audience for the last 7 days' },
+  );
+  assert.ok(outcome.ok);
+  assert.equal(outcome.waiting, true);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].url, MESSAGE_ROUTE);
+  assert.equal(MESSAGE_ROUTE, '/api/message');
+  assert.equal(messages[0].body.action, 'send');
+  assert.equal(messages[0].body.chat_id, null);
+  assert.equal(messages[0].body.page_ref, null);
+  assert.equal(messages[0].body.text, 'Add a tile to the "Main" dashboard: Sign-ups by audience for the last 7 days');
+  assert.match(String(messages[0].body.request_key), ID_PATTERN);
+
+  const failing = makeTileWordsSender({
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ ok: false, message: 'Chat is not available right now.' }), { status: 503 }),
+  });
+  await assert.rejects(
+    Promise.resolve(failing({ text: 'x', words: 'x', dashboard_name: 'Main', chat_id: null })),
+    /Chat is not available right now\./,
+  );
 });
 
 test('F88 builder checks: every owned path exists and holds no operator path', () => {
