@@ -323,8 +323,25 @@ export type QuestionSender = (input: {
   answer: QuestionAnswer;
 }) => Promise<void>;
 
+// One stable request key per question of a card: a retry after a lost answer
+// cannot store the same answer twice (F75-A1 keeps one turn per request key).
+export function answerRequestKey(input: {
+  chat_id: string;
+  question_id: string;
+  question_index: number;
+}): string {
+  const raw = `${input.chat_id}\u0000${input.question_id}\u0000${input.question_index}`;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < raw.length; index += 1) {
+    hash ^= raw.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `ans_${hash.toString(16).padStart(8, '0')}_${input.question_index}`;
+}
+
+// F75's GET /api/message returns the stored view, including the stored events.
 export const defaultLoadQuestion: QuestionLoader = async ({ chat_id, question_id }) => {
-  const response = await fetch(`/api/events?chat_id=${encodeURIComponent(chat_id)}`, {
+  const response = await fetch(`/api/message?chat_id=${encodeURIComponent(chat_id)}`, {
     method: 'GET',
     headers: { accept: 'application/json' },
     credentials: 'same-origin',
@@ -341,7 +358,17 @@ export const defaultSendAnswer: QuestionSender = async ({ chat_id, answer }) => 
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     credentials: 'same-origin',
     cache: 'no-store',
-    body: JSON.stringify({ chat_id, text: answer.text }),
+    body: JSON.stringify({
+      action: 'send',
+      chat_id,
+      text: answer.text,
+      request_key: answerRequestKey({
+        chat_id,
+        question_id: answer.question_id,
+        question_index: answer.question_index,
+      }),
+      page_ref: null,
+    }),
   });
   if (!response.ok) {
     let message = 'The answer could not be sent.';

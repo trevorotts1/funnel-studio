@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionCard } from '../../src/components/ask/QuestionCard';
 import {
   answerDraft,
+  answerRequestKey,
   canSendCurrent,
   closeQuestion,
   defaultLoadQuestion,
@@ -326,7 +327,25 @@ test('F78-A1: the default sender stores one message through /api/message and nev
     assert.equal(calls[0].url, '/api/message');
     assert.equal(calls[0].init?.method, 'POST');
     const body = JSON.parse(String(calls[0].init?.body)) as Record<string, unknown>;
-    assert.deepEqual(body, { chat_id: 'chat_demo_1', text: 'Returning buyers' });
+    const key = answerRequestKey({ chat_id: 'chat_demo_1', question_id: 'qu_demo_1', question_index: 0 });
+    assert.match(key, /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/, 'the request key fits F75\'s id shape');
+    assert.equal(
+      key,
+      answerRequestKey({ chat_id: 'chat_demo_1', question_id: 'qu_demo_1', question_index: 0 }),
+      'the request key is stable for a retry',
+    );
+    assert.notEqual(
+      key,
+      answerRequestKey({ chat_id: 'chat_demo_1', question_id: 'qu_demo_2', question_index: 1 }),
+      'each question of the card has its own key',
+    );
+    assert.deepEqual(body, {
+      action: 'send',
+      chat_id: 'chat_demo_1',
+      text: 'Returning buyers',
+      request_key: key,
+      page_ref: null,
+    });
     assert.equal(calls[0].init?.credentials, 'same-origin');
     assert.equal(calls[0].url.startsWith('http'), false, 'no outside address is called');
   } finally {
@@ -357,15 +376,28 @@ test('F78-A1: the default sender and loader fail with a plain line and use only 
 
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       calls.push(String(input));
-      return new Response(JSON.stringify({ events: [{ card_kind: 'question', payload: QUESTION_EVENT.payload }] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          view: {
+            events: [
+              {
+                event_id: 'evt_1',
+                chat_id: 'chat_demo_1',
+                kind: 'card',
+                card_kind: 'question',
+                card: QUESTION_EVENT.payload,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
     }) as typeof fetch;
     const loaded = await defaultLoadQuestion({ chat_id: 'chat_demo_1', question_id: 'q_demo_1' });
     assert.ok(loaded);
     assert.equal(loaded.questions.length, 3);
-    assert.equal(calls[1], '/api/events?chat_id=chat_demo_1');
+    assert.equal(calls[1], '/api/message?chat_id=chat_demo_1');
     assert.equal(calls[1].startsWith('http'), false);
   } finally {
     globalThis.fetch = saved;

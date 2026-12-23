@@ -17,7 +17,7 @@ export const AD_KIND_LABELS: Record<AdKind, string> = { image: 'Image', video: '
 export const NO_NUMBERS_YET = 'no numbers yet';
 export const NOT_COUNTED = 'not counted';
 export const ADS_ROUTE = '/api/ads';
-export const CONNECTIONS_HREF = '/brain';
+export const CONNECTIONS_HREF = '/brain?tab=connections';
 export const AD_REFERENCE_PREFIX = 'ad:';
 export const AD_PICKED_EVENT = 'fs:ad-picked';
 export const AD_PICKER_CLOSE_EVENT = 'fs:ad-picker-close';
@@ -217,6 +217,7 @@ export function toggleAdSelection(selectedIds: readonly string[], adId: string, 
 }
 
 export type AdChip = { ad_id: string; label: string; reference: string };
+export type AdPickChoice = { name: string; ad_id: string; reference: string };
 export type AdSelection = { ads: AdView[]; chips: AdChip[]; references: string[] };
 
 export function adReferenceFor(ad: Pick<AdView, 'ad_id'>): string {
@@ -225,6 +226,12 @@ export function adReferenceFor(ad: Pick<AdView, 'ad_id'>): string {
 
 export function adChipFor(ad: Pick<AdView, 'ad_id' | 'name'>): AdChip {
   return { ad_id: ad.ad_id, label: ad.name, reference: adReferenceFor(ad) };
+}
+
+// The shape handed to the home box's onPick seam: the ad's name for the chip
+// and its reference for the message.
+export function adPickChoice(ad: Pick<AdView, 'ad_id' | 'name'>): AdPickChoice {
+  return { name: ad.name, ad_id: ad.ad_id, reference: adReferenceFor(ad) };
 }
 
 export function adSelection(ads: readonly AdView[]): AdSelection {

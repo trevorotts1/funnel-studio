@@ -17,6 +17,7 @@ import {
   adAccountOptions,
   adCampaignOptions,
   adNumberLines,
+  adPickChoice,
   adSelection,
   defaultLoadAds,
   filterAds,
@@ -25,6 +26,7 @@ import {
   type AdKind,
   type AdKindFilter,
   type AdListResult,
+  type AdPickChoice,
   type AdState,
   type AdStateFilter,
   type AdView,
@@ -48,7 +50,10 @@ export type AdPickerCloseReason = 'cancel' | 'escape' | 'close' | 'use';
 
 export type AdPickerProps = {
   open: boolean;
-  onClose?: (reason: AdPickerCloseReason) => void;
+  onClose?: (reason?: AdPickerCloseReason) => void;
+  // F74's home box hands over one choice: the name for the chip and the
+  // reference for the message. Hosts that take several ads use onUse.
+  onPick?: (choice: AdPickChoice) => void;
   onUse?: (ads: AdView[]) => void;
   // A host or a test may supply the stored ads; otherwise they load from /api/ads.
   ads?: AdView[];
@@ -74,11 +79,12 @@ const STATE_OPTIONS: Array<{ value: AdStateFilter; label: string }> = [
 export function AdPicker({
   open,
   onClose,
+  onPick,
   onUse,
   ads,
   unlinkedPlatforms,
   loadAds,
-  allowMultiple = true,
+  allowMultiple = false,
   returnFocusTo,
   mediaUrl,
 }: AdPickerProps) {
@@ -234,6 +240,7 @@ export function AdPicker({
     const chosen = data.ads.filter((ad) => selectedIds.includes(ad.ad_id));
     if (chosen.length === 0) return;
     const selection = adSelection(chosen);
+    for (const ad of chosen) onPick?.(adPickChoice(ad));
     onUse?.(chosen);
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent(AD_PICKED_EVENT, { detail: selection }));

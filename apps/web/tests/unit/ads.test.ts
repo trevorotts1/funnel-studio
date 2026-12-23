@@ -32,6 +32,7 @@ import {
   adChipFor,
   adKindOptions,
   adNumberLines,
+  adPickChoice,
   adReferenceFor,
   adSelection,
   adsForCompany,
@@ -336,6 +337,11 @@ test('F78-A3: the chosen ad gives its name as a chip and its reference in the me
     reference: 'ad:ad_a_1',
   });
   assert.equal(adReferenceFor(springView), 'ad:ad_a_1');
+  assert.deepEqual(adPickChoice(springView), {
+    name: 'Spring offer',
+    ad_id: 'ad_a_1',
+    reference: 'ad:ad_a_1',
+  });
 
   const selection = adSelection([springView, VIEWS[1]]);
   assert.deepEqual(selection.chips.map((chip) => chip.label), ['Spring offer', 'Winter offer']);
@@ -355,6 +361,24 @@ test('F78-A3: the chosen ad gives its name as a chip and its reference in the me
   assert.deepEqual(toggleAdSelection(['ad_a_1'], 'ad_a_2'), ['ad_a_1', 'ad_a_2']);
   assert.deepEqual(toggleAdSelection(['ad_a_1'], 'ad_a_2', false), ['ad_a_2']);
   assert.deepEqual(toggleAdSelection(['ad_a_2'], 'ad_a_2', false), []);
+});
+
+test('F78-A3: the picker accepts the home box ad_picker seam (open, onClose, onPick)', () => {
+  const picked: Array<{ name: string; ad_id?: string }> = [];
+  const renderer = (props: {
+    open: boolean;
+    onClose: () => void;
+    onPick: (choice: { name: string; ad_id?: string }) => void;
+  }) => createElement(AdPicker, props);
+  const html = renderToStaticMarkup(
+    renderer({ open: true, onClose: () => {}, onPick: (choice) => picked.push(choice) }),
+  );
+  assert.ok(html.includes('Pick ads'));
+  assert.deepEqual(picked, [], 'drawing the picker picks nothing and sends nothing');
+  const choice = adPickChoice(VIEWS[0]);
+  assert.equal(choice.name, 'Spring offer');
+  assert.equal(choice.ad_id, 'ad_a_1');
+  assert.equal(choice.reference, 'ad:ad_a_1');
 });
 
 test('F78-A3: the picker calls no API on its own; it only loads ads from /api/ads', async () => {

@@ -56,10 +56,16 @@ export function QuestionCard({
   const [sendError, setSendError] = useState<string | null>(null);
   const [loadNonce, setLoadNonce] = useState(0);
   const sendingRef = useRef(false);
+  const questionRef = useRef(question);
+  questionRef.current = question;
+  const loaderRef = useRef(loadQuestion);
+  loaderRef.current = loadQuestion;
+  const questionKey = question ? question.question_id : null;
 
   useEffect(() => {
-    if (question) {
-      setSession(startQuestionSession(question));
+    const handed = questionRef.current;
+    if (handed) {
+      setSession(startQuestionSession(handed));
       setLoading(false);
       setLoadError(null);
       return;
@@ -67,7 +73,7 @@ export function QuestionCard({
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
-    const loader = loadQuestion ?? defaultLoadQuestion;
+    const loader = loaderRef.current ?? defaultLoadQuestion;
     loader({ chat_id, question_id })
       .then((loaded) => {
         if (cancelled) return;
@@ -87,7 +93,8 @@ export function QuestionCard({
     return () => {
       cancelled = true;
     };
-  }, [question, chat_id, question_id, loadQuestion, loadNonce]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [questionKey, chat_id, question_id, loadNonce]);
 
   if (loading && !session) {
     return (
