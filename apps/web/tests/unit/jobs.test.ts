@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
+import { createClient } from '@supabase/supabase-js';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,7 @@ import {
   connectJobRunner,
   createInMemoryJobStore,
   createJob,
+  createSupabaseJobStore,
   currentJobRunner,
   defaultTimedEngineSchedule,
   easternDay,
@@ -704,7 +706,7 @@ function findRouteFiles(dir: string): string[] {
 
 test('F98-A1: the keeper route exports only GET and POST and every route file stays inside Next.js exports', async () => {
   const keeper = await import('../../src/app/api/keeper/route');
-  assert.deepEqual(Object.keys(keeper).sort(), ['GET', 'POST'], 'the keeper route module exports only GET and POST');
+  assert.deepEqual(Object.keys(keeper).sort(), ['GET', 'POST', 'maxDuration'], 'the keeper route module exports only GET, POST and its time limit');
 
   const appDir = join(repoRoot, 'apps/web/src/app');
   const routeFiles = findRouteFiles(appDir);
@@ -723,7 +725,7 @@ test('F98-A1: the keeper route exports only GET and POST and every route file st
   }
 
   const keeperSource = readFileSync(join(appDir, 'api/keeper/route.ts'), 'utf8');
-  assert.deepEqual(exportedNames(keeperSource).sort(), ['GET', 'POST'], 'the keeper route source exports nothing else');
+  assert.deepEqual(exportedNames(keeperSource).sort(), ['GET', 'POST', 'maxDuration'], 'the keeper route source exports nothing else');
 });
 
 // ---------------------------------------------------------------------------
@@ -802,7 +804,7 @@ test('F98-A7: two keepers at the same moment queue the timed job once', async ()
   assert.equal((await store.getJob(queued[0]))?.state, 'done');
 });
 
-test('F98-A7: the default clock uses the Eastern day and skips app-off companies', async () => {
+test('F98-A7: the default clock names the quarter hour and skips app-off companies', async () => {
   const now = new Date('2026-12-23T05:10:00Z'); // 00:10 in New York
   assert.equal(easternDay(now), '2026-12-23');
   assert.equal(easternDay(new Date('2026-12-24T04:59:59Z')), '2026-12-23');
@@ -814,7 +816,7 @@ test('F98-A7: the default clock uses the Eastern day and skips app-off companies
     ],
     now,
   );
-  assert.deepEqual(due, [{ company_id: A, period_key: '2026-12-23' }]);
+  assert.deepEqual(due, [{ company_id: A, period_key: '2026-12-23T05:00:00Z' }]);
   const store = createInMemoryJobStore({
     companies: [
       { company_id: A, app_on: true },
@@ -824,7 +826,92 @@ test('F98-A7: the default clock uses the Eastern day and skips app-off companies
   const run = await keeperRun({ store, runner: doneRunner(), now: () => now });
   assert.equal(run.timed_queued.length, 1);
   const jobs = await store.listJobs({});
-  assert.deepEqual(jobs.map((job) => [job.company_id, job.request_key]), [[A, 'engine_tick:2026-12-23']]);
+  assert.deepEqual(jobs.map((job) => [job.company_id, job.request_key]), [[A, 'engine_tick:2026-12-23T05:00:00Z']]);
+});
+
+const minute = (count: number): Date => new Date(Date.parse('2026-12-23T11:00:00Z') + count * 60_000);
+
+test('F98-A7: a keeper that runs every minute asks at every quarter hour, so the 7:00 import is asked for at 7:00', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: true }] });
+  const asked: string[] = [];
+  const runner: JobRunner = async (_job, ctx) => {
+    asked.push(ctx.now().toISOString().slice(11, 16));
+    return { state: 'done' };
+  };
+  for (let count = 0; count <= 75; count += 1) await keeperRun({ store, runner, now: () => minute(count) });
+  assert.deepEqual(asked, ['11:00', '11:15', '11:30', '11:45', '12:00', '12:15'], '12:00 is 7:00 in New York');
+});
+
+test('F98-A7: a company has one timed run at a time, and the next is queued once it has ended', async () => {
+  const store = createInMemoryJobStore({
+    companies: [
+      { company_id: A, app_on: true },
+      { company_id: B, app_on: true },
+    ],
+  });
+  let hang = true;
+  const runner: JobRunner = async (job) => (hang && job.company_id === A ? { state: 'running' } : { state: 'done' });
+  await keeperRun({ store, runner, now: () => minute(0) });
+  const [first] = await store.listJobs({ company_id: A });
+  await store.heartbeat(first.job_id, A, 1, utcSeconds(minute(15)), utcSeconds(minute(17)));
+  await keeperRun({ store, runner, now: () => minute(16) });
+  assert.equal((await store.listJobs({ company_id: A })).length, 1, 'nothing is queued beside the open run');
+  assert.equal((await store.listJobs({ company_id: B })).length, 2, 'another company is not held up');
+
+  hang = false;
+  await keeperRun({ store, runner, now: () => minute(18) }); // taken back and finished
+  await keeperRun({ store, runner, now: () => minute(19) });
+  assert.deepEqual((await store.listJobs({ company_id: A })).map((job) => [job.request_key, job.state]), [
+    ['engine_tick:2026-12-23T11:00:00Z', 'done'],
+    ['engine_tick:2026-12-23T11:15:00Z', 'done'],
+  ]);
+});
+
+test('F98-A7: timed work uses none of the daily jobs, goes on at the limit, and its old rows are cleared', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: true }] });
+  const caps = () => ({ jobs: 1 });
+  const own = await seedQueued(store, A, 'light', 'req_own', 0);
+  await keeperRun({ store, runner: doneRunner(), dailyCaps: caps, now: () => minute(0) });
+  assert.equal((await store.getJob(own.job_id))?.state, 'done');
+  // A turn may carry any key a caller chose: only the keeper's own light job is timed work.
+  const turn = await seedQueued(store, A, 'turn', 'engine_tick:not_timed', 0);
+  for (let count = 15; count <= 180; count += 15) {
+    await keeperRun({ store, runner: doneRunner(), dailyCaps: caps, now: () => minute(count) });
+  }
+  assert.equal((await store.getDailyUsage(A, easternDay(minute(0)))).jobs_started, 1, "only the owner's job counts");
+  assert.equal((await store.getJob(turn.job_id))?.reason, DAILY_LIMIT_LINE);
+  const left = (await store.listJobs({ company_id: A })).map((job) => job.request_key);
+  assert.deepEqual(left, [
+    'req_own',
+    'engine_tick:not_timed',
+    ...['13:00', '13:15', '13:30', '13:45', '14:00'].map((at) => `engine_tick:2026-12-23T${at}:00Z`),
+  ]);
+});
+
+test('the database store clears only finished timed jobs of the one company, and keeps a changed payload', async () => {
+  const sent: Array<{ method: string; query: URLSearchParams; body: string }> = [];
+  const client = createClient('https://project.supabase.example.test', 'planted-server-key', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    realtime: { transport: class {} as never }, // Node 20 has no WebSocket of its own
+    global: {
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        sent.push({ method: String(init?.method), query: new URL(String(input)).searchParams, body: String(init?.body ?? '') });
+        return Response.json([]);
+      }) as typeof fetch,
+    },
+  });
+  const store = createSupabaseJobStore({ client });
+  await store.deleteFinishedTimedJobs(A, '2026-12-23T11:00:00Z');
+  await store.transition('job_1', { company_id: A }, { payload: { engine_refusals: 1 } });
+  assert.equal(sent[0].method, 'DELETE');
+  assert.deepEqual(Object.fromEntries(sent[0].query), {
+    company_id: `eq.${A}`,
+    kind: 'eq.light',
+    'payload->>engine_tick': 'eq.true',
+    state: 'in.(done,failed,stopped)',
+    updated_at: 'lt.2026-12-23T11:00:00Z',
+  });
+  assert.deepEqual(JSON.parse(sent[1].body), { payload: { engine_refusals: 1 } });
 });
 
 // ---------------------------------------------------------------------------
@@ -1052,11 +1139,11 @@ test('F98-A1: the keeper route exports only GET and POST, the exports Next.js al
   )) {
     exported.push(match[1]);
   }
-  assert.deepEqual(exported.sort(), ['GET', 'POST'], 'the route source exports GET and POST only');
+  assert.deepEqual(exported.sort(), ['GET', 'POST', 'maxDuration'], 'the route source exports GET, POST and its time limit only');
   for (const name of exported) {
     assert.ok(allowed.has(name), `Next.js route files cannot export ${name}`);
   }
   const routeModule = (await import('../../src/app/api/keeper/route')) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(routeModule).sort(), ['GET', 'POST'], 'the route module leaks no helper');
+  assert.deepEqual(Object.keys(routeModule).sort(), ['GET', 'POST', 'maxDuration'], 'the route module leaks no helper');
   assert.equal(routeModule.GET, routeModule.POST);
 });

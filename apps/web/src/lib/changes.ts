@@ -97,6 +97,7 @@ export const changeMarkerSchema = z
     chat_id: idSchema,
     through_seq: z.number().int().min(0),
     cleared_change_ids: z.array(idSchema),
+    put_back_change_ids: z.array(idSchema).optional(), // lines whose undo failed later: listed again
     at: timeSchema,
     action: z.enum(['accept', 'discard', 'undo_line']),
     request_key: idSchema.nullable(),
@@ -255,6 +256,7 @@ export type ChangeLine = {
   can_undo: boolean;
   approval_id: string | null;
   approval: ApprovalRecord | null;
+  undo_failed: boolean; // an undo of this line was queued and did not work
 };
 
 export type ChangeGroup = {
@@ -278,6 +280,7 @@ export type ChangesOverview = {
   go_live_count: number;
   parts: ChangePart[];
   lines: ChangeLine[];
+  undo_open?: boolean; // a queued undo of this chat has not finished yet
 };
 
 export type GoLiveItem = {
@@ -297,7 +300,7 @@ export function makerLabel(maker: ChangeRecord['by']): 'agent' | 'you' {
 }
 
 // Changes since the last accept or discard: later seq than the marker, and not
-// cleared one by one by Undo on a line.
+// cleared one by one by Undo on a line, unless that undo failed later.
 export function selectCurrentChanges(
   changes: readonly ChangeRecord[],
   marker: ChangeMarker | null,
@@ -305,16 +308,17 @@ export function selectCurrentChanges(
 ): ChangeRecord[] {
   const through = marker?.through_seq ?? 0;
   const cleared = new Set(marker?.cleared_change_ids ?? []);
+  const putBack = new Set(marker?.put_back_change_ids ?? []);
   return changes
     .filter((change) => change.chat_id === chatId)
-    .filter((change) => change.seq > through && !cleared.has(change.change_id))
+    .filter((change) => putBack.has(change.change_id) || (change.seq > through && !cleared.has(change.change_id)))
     .sort((a, b) => {
       if (a.seq !== b.seq) return a.seq - b.seq;
       return a.change_id < b.change_id ? -1 : a.change_id > b.change_id ? 1 : 0;
     });
 }
 
-function lineFromRecord(record: ChangeRecord, approval: ApprovalRecord | null): ChangeLine {
+function lineFromRecord(record: ChangeRecord, approval: ApprovalRecord | null, undoFailed: boolean): ChangeLine {
   return {
     change_id: record.change_id,
     seq: record.seq,
@@ -336,6 +340,7 @@ function lineFromRecord(record: ChangeRecord, approval: ApprovalRecord | null): 
       record.undo_point !== null,
     approval_id: record.approval_id,
     approval,
+    undo_failed: undoFailed,
   };
 }
 
@@ -350,6 +355,7 @@ export function buildChangesOverview(input: {
   changes: readonly ChangeRecord[];
   marker: ChangeMarker | null;
   approvals: readonly ApprovalRecord[];
+  undo_open?: boolean;
 }): ChangesOverview {
   const { chat_id, company_id } = input;
   if (input.marker !== null && input.marker.chat_id !== chat_id) {
@@ -374,7 +380,9 @@ export function buildChangesOverview(input: {
   let goLiveCount = 0;
 
   const current = selectCurrentChanges(input.changes, input.marker, chat_id);
+  const putBack = new Set(input.marker?.put_back_change_ids ?? []);
   for (const change of current) {
+    const undoFailed = putBack.has(change.change_id);
     if (change.company_id !== company_id) {
       throw new ChangesError('changes_unavailable', 500, 'A stored change is not for this company.');
     }
@@ -388,11 +396,12 @@ export function buildChangesOverview(input: {
           'An approval for these changes could not be read right now.',
         );
       }
-      // Already accepted or approved in chat or Telegram: not listed again.
-      if (found.status !== 'pending') continue;
-      approval = found;
+      if (found.status === 'pending') approval = found;
+      // Already accepted or approved in chat or Telegram: not listed again. A discard answers
+      // the request with changes_requested; when its undo failed, the change is a draft again.
+      else if (!(undoFailed && found.status === 'changes_requested')) continue;
     }
-    const line = lineFromRecord(change, approval);
+    const line = lineFromRecord(change, approval, undoFailed);
     lines.push(line);
     itemKeys.add(`${line.item_kind}:${line.item_id}`);
     const bucket = approval ? live : drafts;
@@ -420,6 +429,7 @@ export function buildChangesOverview(input: {
     go_live_count: goLiveCount,
     parts,
     lines,
+    undo_open: input.undo_open ?? false,
   };
 }
 
@@ -435,6 +445,14 @@ export function barSummary(overview: ChangesOverview): string {
   const allYou = lines.every((line) => line.by_label === 'you');
   const who = allAgent ? 'The agent' : allYou ? 'You' : 'The agent and you';
   return `${who} made ${overview.count} ${plural(overview.count, 'change', 'changes')} across ${overview.item_count} ${plural(overview.item_count, 'item', 'items')}`;
+}
+
+export function undoFailedWords(overview: ChangesOverview): string | null {
+  const names = [...new Set(overview.lines.filter((line) => line.undo_failed).map((line) => line.item_name))];
+  if (names.length === 0) return null;
+  return names.length === 1
+    ? `The undo did not work on ${names[0]}. The page is unchanged, and its changes are back in this list.`
+    : `The undo did not work on ${names.join('; ')}. These pages are unchanged, and their changes are back in this list.`;
 }
 
 export function changesAnnouncement(overview: ChangesOverview | null): string {
@@ -642,10 +660,12 @@ export function markerAfterUndoLine(input: {
 }): ChangeMarker {
   const existing = input.marker?.cleared_change_ids ?? [];
   const cleared = [...new Set([...existing, ...input.cleared_change_ids])];
+  const putBack = input.marker?.put_back_change_ids?.filter((id) => !input.cleared_change_ids.includes(id));
   return changeMarkerSchema.parse({
     chat_id: input.chat_id,
     through_seq: input.marker?.through_seq ?? 0,
     cleared_change_ids: cleared,
+    put_back_change_ids: putBack,
     at: input.at,
     action: 'undo_line',
     request_key: input.request_key,
@@ -660,7 +680,10 @@ export type ChangesFeed = {
   listChanges(session: StoreSession, chatId: string): Promise<ChangeRecord[]>;
   getMarker(session: StoreSession, chatId: string): Promise<ChangeMarker | null>;
   saveMarker(session: StoreSession, marker: ChangeMarker): Promise<ChangeMarker>;
-  queueUndo(session: StoreSession, command: PageUndoCommand): Promise<void>;
+  // changeIds: the listed lines that go with this undo. They come back if it fails later.
+  queueUndo(session: StoreSession, command: PageUndoCommand, changeIds: readonly string[]): Promise<void>;
+  // Read after listChanges. A feed whose undos are all done at once has none open.
+  undoIsOpen?(session: StoreSession, chatId: string): Promise<boolean>;
 };
 
 const CHANGES_FEED_SLOT = Symbol.for('funnel-studio.changes.feed');
@@ -688,7 +711,8 @@ export type ChangesStore = {
   saveMarker(marker: ChangeMarker): Promise<ChangeMarker>;
   listApprovals(approvalIds: readonly string[]): Promise<ApprovalRecord[]>;
   decideApproval(input: ApprovalDecisionInput): Promise<ApprovalRecord>;
-  queueUndo(command: PageUndoCommand): Promise<void>;
+  queueUndo(command: PageUndoCommand, changeIds: readonly string[]): Promise<void>;
+  undoIsOpen?(chatId: string): Promise<boolean>;
 };
 
 export type ChangesDeps = {
@@ -828,8 +852,12 @@ export function makeSupabaseChangesStore(
       return existing;
     },
 
-    async queueUndo(command) {
-      await requireFeed().queueUndo(bound, pageUndoCommandSchema.parse(command));
+    async queueUndo(command, changeIds) {
+      await requireFeed().queueUndo(bound, pageUndoCommandSchema.parse(command), changeIds);
+    },
+
+    async undoIsOpen(chatId) {
+      return (await requireFeed().undoIsOpen?.(bound, chatId)) ?? false;
     },
   };
 }
@@ -895,6 +923,7 @@ async function loadChanges(
     changes,
     marker,
     approvals,
+    undo_open: await store.undoIsOpen?.(chatId),
   });
   return { overview, changes, marker };
 }
@@ -1028,7 +1057,7 @@ async function runDiscard(
   const skipped = [...changedPages].filter((page) => !plans.some((plan) => plan.page === page));
   const undonePages: string[] = [];
   for (const plan of plans) {
-    await store.queueUndo(plan.command);
+    await store.queueUndo(plan.command, plan.change_ids);
     undonePages.push(plan.page);
   }
 
@@ -1086,8 +1115,8 @@ async function runUndoLine(
   if (!confirmed) {
     return { ok: false, preview };
   }
-  await store.queueUndo(preview.command);
   const cleared = [preview.line.change_id, ...preview.later_lines.map((line) => line.change_id)];
+  await store.queueUndo(preview.command, cleared);
   const marker = markerAfterUndoLine({
     marker: loaded.marker,
     chat_id: chatId,

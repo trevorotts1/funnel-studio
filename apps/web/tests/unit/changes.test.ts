@@ -2109,7 +2109,7 @@ test('the stored feed seam: connectChangesFeed lets the production store pick it
     const changes = await store.listChanges(CHAT_A);
     assert.equal(changes.length, 1);
     const command = buildPageUndoCommand({ page: PAGE_A, revision: 4, undo_point: 3, chat_id: CHAT_A });
-    await store.queueUndo(command);
+    await store.queueUndo(command, ['c1']);
     assert.equal(feed.commands.length, 1);
     assert.deepEqual(feed.commands[0].command, command);
     assert.equal(feed.commands[0].session.companyId, COMPANY_A);

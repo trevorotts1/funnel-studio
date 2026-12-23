@@ -655,7 +655,7 @@ test('F64-A6: the scaffold installs with exactly the listed libraries and every 
   }
   assert.equal(Object.keys(lock.packages).some((key) => key.includes('vitest')), false, 'no vitest anywhere');
   assert.equal(JSON.stringify(pkg).includes('vitest'), false, 'no vitest in package.json');
-  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --test tests/unit/*.test.ts');
+  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --test --test-timeout=120000 tests/unit/*.test.ts');
   assert.ok(pkg.scripts.build, 'build script present');
 });
 
