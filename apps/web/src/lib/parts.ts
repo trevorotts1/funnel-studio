@@ -20,6 +20,7 @@ export type ScreenPart = {
 export const PARTS: ScreenPart[] = [
   { piece: 'F65', screen: 'S0', slot: 'frame', path: '/', label: 'The frame' },
   { piece: 'F65', screen: 'S1', slot: 'menu', path: '/', label: 'The menu' },
+  { piece: 'F73', screen: 'S2', slot: 'chat-list', path: '/c/new', label: 'Chats' },
 ];
 
 export function isPartAvailable(part: ScreenPart): boolean {
