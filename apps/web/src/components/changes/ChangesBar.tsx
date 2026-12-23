@@ -34,6 +34,7 @@ export type ChangesBarProps = {
   // Stand-in view for rendering without a network call; when omitted the bar
   // loads GET /api/changes for the signed-in company.
   changes?: ChangesView;
+  initial_open?: boolean;
   on_accept?: (chatId: string, confirmed: true) => Promise<ChangesView>;
   on_discard?: (chatId: string, confirmed: true) => Promise<ChangesView>;
   on_undo_line?: (chatId: string, page: string, revision: number, confirmed: true) => Promise<ChangesView>;
@@ -119,11 +120,11 @@ function Section({
   );
 }
 
-export function ChangesBar({ chat_id, changes, on_accept, on_discard, on_undo_line }: ChangesBarProps) {
+export function ChangesBar({ chat_id, changes, initial_open = false, on_accept, on_discard, on_undo_line }: ChangesBarProps) {
   const [view, setView] = useState<ChangesView | null>(changes ?? null);
   const [loading, setLoading] = useState(changes === undefined);
   const [loadError, setLoadError] = useState('');
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initial_open);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [undoTarget, setUndoTarget] = useState<UndoTarget | null>(null);

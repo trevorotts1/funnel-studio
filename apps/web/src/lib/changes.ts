@@ -136,6 +136,7 @@ export function makerLabel(maker: ChangeMaker): string {
 
 export type ApprovalRef = {
   approval_id: string;
+  company_id: string | null;
   status: z.infer<typeof approvalStatusSchema>;
   kind: string;
   object_kind: string;
@@ -174,8 +175,11 @@ export function normalizeApproval(raw: unknown): ApprovalRef | null {
       });
     }
   }
+  const companyRaw = raw.company_id ?? raw.client_id;
+  const companyParsed = typeof companyRaw === 'string' ? idSchema.safeParse(companyRaw) : null;
   return {
     approval_id: approvalId.data,
+    company_id: companyParsed && companyParsed.success ? companyParsed.data : null,
     status: status.data,
     kind: typeof request.kind === 'string' ? oneLine(request.kind) : '',
     object_kind: typeof object.kind === 'string' ? object.kind : '',
@@ -290,7 +294,8 @@ export function buildChangesView(input: {
     .filter((change): change is StoredChange => change !== null);
   const approvals = input.approvals
     .map(normalizeApproval)
-    .filter((approval): approval is ApprovalRef => approval !== null);
+    .filter((approval): approval is ApprovalRef => approval !== null)
+    .filter((approval) => approval.company_id === null || approval.company_id === input.companyId);
 
   const currentByPage = new Map<string, number>();
   for (const change of stored) {
@@ -719,7 +724,9 @@ export async function undoChangeLine(
     await deps.approvals.decideApproval(ctx.companyId, ctx.userId, approvalId, 'changes_requested');
     refusedApprovals.push(approvalId);
   }
-  const settledPages = await settleView(deps, ctx, id, view);
+  // Only this line's page settles; no other page is touched.
+  await deps.source.setAnchor(ctx.companyId, id, plan.page, plan.current_revision);
+  const settledPages = [plan.page];
   return {
     page: plan.page,
     revision: plan.revision,
