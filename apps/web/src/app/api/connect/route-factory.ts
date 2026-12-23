@@ -27,6 +27,7 @@ import {
   parseAddModelConnection,
   type ConnectService,
   type ConnectionReport,
+  type ConvertAndFlowLinkInput,
 } from '../../../lib/connect';
 import { getConnectDeps, type ConnectDeps } from '../../../components/connect/supabase-adapters';
 
@@ -139,6 +140,39 @@ function onlyActionKey(body: Record<string, unknown>): Response | null {
   return null;
 }
 
+type LinkCafRead =
+  | { ok: true; input?: ConvertAndFlowLinkInput }
+  | { ok: false; response: Response };
+
+// link_caf takes no fields (start the sign-in window), or a signed box request
+// with the owner's yes (bring the three values from the box).
+function readLinkCafInput(body: Record<string, unknown>): LinkCafRead {
+  let ownerApproved: boolean | undefined;
+  let request: unknown;
+  let hasRequest = false;
+  for (const key of Object.keys(body)) {
+    if (key === 'action') continue;
+    if (key === 'company_id') {
+      return { ok: false, response: badRequest('The company comes from the signed-in session.') };
+    }
+    if (key === 'owner_approved') {
+      if (typeof body[key] !== 'boolean') {
+        return { ok: false, response: badRequest('owner_approved must be true or false.') };
+      }
+      ownerApproved = body[key] as boolean;
+      continue;
+    }
+    if (key === 'request') {
+      request = body[key];
+      hasRequest = true;
+      continue;
+    }
+    return { ok: false, response: badRequest(`Unknown field ${safeFieldName(key)}.`) };
+  }
+  if (!hasRequest) return { ok: true };
+  return { ok: true, input: { ownerApproved: ownerApproved === true, request } };
+}
+
 export function makeConnectHandlers(getDeps: () => ConnectDeps | null): ConnectHandlers {
   async function get(request: Request): Promise<Response> {
     const auth = await authorise(request, getDeps);
@@ -193,9 +227,13 @@ export function makeConnectHandlers(getDeps: () => ConnectDeps | null): ConnectH
         }
 
         case 'link_caf': {
-          const extra = onlyActionKey(body);
-          if (extra) return extra;
-          const report = await auth.service.linkConvertAndFlow(auth.session.companyId);
+          const read = readLinkCafInput(body);
+          if (!read.ok) return read.response;
+          const report = await auth.service.linkConvertAndFlow(
+            auth.session.companyId,
+            auth.session.userId,
+            read.input,
+          );
           return jsonResponse({ ok: true, report });
         }
 
