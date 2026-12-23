@@ -14,7 +14,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { verifyPass, type PassRefusal } from './auth/pass';
+import { ownerSeatOfBox, verifyPass, type PassRefusal } from './auth/pass';
 import { jsonResponse } from './auth/http';
 import type { SessionVerifier } from './auth/issuer';
 import type { Pass } from './auth/schema';
@@ -1176,7 +1176,7 @@ export async function decideApproval(input: {
 export async function verifyMirrorPass(
   authStore: AuthStore,
   input: { pass: unknown; appAddress: string; nowMs: number },
-): Promise<{ ok: true; pass: Pass; box: { id: string; company_id: string } } | PassRefusal> {
+): Promise<{ ok: true; pass: Pass; ownerId: string } | PassRefusal> {
   const rawBoxId =
     isObject(input.pass) && typeof (input.pass as { box_id?: unknown }).box_id === 'string'
       ? ((input.pass as { box_id: string }).box_id)
@@ -1191,28 +1191,13 @@ export async function verifyMirrorPass(
   );
   if (!verified.ok) return verified;
 
-  const membership = await authStore.getMembership(verified.pass.company_id, verified.pass.owner_id);
-  if (!membership) {
-    return {
-      ok: false,
-      refusal: 'pass_owner_not_member',
-      message: 'The pass names a person who is not a member of that company.',
-      status: 403,
-    };
-  }
-  if (membership.role !== 'owner') {
-    return {
-      ok: false,
-      refusal: 'pass_owner_not_owner',
-      message: 'The pass names a person who is not an owner of that company.',
-      status: 403,
-    };
-  }
+  const owner = await ownerSeatOfBox(authStore, verified.box);
+  if (!owner.ok) return owner;
   const used = await authStore.recordUsedPass({
     company_id: verified.pass.company_id,
     pass_id: verified.pass.pass_id,
     box_id: verified.box.id,
-    owner_id: verified.pass.owner_id,
+    owner_id: owner.seat.user_id,
     issued_at: verified.pass.issued_at,
     expires_at: verified.pass.expires_at,
     used_at: isoSeconds(input.nowMs),
@@ -1220,7 +1205,7 @@ export async function verifyMirrorPass(
   if (!used.ok) {
     return { ok: false, refusal: 'pass_used', message: 'This pass was used before.', status: 409 };
   }
-  return verified;
+  return { ...verified, ownerId: owner.seat.user_id };
 }
 
 // ---------------------------------------------------------------------------
@@ -1443,7 +1428,7 @@ export function makeApprovalsHandlers(getDeps: () => ApprovalsDeps | null): Appr
           companyId: verified.pass.company_id,
           approvalId,
           decision: DECISION_STATUS[parsed.data.decision],
-          actor: { kind: 'owner', id: verified.pass.owner_id },
+          actor: { kind: 'owner', id: verified.ownerId },
           decidedIn: 'command_center',
           now,
           runApprovedAction: deps.runApprovedAction,

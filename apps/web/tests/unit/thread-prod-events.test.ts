@@ -3,6 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   createSessionThreadDeps,

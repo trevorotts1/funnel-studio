@@ -110,6 +110,7 @@ export function AdminConsole({
   const [notice, setNotice] = useState('');
   const [newName, setNewName] = useState('');
   const [pairing, setPairing] = useState<{ company: string; code: string; expires_at: string } | null>(null);
+  const [ownerEmails, setOwnerEmails] = useState<Record<string, string>>({});
   const [capsDraft, setCapsDraft] = useState<Record<string, CapsDraft>>({});
   const [windowCompany, setWindowCompany] = useState('');
   const [windowReason, setWindowReason] = useState('');
@@ -175,7 +176,7 @@ export function AdminConsole({
 
   async function makePairingCode(companyId: string) {
     await run(`pair-${companyId}`, async () => {
-      const made = await api('pairing-codes', { method: 'POST', body: JSON.stringify({ company_id: companyId }) });
+      const made = await api('pairing-codes', { method: 'POST', body: JSON.stringify({ company_id: companyId, owner_email: ownerEmails[companyId] ?? '' }) });
       setPairing({
         company: companyName(companyId),
         code: String(made.code),
@@ -339,7 +340,22 @@ export function AdminConsole({
                       >
                         {company.app_on ? 'Turn app off' : 'Turn app on'}
                       </Button>
-                      <Button disabled={busy !== '' || company.frozen_at !== null} onClick={() => void makePairingCode(company.company_id)}>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="fs-label">Owner email</span>
+                        <input
+                          className={`${INPUT} w-[200px]`}
+                          type="email"
+                          value={ownerEmails[company.company_id] ?? ''}
+                          onChange={(event) =>
+                            setOwnerEmails((current) => ({ ...current, [company.company_id]: event.target.value }))
+                          }
+                          aria-label={`Owner email for ${company.company_name}`}
+                        />
+                      </label>
+                      <Button
+                        disabled={busy !== '' || company.frozen_at !== null || !(ownerEmails[company.company_id] ?? '').trim()}
+                        onClick={() => void makePairingCode(company.company_id)}
+                      >
                         Make pairing code
                       </Button>
                       <Button disabled={busy !== '' || company.frozen_at !== null} onClick={() => void freeze(company)}>
