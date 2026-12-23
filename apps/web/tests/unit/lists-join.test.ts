@@ -195,6 +195,9 @@ class FakeDb {
     screen_prefs: [],
     approvals: [],
     events: [],
+    records: [],
+    turns: [],
+    chat_turns: [],
     jobs: [],
     caf_connections: [{ company_id: A, state: 'linked' }],
     paired_boxes: [{ company_id: A, revoked_at: null }],
@@ -204,10 +207,12 @@ class FakeDb {
   }
   from(table: string) {
     const tests: Array<(row: Row) => boolean> = [];
-    const rows = () => this.tables[table].filter((row) => tests.every((check) => check(row)));
+    let window: [number, number] = [0, Infinity];
+    const rows = () => this.tables[table].filter((row) => tests.every((check) => check(row))).slice(...window);
     const query: Row = {
       select: () => query,
       order: () => query,
+      range: (from: number, to: number) => ((window = [from, to + 1]), query),
       eq: (column: string, value: unknown) => (tests.push((row) => row[column] === value), query),
       in: (column: string, values: unknown[]) => (tests.push((row) => values.includes(row[column])), query),
       maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
