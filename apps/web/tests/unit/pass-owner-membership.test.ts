@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { createHash, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import type { IssueOwnerResult, SessionIssuer, VerifySignInResult } from '../../src/lib/auth/issuer';
 import { passSigningText, tradePass } from '../../src/lib/auth/pass';
@@ -9,8 +10,8 @@ import { SupabaseAuthStore } from '../../src/lib/auth/supabase-store';
 
 // JOINCCMEM F5 OWNER-MEMBERSHIP: Command Center's pass names the owner id
 // derived by ownerIdForIdentity (identity as-is when ID-shaped, else
-// owner_<sha256(email)[:32]>). The first valid pass seeds that owner seat in
-// the store the pass check reads; every other refusal stays intact.
+// owner_<sha256(email)[:32]>). OWNERID: the owner seat is made with the pairing
+// code, for a real auth user; a pass signs in that seat and never makes one.
 
 const APP = 'https://app.example.com';
 const CC_A = 'https://cc-a.example.com';
@@ -19,6 +20,7 @@ const T0 = Date.parse('2026-12-23T12:00:00Z');
 
 const UUID_OWNER = '3f2b8c1a-5d4e-4f6a-9b7c-8d9e0f1a2b3c';
 const HASHED_OWNER = 'owner_' + createHash('sha256').update('owner@example.test').digest('hex').slice(0, 32);
+const BOX_OWNER = 'a0000000-0000-4000-8000-000000000001';
 const FRESH_OWNER = '5a4b3c2d-1e0f-4a5b-8c9d-0e1f2a3b4c5d';
 
 function iso(ms: number): string {
@@ -94,72 +96,55 @@ class OwnerIssuer implements SessionIssuer {
   }
 }
 
-type FakeRow = Record<string, unknown>;
-
-// Minimal Supabase client for SupabaseAuthStore: paired_boxes read, memberships
-// read/insert, used_passes insert.
+// Minimal Supabase client for SupabaseAuthStore.ensureCompanyOwner: the auth
+// user list, user creation and the memberships upsert.
 function fakeSupabaseStore(input: {
-  boxPublicKey: string;
-  insertRace?: boolean;
-  insertError?: { code?: string; message?: string };
+  users?: Array<{ id: string; email: string }>;
+  createRace?: boolean;
+  createError?: boolean;
+  upsertError?: { code?: string; message?: string };
 }) {
-  const boxes: FakeRow[] = [
-    {
-      id: 'box_a',
-      company_id: 'company_a',
-      public_key: input.boxPublicKey,
-      box_address: CC_A,
-      paired_at: iso(T0),
-      revoked_at: null,
-    },
-  ];
-  let memberships: FakeRow[] = [];
-  const inserted: FakeRow[] = [];
-  const rowsFor = (table: string) => (table === 'paired_boxes' ? boxes : table === 'memberships' ? memberships : []);
-
+  const users = [...(input.users ?? [])];
+  const created: unknown[] = [];
+  const upserts: Array<{ table: string; row: unknown; options: unknown }> = [];
   const client = {
-    from(table: string) {
-      const filters: Array<[string, unknown]> = [];
-      const matches = (row: FakeRow) => filters.every(([col, value]) => row[col] === value);
-      const chain = {
-        select: () => chain,
-        eq(col: string, value: unknown) {
-          filters.push([col, value]);
-          return chain;
+    auth: {
+      admin: {
+        listUsers: async () => ({ data: { users: [...users], nextPage: null }, error: null }),
+        createUser: async (attrs: { email: string }) => {
+          if (input.createRace) users.push({ id: UUID_OWNER, email: attrs.email });
+          if (input.createRace || input.createError) return { data: { user: null }, error: { code: 'email_exists' } };
+          created.push(attrs);
+          users.push({ id: UUID_OWNER, email: attrs.email });
+          return { data: { user: { id: UUID_OWNER, email: attrs.email } }, error: null };
         },
-        is(col: string, value: unknown) {
-          filters.push([col, value]);
-          return chain;
-        },
-        maybeSingle: async () => ({ data: rowsFor(table).find(matches) ?? null, error: null }),
-        insert: async (row: FakeRow) => {
-          if (table === 'memberships') {
-            if (input.insertRace) {
-              memberships = [...memberships, { ...row }];
-              return { error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
-            }
-            if (input.insertError) return { error: input.insertError };
-            inserted.push({ ...row });
-            memberships = [...memberships, { ...row }];
-          }
-          return { error: null };
-        },
-        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
-          Promise.resolve({ data: rowsFor(table).filter(matches), error: null }).then(resolve, reject),
-      };
-      return chain;
+      },
     },
+    from: (table: string) => ({
+      upsert: async (row: unknown, options: unknown) => {
+        if (input.upsertError) return { error: input.upsertError };
+        upserts.push({ table, row, options });
+        return { error: null };
+      },
+    }),
   };
-  return { client, inserted, memberships: () => memberships };
+  return { store: new SupabaseAuthStore(client as never), created, upserts };
 }
 
-test('JOINCCMEM F5 OWNER-MEMBERSHIP: first valid CC pass seeds the owner seat for its company', async () => {
+const OWNER_SEAT = {
+  table: 'memberships',
+  row: { company_id: 'company_a', user_id: UUID_OWNER, role: 'owner' },
+  options: { onConflict: 'company_id,user_id' },
+};
+
+test('JOINCCMEM F5 OWNER-MEMBERSHIP: a CC pass signs in the owner seat of its box, whatever owner id CC sends', async () => {
   const keyA = newKeyPair();
   const store = new MemoryAuthStore();
   store.addCompany({ company_id: 'company_a', company_name: 'Company A', app_on: true });
-  store.addBox({ id: 'box_a', company_id: 'company_a', public_key: keyA.publicKeyPem, box_address: CC_A });
-  const issuer = new OwnerIssuer(new Map([[UUID_OWNER, 'company_a'], [HASHED_OWNER, 'company_a']]));
-  assert.equal(store.memberships.length, 0);
+  store.addBox({ id: 'box_a', company_id: 'company_a', public_key: keyA.publicKeyPem, box_address: CC_A, owner_user_id: BOX_OWNER });
+  const issuer = new OwnerIssuer(new Map([[BOX_OWNER, 'company_a']]));
+  store.addUser('owner@example.test', BOX_OWNER);
+  assert.equal(await store.ensureCompanyOwner('company_a', 'owner@example.test'), BOX_OWNER);
 
   // Framed trade: CC sends a UUID-shaped registered identity as-is.
   const framedPass = signPass(passInput({ owner_id: UUID_OWNER, issued_at: T0 }), keyA.privateKey);
@@ -172,16 +157,12 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: first valid CC pass seeds the owner seat fo
   assert.equal(framed.ok, true, 'a valid pass for a brand-new CC owner trades');
   if (framed.ok) {
     assert.equal(framed.session.company_id, 'company_a');
-    assert.equal(framed.session.owner_id, UUID_OWNER);
+    assert.equal(framed.session.owner_id, BOX_OWNER);
     assert.equal(framed.session.role, 'owner');
   }
-  assert.deepEqual(await store.getMembership('company_a', UUID_OWNER), {
-    company_id: 'company_a',
-    user_id: UUID_OWNER,
-    role: 'owner',
-  });
+  assert.equal(await store.getMembership('company_a', UUID_OWNER), null, 'the id CC claims gets no seat');
 
-  // Top-page form post: hashed CC owner id is seeded as-is too.
+  // Top-page form post: a hashed CC owner id signs in the same person.
   const formPass = signPass(passInput({ owner_id: HASHED_OWNER, issued_at: T0 }), keyA.privateKey);
   const form = await tradePass(
     store,
@@ -190,13 +171,10 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: first valid CC pass seeds the owner seat fo
     T0,
   );
   assert.equal(form.ok, true, 'form-post pass for a fresh hashed owner trades');
-  assert.deepEqual(await store.getMembership('company_a', HASHED_OWNER), {
-    company_id: 'company_a',
-    user_id: HASHED_OWNER,
-    role: 'owner',
-  });
-  assert.equal(store.memberships.length, 2);
-  assert.equal(store.usedPasses.length, 2);
+  if (form.ok) assert.equal(form.session.owner_id, BOX_OWNER);
+  assert.equal(await store.getMembership('company_a', HASHED_OWNER), null);
+  assert.equal(store.memberships.length, 1);
+  assert.deepEqual(store.usedPasses.map((row) => row.owner_id), [BOX_OWNER, BOX_OWNER]);
 
   // Later passes for the same owner reuse the seat and add no duplicate row.
   const again = await tradePass(
@@ -206,7 +184,7 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: first valid CC pass seeds the owner seat fo
     T0,
   );
   assert.equal(again.ok, true);
-  assert.equal(store.memberships.length, 2);
+  assert.equal(store.memberships.length, 1);
 
   // Reuse of a pass is still refused.
   const replay = await tradePass(store, issuer, { pass: framedPass, appAddress: APP, origin: CC_A }, T0);
@@ -215,7 +193,7 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: first valid CC pass seeds the owner seat fo
     assert.equal(replay.refusal, 'pass_used');
     assert.equal(replay.status, 409);
   }
-  assert.equal(store.memberships.length, 2);
+  assert.equal(store.memberships.length, 1);
 });
 
 test('JOINCCMEM F5 OWNER-MEMBERSHIP: every existing pass refusal stays intact and never seeds a seat', async () => {
@@ -223,7 +201,7 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: every existing pass refusal stays intact an
   const store = new MemoryAuthStore();
   store.addCompany({ company_id: 'company_a', company_name: 'Company A', app_on: true });
   store.addCompany({ company_id: 'company_b', company_name: 'Company B', app_on: true });
-  store.addBox({ id: 'box_a', company_id: 'company_a', public_key: keyA.publicKeyPem, box_address: CC_A });
+  store.addBox({ id: 'box_a', company_id: 'company_a', public_key: keyA.publicKeyPem, box_address: CC_A, owner_user_id: BOX_OWNER });
   store.addMembership('company_b', 'known_elsewhere', 'owner');
   store.addMembership('company_a', 'member_a', 'member');
   const issuer = new OwnerIssuer(new Map([['known_elsewhere', 'company_b'], ['member_a', 'company_a']]));
@@ -287,6 +265,7 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: every existing pass refusal stays intact an
   assert.equal(store.usedPasses.length, 0);
 
   // A person seated in another company is not widened into this company.
+  store.boxes[0].owner_user_id = 'known_elsewhere';
   r = await tradePass(
     store,
     issuer,
@@ -304,6 +283,7 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: every existing pass refusal stays intact an
   ]);
 
   // A member seat stays a member: no pass upgrade to owner.
+  store.boxes[0].owner_user_id = 'member_a';
   r = await tradePass(
     store,
     issuer,
@@ -324,56 +304,29 @@ test('JOINCCMEM F5 OWNER-MEMBERSHIP: every existing pass refusal stays intact an
 });
 
 test('JOINCCMEM F5 OWNER-MEMBERSHIP: seeding writes through the SupabaseAuthStore the pass check reads', async () => {
-  const keyA = newKeyPair();
-  const fake = fakeSupabaseStore({ boxPublicKey: keyA.publicKeyPem });
-  const store = new SupabaseAuthStore(fake.client as never);
-  const issuer = new OwnerIssuer(new Map([[UUID_OWNER, 'company_a']]));
-
-  const result = await tradePass(
-    store,
-    issuer,
-    { pass: signPass(passInput({ owner_id: UUID_OWNER, issued_at: T0 }), keyA.privateKey), appAddress: APP, origin: CC_A },
-    T0,
-  );
-  assert.equal(result.ok, true);
-  assert.deepEqual(fake.inserted, [{ company_id: 'company_a', user_id: UUID_OWNER, role: 'owner' }]);
-  assert.deepEqual(fake.memberships(), [{ company_id: 'company_a', user_id: UUID_OWNER, role: 'owner' }]);
+  // Nobody has this email yet: the person is made once, then reused.
+  const fake = fakeSupabaseStore({});
+  assert.equal(await fake.store.ensureCompanyOwner('company_a', 'owner@example.test'), UUID_OWNER);
+  assert.deepEqual(fake.created, [{ email: 'owner@example.test', email_confirm: true }]);
+  assert.equal(await fake.store.ensureCompanyOwner('company_a', 'owner@example.test'), UUID_OWNER);
+  assert.equal(fake.created.length, 1);
+  assert.deepEqual(fake.upserts, [OWNER_SEAT, OWNER_SEAT]);
 });
 
-test('JOINCCMEM F5 OWNER-MEMBERSHIP: a concurrent seed hitting the unique seat still trades', async () => {
-  const keyA = newKeyPair();
-  const fake = fakeSupabaseStore({ boxPublicKey: keyA.publicKeyPem, insertRace: true });
-  const store = new SupabaseAuthStore(fake.client as never);
-  const issuer = new OwnerIssuer(new Map([[UUID_OWNER, 'company_a']]));
-
-  const result = await tradePass(
-    store,
-    issuer,
-    { pass: signPass(passInput({ owner_id: UUID_OWNER, issued_at: T0 }), keyA.privateKey), appAddress: APP, origin: CC_A },
-    T0,
-  );
-  assert.equal(result.ok, true);
-  assert.equal(fake.inserted.length, 0);
-  assert.equal(fake.memberships().length, 1);
+test('JOINCCMEM F5 OWNER-MEMBERSHIP: a concurrent seed that made the person first still gives the seat', async () => {
+  const fake = fakeSupabaseStore({ createRace: true });
+  assert.equal(await fake.store.ensureCompanyOwner('company_a', 'owner@example.test'), UUID_OWNER);
+  assert.deepEqual(fake.upserts, [OWNER_SEAT]);
 });
 
 test('JOINCCMEM F5 OWNER-MEMBERSHIP: a failed membership write is not reported as success', async () => {
-  const keyA = newKeyPair();
-  const fake = fakeSupabaseStore({
-    boxPublicKey: keyA.publicKeyPem,
-    insertError: { code: '57P01', message: 'database is shutting down' },
+  const seat = fakeSupabaseStore({
+    users: [{ id: UUID_OWNER, email: 'owner@example.test' }],
+    upsertError: { code: '57P01', message: 'database is shutting down' },
   });
-  const store = new SupabaseAuthStore(fake.client as never);
-  const issuer = new OwnerIssuer(new Map([[UUID_OWNER, 'company_a']]));
+  await assert.rejects(seat.store.ensureCompanyOwner('company_a', 'owner@example.test'), /owner membership could not be stored/);
 
-  await assert.rejects(
-    tradePass(
-      store,
-      issuer,
-      { pass: signPass(passInput({ owner_id: UUID_OWNER, issued_at: T0 }), keyA.privateKey), appAddress: APP, origin: CC_A },
-      T0,
-    ),
-    /owner membership could not be stored/,
-  );
-  assert.equal(fake.memberships().length, 0);
+  const person = fakeSupabaseStore({ createError: true });
+  await assert.rejects(person.store.ensureCompanyOwner('company_a', 'owner@example.test'), /owner account could not be made/);
+  assert.equal(person.upserts.length, 0);
 });

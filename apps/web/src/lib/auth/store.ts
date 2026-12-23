@@ -14,6 +14,8 @@ export type PairedBoxRow = {
   box_address: string;
   paired_at: string;
   revoked_at: string | null;
+  // The auth user this box signs in; null when it was paired with no owner.
+  owner_user_id: string | null;
 };
 
 export type PairingCodeRow = {
@@ -24,6 +26,7 @@ export type PairingCodeRow = {
   expires_at: string;
   used_at: string | null;
   used_by_box_id: string | null;
+  owner_user_id: string | null;
 };
 
 export type UsedPassRow = {
@@ -73,6 +76,7 @@ export interface AuthStore {
     public_key: string;
     box_address: string;
     paired_at: string;
+    owner_user_id: string | null;
   }): Promise<PairedBoxRow>;
   listPairedBoxes(): Promise<PairedBoxRow[]>;
   getPairedBox(boxId: string): Promise<PairedBoxRow | null>;
@@ -83,6 +87,9 @@ export interface AuthStore {
   getMembership(companyId: string, userId: string): Promise<MembershipRow | null>;
   getMembershipsForUser(userId: string): Promise<MembershipRow[]>;
   findUserId(email: string): Promise<string | null>;
+  // Finds or makes the auth user for this email, gives them the owner seat in
+  // the company and returns their user id. `email` is the normalised address.
+  ensureCompanyOwner(companyId: string, email: string): Promise<string>;
   // `email` is the normalised address; the store keys its guard by its hash
   // and never keeps or returns the plain address.
   readSignInGuard(email: string): Promise<SignInGuard>;
@@ -121,6 +128,7 @@ export class MemoryAuthStore implements AuthStore {
     id?: string;
     paired_at?: string;
     revoked_at?: string | null;
+    owner_user_id?: string | null;
   }): PairedBoxRow {
     const row: PairedBoxRow = {
       id: input.id ?? `box_${randomUUID()}`,
@@ -129,6 +137,7 @@ export class MemoryAuthStore implements AuthStore {
       box_address: input.box_address,
       paired_at: input.paired_at ?? new Date().toISOString(),
       revoked_at: input.revoked_at ?? null,
+      owner_user_id: input.owner_user_id ?? null,
     };
     this.boxes.push(row);
     return row;
@@ -167,6 +176,7 @@ export class MemoryAuthStore implements AuthStore {
     public_key: string;
     box_address: string;
     paired_at: string;
+    owner_user_id: string | null;
   }): Promise<PairedBoxRow> {
     const created: PairedBoxRow = { ...row, revoked_at: null };
     this.boxes.push(created);
@@ -212,6 +222,18 @@ export class MemoryAuthStore implements AuthStore {
 
   async findUserId(email: string): Promise<string | null> {
     return this.users.get(email.trim().toLowerCase()) ?? null;
+  }
+
+  async ensureCompanyOwner(companyId: string, email: string): Promise<string> {
+    let userId = await this.findUserId(email);
+    if (!userId) {
+      userId = randomUUID();
+      this.addUser(email, userId);
+    }
+    const seat = this.memberships.find((row) => row.company_id === companyId && row.user_id === userId);
+    if (seat) seat.role = 'owner';
+    else this.addMembership(companyId, userId, 'owner');
+    return userId;
   }
 
   async readSignInGuard(email: string): Promise<SignInGuard> {
