@@ -10,13 +10,14 @@ import PagesPage from '../../src/app/pages/page';
 import QuizzesPage from '../../src/app/quizzes/page';
 import TestsPage from '../../src/app/tests/page';
 import { makeRecordsHandler } from '../../src/app/api/records/route-factory';
+import { ChangesBar } from '../../src/components/changes/ChangesBar';
 import { ListScreen } from '../../src/components/lists/ListScreens';
 import { StoredList, readStoredList } from '../../src/components/lists/StoredList';
 import { engineMoreSource, makeSetupRoute, makeSupabaseScreenPrefsStore } from '../../src/components/more/server';
 import { setMemorySession } from '../../src/lib/auth/client';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session-constants';
-import { makeChangesHandlers, makeSupabaseChangesStore } from '../../src/lib/changes';
+import { makeChangesHandlers, makeSupabaseChangesStore, undoFailedWords, type PageUndoCommand } from '../../src/lib/changes';
 import { engineChangesFeed } from '../../src/lib/changes-feed';
 import { fetchSignedInCompanyId, loadListRows, type ListKind } from '../../src/lib/lists';
 import type { StoreSession } from '../../src/lib/store';
@@ -547,6 +548,59 @@ test('a queued undo is accepted, holds the page until its job is over, and its r
   assert.deepEqual(commands[1].command.inputs, { page_key: 'solo', version: 'A', revision: 4, undo_point: 1 });
 });
 
+test('a queued undo that fails later puts its lines back and says so; the next decision takes both away', async () => {
+  for (const state of ['failed', 'stopped', 'done', 'gone']) {
+    const { db, jobs, undo, revisions, call } = queuedUndoWorld();
+    const first = await undo(2);
+    assert.equal(first.body.overview.undo_open, true);
+    assert.equal(undoFailedWords(first.body.overview), null);
+    assert.deepEqual(await revisions(), [1]);
+
+    // 'done' with no restore note: the engine refused the undo inside the job.
+    if (state === 'gone') jobs.length = 0;
+    else jobs[0].state = state;
+    const { overview } = (await call()).body;
+    assert.deepEqual(overview.lines.map((line: Row) => [line.revision, line.undo_failed]), [[1, false], [2, true], [3, true]], state);
+    assert.equal(overview.undo_open, false);
+    const line = 'The undo did not work on solo, version A. The page is unchanged, and its changes are back in this list.';
+    assert.equal(undoFailedWords(overview), line);
+    const bar = renderToStaticMarkup(createElement(ChangesBar, { chat_id: CHAT_A, overview }));
+    assert.match(bar, new RegExp(`role="alert"[^>]*>${line}`));
+    assert.equal(undoFailedWords((await call()).body.overview), line, 'it is still said when the page is opened again');
+    assert.deepEqual(db.tables.screen_prefs[0].change_marks[CHAT_A].jobs, {}, 'a finished job is not read again');
+
+    assert.equal((await call({ action: 'accept', chat_id: CHAT_A })).status, 200);
+    assert.deepEqual((await call()).body.overview.lines, []);
+  }
+});
+
+test('a line put back can be undone again, alone, and the restore that works leaves no notice', async () => {
+  const { jobs, undo, revisions, call } = queuedUndoWorld();
+  await undo(2);
+  jobs[0].state = 'failed';
+  assert.deepEqual(await revisions(), [1, 2, 3]);
+  assert.equal((await undo(3)).status, 200);
+  const between = (await call()).body.overview;
+  assert.deepEqual(between.lines.map((line: Row) => [line.revision, line.undo_failed]), [[1, false], [2, true]]);
+  engine[A].page_revision = [pageRevision(A, 'run-a', 4)];
+  engine[A].page_history.push(note(4, '2026-12-23T12:05:00Z', 'owner_app', 'Revision 2 was put back', 'restore'));
+  jobs[1].state = 'done';
+  assert.deepEqual(await revisions(), [1, 2]);
+  assert.equal((await undo(2)).status, 200);
+  assert.equal(undoFailedWords((await call()).body.overview), null);
+});
+
+test('a second undo sent before the first failure was seen brings back the lines of both when it fails too', async () => {
+  const { feed, jobs, undo, revisions } = queuedUndoWorld();
+  await undo(3);
+  jobs[0].state = 'failed';
+  const command = { ...commands[0].command, inputs: { page_key: 'solo', version: 'A', revision: 3, undo_point: 1 } };
+  await feed.queueUndo(SESSION_A, command as PageUndoCommand, [`${PAGE}:r2`]);
+  assert.deepEqual(await revisions(), [1, 2], 'the newer undo is still open');
+  jobs[1].state = 'failed';
+  assert.deepEqual(await revisions(), [1, 2, 3]);
+});
+
 test('a failed undo job does not block its page', async () => {
   const { jobs, undo } = queuedUndoWorld();
   assert.equal((await undo(3)).status, 200);
@@ -565,8 +619,9 @@ test('another change that took the number of a refused undo is listed and is not
   engine[A].page_revision = [pageRevision(A, 'run-a', 4)];
   jobs[0].state = 'failed';
   assert.equal((await undo(2)).status, 409, 'a revision that is not the undo is a newer change');
+  assert.deepEqual(await revisions(), [...before, 3], 'the line of the refused undo is back');
   engine[A].page_history.push(note(4, '2026-12-23T12:05:00Z', 'agent', 'Changed the button'));
-  assert.deepEqual(await revisions(), [...before, 4]);
+  assert.deepEqual(await revisions(), [...before, 3, 4]);
 });
 
 test('a discard over two pages queues one undo per page, keeps the mark and answers the open approval', async () => {
@@ -602,4 +657,13 @@ test('a discard over two pages queues one undo per page, keeps the mark and answ
   assert.equal(mark.marker.action, 'discard');
   assert.deepEqual([...mark.undone].sort(), [`${PAGE}:r4`, 'run-a:thanks:A:r3']);
   assert.deepEqual(await revisions(), []);
+
+  // One page is put back and the other is not: only the other's lines return, as drafts.
+  engine[A].page_history.push(note(3, '2026-12-23T12:05:00Z', 'owner_app', 'Revision 1 was put back', 'restore', 'thanks'));
+  for (const job of db.tables.jobs) {
+    job.state = commands[db.tables.jobs.indexOf(job)].command.target.id === PAGE ? 'failed' : 'done';
+  }
+  const { overview } = (await call()).body;
+  assert.deepEqual(overview.lines.map((line: Row) => [line.item_id, line.revision]), [1, 2, 3].map((revision) => [PAGE, revision]));
+  assert.equal(overview.go_live_count, 0, 'the answered request is not open again');
 });
