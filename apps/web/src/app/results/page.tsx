@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { ResultsScreen } from '../../components/results/ResultsScreen';
+import { ResultsHost } from './results-host';
 
 // S8 — the Results screen at /results. AppFrame's switch and sign-in gate wrap
-// it through layout.tsx; the screen loads the signed-in company's dashboards
-// from the dashboards routes and asks F71 for every tile.
+// it through layout.tsx; the host mounts F89's Add tile window in the add-tile
+// slot with the real F95 tile command door and F75 message sender.
 export default function ResultsPage() {
-  return <ResultsScreen />;
+  return <ResultsHost />;
 }

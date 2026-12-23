@@ -19,6 +19,7 @@ import { StoreRefusal, createStore, validateSession, type StoreSession } from '.
 import {
   MAX_TILES_PER_REQUEST,
   STARTING_TILES,
+  connectTileDataSource,
   currentTileDataSource,
   dashboardLayoutSchema,
   dashboardNameSchema,
@@ -36,6 +37,14 @@ import {
   type StoredDashboardRow,
   type TileDataSource,
 } from '../../../lib/tiles';
+import {
+  buildTileEngineCommand,
+  defaultTileDataSource,
+  parseTileCommand,
+  productionEngineTransport,
+  type EngineCommandContext,
+  type EngineCommandTransport,
+} from './engine-command';
 
 export type DashboardWrite = {
   dashboard_name?: string;
@@ -54,6 +63,7 @@ export type DashboardsDeps = {
   verifier: SessionVerifier;
   storeFor: (session: StoreSession) => DashboardsStore;
   tileSource?: TileDataSource | null;
+  engineTransport?: EngineCommandTransport;
 };
 
 export type DashboardRouteContext = { params: Promise<{ dashboardId?: string | string[] }> };
@@ -64,7 +74,12 @@ export type DashboardsHandlers = {
   get: (request: Request, context: DashboardRouteContext) => Promise<Response>;
   patch: (request: Request, context: DashboardRouteContext) => Promise<Response>;
   tileData: (request: Request) => Promise<Response>;
+  engineCommand: (request: Request) => Promise<Response>;
 };
+
+// F88/R3: the dashboards server starts with F71's tile-data source connected
+// through F95's engine dispatcher, so every signed-in tile read asks the engine.
+connectTileDataSource(defaultTileDataSource());
 
 export function getDashboardsDeps(): DashboardsDeps | null {
   const admin = readSupabaseAdminEnv();
@@ -73,7 +88,7 @@ export function getDashboardsDeps(): DashboardsDeps | null {
   return {
     verifier: new SupabaseSessionVerifier(client),
     storeFor: (session) => makeSupabaseDashboardsStore(client, session),
-    tileSource: currentTileDataSource(),
+    tileSource: currentTileDataSource() ?? defaultTileDataSource(),
   };
 }
 
@@ -372,9 +387,14 @@ export function makeDashboardsHandlers(getDeps: () => DashboardsDeps | null): Da
       .safeParse(body);
     if (!parsed.success) return badRequest('Send the tile queries to ask for.');
     try {
+      const scope = {
+        company_id: auth.session.companyId,
+        owner_id: auth.session.userId,
+        origin: new URL(request.url).origin,
+      };
       const tiles: Array<{ tile_id: string; data: unknown }> = [];
       for (const item of parsed.data.queries) {
-        const raw = await source.tileData(item.query);
+        const raw = await source.tileData(item.query, scope);
         tiles.push(tileDataAnswerSchema.parse({ tile_id: item.tile_id, data: tileDataSchema.parse(raw) }));
       }
       return jsonResponse({ ok: true, tiles }, 200);
@@ -386,5 +406,36 @@ export function makeDashboardsHandlers(getDeps: () => DashboardsDeps | null): Da
     }
   }
 
-  return { list, create, get, patch, tileData };
+  // POST /api/dashboards/engine: the browser's tile.request / tile.data door.
+  // The signed-in company is added here and the command runs through F95.
+  async function engineCommand(request: Request): Promise<Response> {
+    const auth = await authorise(request, getDeps);
+    if (!auth.ok) return auth.response;
+    const body = await readJsonObject(request);
+    if (!body) return badRequest('Send a JSON object.');
+    for (const key of Object.keys(body)) {
+      if (key === 'command') continue;
+      if (key === 'company_id') return companyFromSession();
+      return badRequest(`Unknown field ${key}.`);
+    }
+    const parsed = parseTileCommand(body.command);
+    if (!parsed) return badRequest('Send a checked tile command.');
+    const command = buildTileEngineCommand(parsed, {
+      company_id: auth.session.companyId,
+      owner_id: auth.session.userId,
+    });
+    const context: EngineCommandContext = { origin: new URL(request.url).origin };
+    try {
+      const transport = auth.deps.engineTransport ?? productionEngineTransport;
+      const result = await transport(command, context);
+      return jsonResponse(result, 200);
+    } catch {
+      return jsonResponse(
+        { ok: false, refusal: 'tile_data_unavailable', message: 'The numbers could not be loaded right now.' },
+        502,
+      );
+    }
+  }
+
+  return { list, create, get, patch, tileData, engineCommand };
 }

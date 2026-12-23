@@ -2,12 +2,13 @@
 // their grid layout, the Arrange draft (drag, resize, move, remove, change,
 // reset), the view period and filter shared by every tile, and the client calls
 // to the dashboards routes. Every number shown on a tile comes from F71's
-// tile.data through a TileDataSource stand-in; nothing here computes a number a
-// second way. F89's Add tile window joins through its part slot and places a
-// checked tile request on the draft through ADD_TILE_EVENT.
+// tile.data through a TileDataSource (the F95 engine dispatcher in the app; a
+// stand-in in tests); nothing here computes a number a second way. F89's Add
+// tile window joins through its part slot and places a checked tile request on
+// the draft through ADD_TILE_EVENT or the host's on_add callback.
 
 import { z } from 'zod';
-import { idSchema, lineSchema, periodSchema, timeSchema } from './contract/common';
+import { canonicalJson, idSchema, lineSchema, periodSchema, timeSchema } from './contract/common';
 import {
   groupingSchema,
   measureSchema,
@@ -16,6 +17,7 @@ import {
   tileQuerySchema,
   tileRequestSchema,
 } from './contract/tiles';
+import { readEngineOutcome, type TileEngineCommand } from './tile-request';
 
 export type Measure = z.infer<typeof measureSchema>;
 export type Grouping = z.infer<typeof groupingSchema>;
@@ -363,10 +365,19 @@ export function tileQueriesFor(tiles: readonly DashboardTile[], view: ResultsVie
   return tiles.map((tile) => ({ tile_id: tile.tile_id, query: tileQueryFor(tile, view) }));
 }
 
+// The signed-in company (and optional run) a server-side tile read is scoped
+// to; a stand-in source in tests may ignore it.
+export type TileSourceScope = {
+  company_id: string;
+  owner_id?: string;
+  run_id?: string | null;
+  origin?: string;
+};
+
 // The one way Results asks F71's tile.data (through the cloud engine once F95
 // wires it; a stand-in in tests).
 export interface TileDataSource {
-  tileData(query: TileQuery): Promise<TileData>;
+  tileData(query: TileQuery, scope?: TileSourceScope): Promise<TileData>;
 }
 
 let connectedTileSource: TileDataSource | null = null;
@@ -377,6 +388,26 @@ export function connectTileDataSource(source: TileDataSource | null): void {
 
 export function currentTileDataSource(): TileDataSource | null {
   return connectedTileSource;
+}
+
+// A real source: every tile read is one F71 tile.data command through the F95
+// engine dispatcher, and only F71's own checked answer is returned.
+export function makeEngineTileDataSource(
+  runCommand: (command: TileEngineCommand, scope?: TileSourceScope) => Promise<unknown> | unknown,
+): TileDataSource {
+  return {
+    async tileData(query, scope) {
+      const checked = tileQuerySchema.parse(query);
+      const answer = await runCommand({ name: 'tile.data', input: checked }, scope);
+      const outcome = readEngineOutcome(answer);
+      if (!outcome.ok) throw new Error(outcome.message);
+      const parsed = tileDataSchema.parse(outcome.payload);
+      if (canonicalJson(parsed.request) !== canonicalJson(checked)) {
+        throw new Error('The numbers returned are for a different tile request.');
+      }
+      return parsed;
+    },
+  };
 }
 
 // Re-ask F71 for every tile together and replace every tile's numbers.
