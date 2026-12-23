@@ -14,6 +14,7 @@ import {
   planDiscard,
   planUndoLine,
   undoChangeLine,
+  undoFailedWords,
   type AcceptDecisionInput,
   type ChangeLine,
   type ChangesActionResult,
@@ -63,6 +64,9 @@ export type ChangesBarProps = {
   busy?: 'accept' | 'discard' | 'undo' | null;
   client?: Partial<ChangesClientLike>;
 };
+
+// How often the list is read again while a queued undo is worked on, so its end is seen.
+const UNDO_REFRESH_MS = 20_000;
 
 export const CHANGES_CSS = `
 .fs-changes { display: flex; flex-direction: column; gap: var(--fs-space-xs); min-width: 0; }
@@ -241,6 +245,25 @@ export function ChangesBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat_id, overview]);
 
+  const undoOpen = data?.undo_open === true;
+  useEffect(() => {
+    if (overview !== undefined || !undoOpen || working !== null) return;
+    let cancelled = false;
+    const load = client?.load ?? fetchChanges;
+    const timer = setInterval(() => {
+      load(chat_id)
+        .then((next) => {
+          if (!cancelled) setData(next);
+        })
+        .catch(() => undefined); // the next round reads again
+    }, UNDO_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat_id, overview, undoOpen, working]);
+
   const busyNow = busy ?? working;
   const isBusy = busyNow !== null;
   const accept = client?.accept ?? acceptChanges;
@@ -261,7 +284,8 @@ export function ChangesBar({
       setView('bar');
       setSelectedId(null);
       setOpen(kind === 'undo' && answer.overview.count > 0);
-      setMessage(kind === 'accept' ? 'Accepted.' : kind === 'discard' ? 'Discarded.' : 'Undone.');
+      if (kind === 'accept') setMessage('Accepted.');
+      else if (!answer.overview.undo_open) setMessage(kind === 'discard' ? 'Discarded.' : 'Undone.');
       return;
     }
     if (answer.refusal === 'confirmation_required' && answer.sheet) {
@@ -373,6 +397,31 @@ export function ChangesBar({
   }
   const sheetItems = data ? goLiveItems(data) : [];
   const discards = data ? planDiscard(data) : [];
+  const undoFailed = data ? undoFailedWords(data) : null;
+  const notes = (
+    <>
+      {undoOpen ? (
+        <p role="status" className="fs-changes-note" data-undo-open="true">
+          The undo is being worked on. This can take a few minutes.
+        </p>
+      ) : null}
+      {undoFailed ? (
+        <p role="alert" className="fs-changes-error" data-undo-failed="true">
+          {undoFailed}
+        </p>
+      ) : null}
+      {message ? (
+        <p role="status" className="fs-changes-note">
+          {message}
+        </p>
+      ) : null}
+      {actionError ? (
+        <p role="alert" className="fs-changes-error">
+          {actionError}
+        </p>
+      ) : null}
+    </>
+  );
 
   return (
     <div
@@ -447,16 +496,7 @@ export function ChangesBar({
             </div>
           </section>
 
-          {message ? (
-            <p role="status" className="fs-changes-note">
-              {message}
-            </p>
-          ) : null}
-          {actionError ? (
-            <p role="alert" className="fs-changes-error">
-              {actionError}
-            </p>
-          ) : null}
+          {notes}
 
           {open ? (
             <div id={panelId} className="fs-changes-panel" data-changes-list="true">
@@ -656,18 +696,7 @@ export function ChangesBar({
       ) : null}
 
       {!loading && !loadError && (!data || data.count === 0) ? (
-        <>
-          {message ? (
-            <p role="status" className="fs-changes-note">
-              {message}
-            </p>
-          ) : null}
-          {actionError ? (
-            <p role="alert" className="fs-changes-error">
-              {actionError}
-            </p>
-          ) : null}
-        </>
+        notes
       ) : null}
     </div>
   );
