@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -32,7 +32,8 @@ import {
   type KeeperDeps,
   type TimedEngineSchedule,
 } from '../../src/lib/jobs';
-import { GET, POST, createKeeperHandler, isVercelScheduler } from '../../src/app/api/keeper/route';
+import { GET, POST } from '../../src/app/api/keeper/route';
+import { createKeeperHandler, isVercelScheduler } from '../../src/app/api/keeper/route-factory';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -640,6 +641,78 @@ test('F98-A6: Vercel Cron GET requests run the keeper once and other GET callers
   assert.equal(result.status, 'ok');
   assert.equal(runs, 1, 'the GET scheduler request ran the keeper once');
   assert.deepEqual(result.started.map((entry) => entry.job_id), [job.job_id]);
+});
+
+// ---------------------------------------------------------------------------
+// F98-A1 — a route file exports only what Next.js allows in a production build.
+// The keeper's helpers live in route-factory.ts beside the route.
+// ---------------------------------------------------------------------------
+
+const NEXT_ROUTE_EXPORTS = new Set([
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+  'dynamic',
+  'dynamicParams',
+  'revalidate',
+  'fetchCache',
+  'runtime',
+  'preferredRegion',
+  'maxDuration',
+  'generateStaticParams',
+]);
+
+function exportedNames(source: string): string[] {
+  const names = new Set<string>();
+  for (const match of source.matchAll(
+    /^\s*export\s+(?:async\s+)?(?:function|const|let|var|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/gm,
+  )) {
+    names.add(match[1]);
+  }
+  for (const match of source.matchAll(/^\s*export\s+(?:type\s+)?\{([^}]*)\}/gm)) {
+    for (const part of match[1].split(',')) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+      if (name) names.add(name);
+    }
+  }
+  if (/^\s*export\s+default\b/m.test(source)) names.add('default');
+  return [...names];
+}
+
+function findRouteFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) files.push(...findRouteFiles(full));
+    else if (name === 'route.ts') files.push(full);
+  }
+  return files;
+}
+
+test('F98-A1: the keeper route exports only GET and POST and every route file stays inside Next.js exports', async () => {
+  const keeper = await import('../../src/app/api/keeper/route');
+  assert.deepEqual(Object.keys(keeper).sort(), ['GET', 'POST'], 'the keeper route module exports only GET and POST');
+
+  const appDir = join(repoRoot, 'apps/web/src/app');
+  const routeFiles = findRouteFiles(appDir);
+  assert.ok(routeFiles.length >= 4, 'scanned every route file under apps/web/src/app');
+  for (const file of routeFiles) {
+    const names = exportedNames(readFileSync(file, 'utf8'));
+    assert.ok(names.length > 0, `${relative(repoRoot, file)} exports a request handler`);
+    for (const name of names) {
+      assert.ok(
+        NEXT_ROUTE_EXPORTS.has(name),
+        `${relative(repoRoot, file)} exports ${name}, which Next.js does not allow in a route file`,
+      );
+    }
+  }
+
+  const keeperSource = readFileSync(join(appDir, 'api/keeper/route.ts'), 'utf8');
+  assert.deepEqual(exportedNames(keeperSource).sort(), ['GET', 'POST'], 'the keeper route source exports nothing else');
 });
 
 // ---------------------------------------------------------------------------

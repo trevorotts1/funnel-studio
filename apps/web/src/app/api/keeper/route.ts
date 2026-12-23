@@ -1,11 +1,5 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
-import {
-  createSupabaseJobStore,
-  currentJobRunner,
-  keeperRun,
-  type JobStore,
-  type KeeperDeps,
-} from '../../../lib/jobs';
+import { createSupabaseJobStore, currentJobRunner, type JobStore } from '../../../lib/jobs';
+import { createKeeperHandler, isVercelScheduler } from './route-factory';
 
 // F98 — the keeper's only door: Vercel's own scheduler.
 //
@@ -14,38 +8,6 @@ import {
 // no scheduler header is required (Vercel does not document one, and a header
 // is forgeable). Any other caller is refused before a row is read or a job
 // starts.
-
-export function isVercelScheduler(request: Request, expectedToken: string | null | undefined): boolean {
-  const token = expectedToken ?? '';
-  if (!token) return false;
-  const authorization = request.headers.get('authorization') ?? '';
-  if (!authorization.startsWith('Bearer ')) return false;
-  const given = authorization.slice('Bearer '.length);
-  const a = createHash('sha256').update(given, 'utf8').digest();
-  const b = createHash('sha256').update(token, 'utf8').digest();
-  return timingSafeEqual(a, b);
-}
-
-export type KeeperHandlerOptions = {
-  schedulerToken?: string | null;
-};
-
-export function createKeeperHandler(
-  deps: KeeperDeps,
-  options: KeeperHandlerOptions = {},
-): (request: Request) => Promise<Response> {
-  return async (request: Request): Promise<Response> => {
-    if (!isVercelScheduler(request, options.schedulerToken ?? process.env.CRON_SECRET)) {
-      return Response.json({ error: 'unauthorized' }, { status: 401 });
-    }
-    try {
-      const result = await keeperRun(deps);
-      return Response.json(result, { status: 200 });
-    } catch {
-      return Response.json({ error: 'keeper run failed' }, { status: 500 });
-    }
-  };
-}
 
 export const GET = POST;
 
