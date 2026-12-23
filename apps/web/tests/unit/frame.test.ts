@@ -1,0 +1,714 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  APP_OFF_MESSAGE,
+  matchAppRoute,
+  normalizePath,
+  resolveAppRoute,
+  splitEmbedPath,
+} from '../../src/components/frame/access';
+import { AppFrame } from '../../src/components/frame/AppFrame';
+import {
+  DEFAULT_PREFS,
+  PREFS_COOKIE,
+  cookiePrefs,
+  mergePrefs,
+  parsePrefsValue,
+  parseQueryPrefs,
+  prefsFromCookieHeader,
+  prefsFromScreenPrefs,
+  readPrefs,
+  serializePrefsValue,
+  writePrefs,
+  type AppearancePrefs,
+} from '../../src/components/frame/prefs';
+import {
+  SESSION_ROUTE,
+  appIsOn,
+  hasPairedCommandCenter,
+  parseFrameSession,
+  sessionRequestInit,
+  type FrameCompany,
+} from '../../src/components/frame/session';
+import { LookChoice } from '../../src/components/ui/primitives';
+import {
+  COLOURS,
+  DEFAULT_LOOK,
+  DEFAULT_MENU_WIDTH,
+  LOOKS,
+  MENU_WIDTHS,
+  PHONE_BREAKPOINT,
+  SIZES,
+  SPACING,
+  TOKEN_CSS,
+  TYPE_SCALE,
+  isPhoneWidth,
+} from '../../src/components/ui/tokens';
+import {
+  COMING_IN_BUILD,
+  NAV_ENTRIES,
+  NAV_GROUPS,
+  NAV_TOP,
+  activeEntryForPath,
+  isEntryFolded,
+} from '../../src/lib/nav';
+import { PARTS, foldedSlots, isPartAvailable, type ScreenPart } from '../../src/lib/parts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '../../../..');
+const webRoot = join(repoRoot, 'apps/web');
+const srcDir = join(webRoot, 'src');
+const docsFile = join(repoRoot, 'docs/FUNNEL-STUDIO.md');
+const browserDir = join(webRoot, 'tests/browser');
+const playwrightConfigFile = join(webRoot, 'playwright.config.ts');
+const browserSpecFile = join(browserDir, 'funnel-studio.spec.ts');
+const TOKEN_FILE = resolve(srcDir, 'components/ui/tokens.ts');
+
+const ON_COMPANY: FrameCompany = {
+  company_id: 'company_demo',
+  company_name: 'Sample Bakery Co.',
+  app_on: true,
+  paired_command_center_url: null,
+  owner_label: 'Owner Demo',
+};
+const OFF_COMPANY: FrameCompany = { ...ON_COMPANY, app_on: false };
+
+function walkFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) out.push(...walkFiles(full));
+    else out.push(full);
+  }
+  return out;
+}
+
+function renderFrame(
+  props: Partial<Parameters<typeof AppFrame>[0]> = {},
+): string {
+  return renderToStaticMarkup(
+    createElement(AppFrame, {
+      session: { company: ON_COMPANY, setup_done: 3 },
+      pathname: '/',
+      slots: { 'screen:home': createElement('p', null, 'Home stand-in') },
+      ...props,
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// F65-A1 — the app switch is read from the company's record, never a box.
+// ---------------------------------------------------------------------------
+
+test('F65-A1: app off shows the one screen at / and not found at every other address; app on opens home', () => {
+  assert.equal(APP_OFF_MESSAGE, 'Funnel Studio is not turned on for your company yet.');
+
+  const offRoot = resolveAppRoute(OFF_COMPANY, '/');
+  assert.equal(offRoot.state, 'off');
+  if (offRoot.state === 'off') assert.equal(offRoot.message, APP_OFF_MESSAGE);
+
+  for (const path of ['/team', '/results', '/c/chat_demo_1', '/brain', '/not-here']) {
+    assert.equal(resolveAppRoute(OFF_COMPANY, path).state, 'not-found', `${path} is not found when off`);
+  }
+
+  const onRoot = resolveAppRoute(ON_COMPANY, '/');
+  assert.equal(onRoot.state, 'ok');
+  if (onRoot.state === 'ok') {
+    assert.equal(onRoot.route.slot, 'screen:home');
+    assert.deepEqual(onRoot.route.params, {});
+  }
+  assert.equal(resolveAppRoute(ON_COMPANY, '/team').state, 'ok');
+  assert.equal(resolveAppRoute(ON_COMPANY, '/not-here').state, 'not-found');
+
+  // The switch is the company's own boolean record and nothing else.
+  assert.equal(appIsOn(ON_COMPANY), true);
+  assert.equal(appIsOn(OFF_COMPANY), false);
+  assert.equal(appIsOn(null), false);
+  assert.equal(appIsOn({ app_on: 'true' as unknown as boolean }), false, 'a string is not the switch');
+  assert.equal(appIsOn({ app_on: 1 as unknown as boolean }), false);
+  const boxSaysOn = { ...OFF_COMPANY, box_app_on: true } as FrameCompany;
+  assert.equal(appIsOn(boxSaysOn), false, 'a box flag never switches the app on');
+  assert.equal(parseFrameSession({ company: { ...OFF_COMPANY, app_on: 'yes' } }), null, 'malformed record is signed out');
+
+  const offHtml = renderFrame({ session: { company: OFF_COMPANY }, pathname: '/' });
+  assert.ok(offHtml.includes('Funnel Studio is not turned on for your company yet.'));
+  assert.ok(!offHtml.includes('aria-label="Main menu"'));
+  assert.ok(!offHtml.includes('fs-account'));
+
+  const onHtml = renderFrame({ session: { company: ON_COMPANY } });
+  assert.ok(onHtml.includes('Home stand-in'));
+  assert.ok(onHtml.includes('aria-label="Main menu"'));
+  assert.ok(!onHtml.includes(APP_OFF_MESSAGE));
+
+  const offOther = renderFrame({ session: { company: OFF_COMPANY }, pathname: '/team' });
+  assert.ok(offOther.includes('Not found'));
+  assert.ok(!offOther.includes(APP_OFF_MESSAGE));
+  assert.ok(!offOther.includes('aria-label="Main menu"'));
+});
+
+// ---------------------------------------------------------------------------
+// F65-A2 — top entry, four groups, thirteen entries in S1 order; rail, wide,
+// and the choice survives a reload.
+// ---------------------------------------------------------------------------
+
+test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1 order', () => {
+  assert.equal(NAV_TOP.label, 'Your agent');
+  assert.deepEqual(
+    NAV_GROUPS.map((group) => group.label),
+    ['Know', 'Traffic', 'Funnels', 'Workspace'],
+  );
+  assert.deepEqual(
+    NAV_GROUPS.map((group) => group.entries.map((entry) => entry.label)),
+    [
+      ['Team', 'Ideas', 'Alerts'],
+      ['Ads'],
+      ['Results', 'Pages', 'Quizzes', 'Tests', 'Leads'],
+      ['Brain', 'Settings', 'Help'],
+    ],
+  );
+  assert.deepEqual(
+    NAV_ENTRIES.map((entry) => entry.label),
+    ['Your agent', 'Team', 'Ideas', 'Alerts', 'Ads', 'Results', 'Pages', 'Quizzes', 'Tests', 'Leads', 'Brain', 'Settings', 'Help'],
+  );
+  assert.equal(NAV_ENTRIES.length, 13);
+
+  assert.equal(activeEntryForPath('/c/chat_demo_1'), 'agent');
+  assert.equal(activeEntryForPath('/c/new'), 'agent');
+  assert.equal(activeEntryForPath('/p/run_demo_1/parents'), 'pages');
+  assert.equal(activeEntryForPath('/q/quiz_demo_1'), 'quizzes');
+  assert.equal(activeEntryForPath('/brain'), 'brain');
+  assert.equal(activeEntryForPath('/'), null);
+
+  const wide = renderFrame({ session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'wide' }, setup_done: 3 } });
+  const rail = renderFrame({ session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'rail' }, setup_done: 3 } });
+  assert.ok(wide.includes('fs-menu-wide'));
+  assert.ok(rail.includes('fs-menu-rail'));
+
+  for (const [name, html] of [['wide', wide], ['rail', rail]] as const) {
+    let last = -1;
+    for (const group of NAV_GROUPS) {
+      const at = html.indexOf(`fs-nav-group-label">${group.label}<`);
+      assert.ok(at > last, `${name}: group ${group.label} in order`);
+      last = at;
+    }
+    last = -1;
+    for (const entry of NAV_ENTRIES) {
+      const at = html.indexOf(`fs-nav-entry-label">${entry.label}<`);
+      assert.ok(at > last, `${name}: entry ${entry.label} in order`);
+      last = at;
+    }
+    assert.ok(html.includes('Setup 3 of 8'), `${name}: setup pill`);
+    assert.ok(html.includes('fs-account'), `${name}: account chip`);
+  }
+
+  // Before the integrator adds a line, every screen entry is greyed and cannot be opened.
+  assert.deepEqual([...foldedSlots()].sort(), ['frame', 'menu']);
+  assert.ok(rail.includes(COMING_IN_BUILD));
+  assert.ok(wide.includes(COMING_IN_BUILD));
+  assert.equal((wide.match(/fs-nav-entry-disabled/g) ?? []).length, 13);
+  assert.ok(!wide.includes('href="/team"'));
+
+  // With every slot folded in, each entry is a link in the same order.
+  const foldedParts: ScreenPart[] = [
+    { piece: 'F65', screen: 'S0', slot: 'frame', path: '/', label: 'The frame' },
+    ...NAV_ENTRIES.map((entry) => ({
+      piece: 'Fxx',
+      screen: 'Sx',
+      slot: entry.slot,
+      path: entry.href,
+      label: entry.label,
+    })),
+  ];
+  const allFolded = foldedSlots(foldedParts);
+  assert.equal(isEntryFolded(NAV_TOP, allFolded), true);
+  const foldedHtml = renderFrame({ session: { company: ON_COMPANY }, parts: foldedParts });
+  assert.ok(!foldedHtml.includes('fs-nav-entry-disabled'));
+  assert.ok(!foldedHtml.includes(COMING_IN_BUILD));
+  for (const entry of NAV_ENTRIES) {
+    assert.ok(foldedHtml.includes(`href="${entry.href}"`), `folded entry ${entry.label} links`);
+  }
+  assert.equal((foldedHtml.match(/fs-nav-entry-label/g) ?? []).length, 13);
+});
+
+test('F65-A2: the menu-width choice is remembered per person and survives a reload', () => {
+  let jar = '';
+  const doc = {
+    get cookie() {
+      return jar;
+    },
+    set cookie(value: string) {
+      jar = value;
+    },
+  };
+  assert.deepEqual(readPrefs(doc, false), DEFAULT_PREFS);
+  writePrefs(doc, false, { look: 'dark', menu_width: 'wide' });
+  assert.ok(jar.startsWith(`${PREFS_COOKIE}=`));
+  assert.deepEqual(readPrefs(doc, false), { look: 'dark', menu_width: 'wide' });
+
+  const value = serializePrefsValue({ look: 'light', menu_width: 'wide' });
+  assert.deepEqual(parsePrefsValue(value), { look: 'light', menu_width: 'wide' });
+  assert.deepEqual(parsePrefsValue('not-json'), DEFAULT_PREFS);
+  assert.deepEqual(prefsFromScreenPrefs({ look: 'light', menu_width: 'wide' }), { look: 'light', menu_width: 'wide' });
+  assert.deepEqual(prefsFromScreenPrefs({ look: 'night', menu_width: 'huge' }), DEFAULT_PREFS);
+  assert.deepEqual(mergePrefs(DEFAULT_PREFS, { menu_width: 'wide' }), { look: 'dark', menu_width: 'wide' });
+  assert.deepEqual(parseQueryPrefs('?look=light&menu=wide'), { look: 'light', menu_width: 'wide' });
+  assert.deepEqual(parseQueryPrefs('?look=blue&menu=x'), {});
+  assert.deepEqual(cookiePrefs(`other=1; ${PREFS_COOKIE}=${encodeURIComponent(value)}`), { look: 'light', menu_width: 'wide' });
+});
+
+// ---------------------------------------------------------------------------
+// F65-A3 — dark default, light chosen, and every colour from the token file.
+// ---------------------------------------------------------------------------
+
+const NAMED_COLOURS = [
+  'white', 'black', 'red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink', 'gray', 'grey',
+  'brown', 'navy', 'teal', 'maroon', 'olive', 'lime', 'aqua', 'fuchsia', 'silver', 'crimson',
+  'gold', 'amber', 'violet', 'indigo', 'cyan', 'magenta', 'beige', 'ivory', 'coral', 'salmon',
+  'tan', 'turquoise', 'lavender', 'plum',
+];
+
+function findColours(text: string): string[] {
+  const hits: string[] = [];
+  const hexRe = /#[0-9a-fA-F]{3,8}\b/g;
+  const fnRe = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\s*\(/g;
+  for (const match of text.matchAll(hexRe)) hits.push(`hex:${match[0]}`);
+  for (const match of text.matchAll(fnRe)) hits.push(`fn:${match[0]}`);
+  const declRe =
+    /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|fill|stroke|box-shadow|text-shadow)\s*:\s*([^;{}"'`]+)/g;
+  for (const match of text.matchAll(declRe)) {
+    const value = match[1].toLowerCase().replace(/var\([^)]*\)/g, '');
+    for (const colour of NAMED_COLOURS) {
+      if (new RegExp(`\\b${colour}\\b`).test(value)) {
+        hits.push(`named:${colour} in ${match[0].trim().slice(0, 60)}`);
+      }
+    }
+  }
+  return hits;
+}
+
+function colourScopeFiles(): string[] {
+  const files: string[] = [];
+  for (const file of walkFiles(srcDir)) {
+    if (resolve(file) === TOKEN_FILE) continue;
+    if (/\.(ts|tsx|css)$/.test(file)) files.push(file);
+  }
+  files.push(playwrightConfigFile);
+  for (const file of walkFiles(browserDir)) {
+    if (/\.(ts|tsx)$/.test(file)) files.push(file);
+  }
+  files.push(docsFile);
+  return files;
+}
+
+test('F65-A3: dark is the default, light can be chosen, and colours come only from the token file', () => {
+  assert.equal(DEFAULT_LOOK, 'dark');
+  assert.equal(DEFAULT_MENU_WIDTH, 'rail');
+  assert.deepEqual([...LOOKS], ['dark', 'light']);
+  assert.deepEqual([...MENU_WIDTHS], ['rail', 'wide']);
+  assert.equal(prefsFromScreenPrefs(null).look, 'dark');
+  assert.equal(prefsFromScreenPrefs({ look: 'light' }).look, 'light');
+
+  const tokenSource = readFileSync(TOKEN_FILE, 'utf8');
+  assert.ok(findColours(tokenSource).length > 0, 'the token file is where the colours live');
+  assert.ok(TOKEN_CSS.includes(`--fs-bg: ${COLOURS.dark.bg}`));
+  assert.ok(TOKEN_CSS.includes(`--fs-bg: ${COLOURS.light.bg}`));
+  assert.ok(TOKEN_CSS.includes(`--fs-accent: ${COLOURS.dark.accent}`));
+  assert.ok(TOKEN_CSS.includes('--fs-text-home: 32px'));
+  assert.ok(TOKEN_CSS.includes('--fs-text-body: 13px'));
+  assert.ok(TOKEN_CSS.includes('--fs-text-label: 11px'));
+  assert.ok(TOKEN_CSS.includes('--fs-row: 32px'));
+  assert.ok(TOKEN_CSS.includes('--fs-radius-small: 8px'));
+  assert.ok(TOKEN_CSS.includes('--fs-radius-panel: 12px'));
+  assert.ok(TOKEN_CSS.includes('--fs-menu-wide: 180px'));
+  assert.ok(TOKEN_CSS.includes('--fs-menu-rail: 44px'));
+  assert.ok(TOKEN_CSS.includes(':root[data-look="light"]'));
+  assert.equal(SPACING.sm, '8px');
+  assert.equal(SIZES.menuWide, '180px');
+  assert.equal(TYPE_SCALE.home, '32px');
+
+  const lightChoice = renderToStaticMarkup(
+    createElement(LookChoice, { value: 'light', onChange: () => {} }),
+  );
+  assert.match(lightChoice, /checked=""[^>]*value="light"|value="light"[^>]*checked/);
+  const darkChoice = renderToStaticMarkup(
+    createElement(LookChoice, { value: 'dark', onChange: () => {} }),
+  );
+  assert.match(darkChoice, /checked=""[^>]*value="dark"|value="dark"[^>]*checked/);
+  assert.ok(darkChoice.includes('Dark') && darkChoice.includes('Light'));
+
+  // The colour check, with a self-check that it catches planted colours.
+  assert.ok(findColours('const bad = "#123456";').length > 0);
+  assert.ok(findColours('.x { background: rgba(1, 2, 3, 0.4); }').length > 0);
+  assert.ok(findColours('.x { border-color: white; }').length > 0);
+  assert.deepEqual(findColours('.x { color: var(--fs-ink); white-space: nowrap; }'), []);
+
+  const files = colourScopeFiles();
+  assert.ok(files.length >= 10, 'scanned the app source, docs and browser test');
+  const hits: string[] = [];
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    for (const hit of findColours(text)) hits.push(`${relative(repoRoot, file)}: ${hit}`);
+  }
+  assert.deepEqual(hits, [], `colours written outside the token file: ${hits.join('; ')}`);
+});
+
+// ---------------------------------------------------------------------------
+// F65-A4 — at 390px the menu is a drawer, nothing scrolls sideways, and every
+// control is reachable by keyboard in reading order with a visible focus ring.
+// ---------------------------------------------------------------------------
+
+test('F65-A4: at 390 pixels the menu is a drawer and every control has a keyboard path and focus ring', () => {
+  assert.equal(PHONE_BREAKPOINT, 768);
+  assert.equal(isPhoneWidth(390), true);
+  assert.equal(isPhoneWidth(767), true);
+  assert.equal(isPhoneWidth(768), false);
+  assert.equal(isPhoneWidth(1280), false);
+
+  const css = readFileSync(join(srcDir, 'app/globals.css'), 'utf8');
+  assert.ok(css.includes('@media (max-width: 767px)'));
+  assert.ok(css.includes('.fs-drawer-button'));
+  assert.ok(css.includes('.fs-drawer-backdrop'));
+  assert.ok(css.includes('transform: translateX(-105%)'));
+  assert.ok(css.includes('visibility: hidden'));
+  assert.ok(css.includes(':focus-visible'));
+  assert.ok(css.includes('outline: 2px solid var(--fs-focus)'));
+  assert.ok(css.includes('.fs-phone-tabs'));
+  assert.ok(css.includes('prefers-reduced-motion'));
+
+  const phoneHtml = renderFrame({
+    pathname: '/',
+    phone: true,
+    session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'rail' } },
+  });
+  assert.ok(phoneHtml.includes('data-phone="true"'));
+  assert.ok(phoneHtml.includes('aria-label="Open menu"'));
+  assert.ok(phoneHtml.includes('aria-controls="fs-menu"'));
+  assert.ok(phoneHtml.includes('aria-expanded="false"'));
+  assert.ok(phoneHtml.includes('data-drawer="closed"'));
+  assert.ok(phoneHtml.includes('role="tablist"'));
+  assert.ok(phoneHtml.includes('>Page<'));
+  assert.ok(phoneHtml.includes('>Your agent<'));
+  // The closed drawer is hidden from keyboard and screen reader until opened.
+  assert.match(phoneHtml, /class="fs-menu-wrap"[^>]*aria-hidden="true"/);
+  assert.ok(!/tabindex="[1-9]/.test(phoneHtml), 'no positive tabindex breaks reading order');
+
+  const wideHtml = renderFrame({
+    pathname: '/',
+    phone: false,
+    session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'rail' } },
+  });
+  assert.ok(wideHtml.includes('data-phone="false"'));
+  assert.ok(!wideHtml.includes('role="tablist"'));
+});
+
+// ---------------------------------------------------------------------------
+// F65-A5 — the shell holds no campaign data, and no other product's name,
+// logo, icon file or sentence appears in the app's folders.
+// ---------------------------------------------------------------------------
+
+test('F65-A5: the page shell holds no campaign data and no other product appears in the app folders', () => {
+  const shellFiles = [
+    join(srcDir, 'app/layout.tsx'),
+    join(srcDir, 'app/not-found.tsx'),
+    join(srcDir, 'app/globals.css'),
+    join(srcDir, 'lib/nav.ts'),
+    join(srcDir, 'lib/parts.ts'),
+    ...walkFiles(join(srcDir, 'components/frame')),
+    ...walkFiles(join(srcDir, 'components/ui')),
+  ].filter((file) => /\.(ts|tsx|css)$/.test(file));
+  assert.ok(shellFiles.length >= 10);
+
+  const fetchFiles: string[] = [];
+  for (const file of shellFiles) {
+    const text = readFileSync(file, 'utf8');
+    assert.ok(!text.includes('tests/fixtures'), `${relative(repoRoot, file)} imports no fixture`);
+    assert.ok(!/\brun_demo|\bchat_demo|\bcompany_demo|\bapproval_demo/.test(text), `${relative(repoRoot, file)} holds no sample record`);
+    assert.ok(!text.includes('campaign_run_ids'), `${relative(repoRoot, file)} holds no campaign link data`);
+    if (text.includes('fetch(')) fetchFiles.push(relative(repoRoot, file));
+  }
+  assert.deepEqual(fetchFiles, ['apps/web/src/components/frame/AppFrameRouter.tsx'], 'the shell fetches only the session');
+  const routerText = readFileSync(join(srcDir, 'components/frame/AppFrameRouter.tsx'), 'utf8');
+  assert.ok(routerText.includes('fetch(SESSION_ROUTE'));
+  assert.equal(SESSION_ROUTE, '/api/session');
+
+  const emptyHtml = renderFrame({ session: null, pathname: '/', slots: undefined, children: undefined });
+  assert.ok(!emptyHtml.includes('aria-label="Main menu"'));
+  assert.ok(!emptyHtml.includes('run_demo') && !emptyHtml.includes('chat_demo') && !emptyHtml.includes('company_demo'));
+
+  const forbidden = [
+    'superfunnel',
+    'super funnel',
+    'gohighlevel',
+    'go high level',
+    'clickfunnels',
+    'click funnels',
+    'leadconnector',
+    'lead connector',
+    'unbounce',
+  ];
+  const hasForbidden = (text: string) => {
+    const lower = text.toLowerCase();
+    return forbidden.filter((word) => lower.includes(word));
+  };
+  assert.deepEqual(hasForbidden('This copies SuperFunnel exactly'), ['superfunnel']);
+  assert.deepEqual(hasForbidden('nothing here'), []);
+
+  const appFiles = [
+    ...walkFiles(srcDir),
+    docsFile,
+    playwrightConfigFile,
+    ...walkFiles(browserDir),
+  ];
+  const images: string[] = [];
+  for (const file of appFiles) {
+    if (/\.(png|jpe?g|gif|webp|ico|svg|bmp|avif)$/i.test(file)) images.push(relative(repoRoot, file));
+  }
+  assert.deepEqual(images, [], 'no icon or picture file of another product');
+  for (const file of appFiles) {
+    if (!/\.(ts|tsx|css|md|json)$/.test(file)) continue;
+    const text = readFileSync(file, 'utf8');
+    const found = hasForbidden(text);
+    assert.deepEqual(found, [], `${relative(repoRoot, file)} mentions another product: ${found.join(', ')}`);
+    assert.ok(!text.includes('/Volumes/'), `${relative(repoRoot, file)} has no volume path`);
+    assert.ok(!text.includes('/Users/'), `${relative(repoRoot, file)} has no home path`);
+  }
+  const brand = renderFrame({});
+  assert.ok(brand.includes('fs-brand-mark'), 'our own mark is drawn inline');
+  assert.ok(brand.includes('Funnel'));
+  assert.ok(brand.includes('Studio'));
+});
+
+// ---------------------------------------------------------------------------
+// F65-A6 — no library added; package.json is unchanged by this piece.
+// ---------------------------------------------------------------------------
+
+test('F65-A6: no library is added and every import is already in the scaffold', () => {
+  const pkg = JSON.parse(readFileSync(join(webRoot, 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+    dependencies: Record<string, string>;
+    devDependencies: Record<string, string>;
+  };
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), [
+    '@supabase/ssr',
+    '@supabase/supabase-js',
+    '@vercel/sandbox',
+    '@xyflow/react',
+    'framer-motion',
+    'lucide-react',
+    'next',
+    'react',
+    'react-dom',
+    'react-grid-layout',
+    'react-markdown',
+    'recharts',
+    'tailwindcss',
+    'zod',
+    'zustand',
+  ]);
+  assert.deepEqual(Object.keys(pkg.devDependencies).sort(), [
+    '@playwright/test',
+    '@types/node',
+    '@types/react',
+    '@types/react-dom',
+    'autoprefixer',
+    'postcss',
+    'tsx',
+    'typescript',
+  ]);
+  assert.equal(pkg.scripts.build, 'next build');
+  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --test tests/unit/*.test.ts');
+
+  const allowed = new Set([
+    'react',
+    'react-dom',
+    'next',
+    'lucide-react',
+    'zod',
+    '@playwright/test',
+    'node:test',
+    'node:assert/strict',
+    'node:fs',
+    'node:path',
+    'node:url',
+  ]);
+  const visited = [
+    ...walkFiles(join(srcDir, 'app')),
+    ...walkFiles(join(srcDir, 'components/frame')),
+    ...walkFiles(join(srcDir, 'components/ui')),
+    join(srcDir, 'lib/nav.ts'),
+    join(srcDir, 'lib/parts.ts'),
+    playwrightConfigFile,
+    browserSpecFile,
+  ].filter((file) => /\.(ts|tsx)$/.test(file));
+  for (const file of visited) {
+    const text = readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+      const spec = match[1];
+      if (spec.startsWith('.')) continue;
+      const bare = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
+      assert.ok(allowed.has(bare), `${relative(repoRoot, file)} imports ${spec} from the scaffold`);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// F65-A7 — inside a frame no cookie is set or read and every screen loads; as
+// a top page under 768px the phone layout is used; Back to Command Center shows
+// only for a company with a paired Command Center.
+// ---------------------------------------------------------------------------
+
+test('F65-A7: inside a frame no cookie is set or read and every screen still loads', () => {
+  let touched = false;
+  const trapDoc = {
+    get cookie(): string {
+      touched = true;
+      throw new Error('cookie read inside frame');
+    },
+    set cookie(_value: string) {
+      touched = true;
+      throw new Error('cookie write inside frame');
+    },
+  };
+  assert.deepEqual(readPrefs(trapDoc, true), DEFAULT_PREFS);
+  writePrefs(trapDoc, true, { look: 'light', menu_width: 'wide' });
+  assert.equal(touched, false, 'cookie object never touched inside a frame');
+
+  const planted = `fs_prefs=${encodeURIComponent(serializePrefsValue({ look: 'light', menu_width: 'wide' }))}`;
+  assert.deepEqual(prefsFromCookieHeader(planted, true), DEFAULT_PREFS);
+  assert.deepEqual(readPrefs({ cookie: planted }, true), DEFAULT_PREFS);
+  assert.deepEqual(prefsFromCookieHeader(planted, false), { look: 'light', menu_width: 'wide' });
+
+  const frameInit = sessionRequestInit(true);
+  assert.equal(frameInit.credentials, 'omit');
+  assert.equal((frameInit.headers as Record<string, string>)['x-fs-frame'], '1');
+  assert.equal((frameInit.headers as Record<string, string>).cookie, undefined);
+  const topInit = sessionRequestInit(false);
+  assert.equal(topInit.credentials, 'same-origin');
+  assert.equal((topInit.headers as Record<string, string>)['x-fs-frame'], '0');
+
+  const paths = [
+    '/',
+    '/c/chat_demo_1',
+    '/p/run_demo_1/parents',
+    '/q/quiz_demo_1',
+    '/brain',
+    '/results',
+    '/pages',
+    '/quizzes',
+    '/tests',
+    '/leads',
+    '/ads',
+    '/alerts',
+    '/ideas',
+    '/team',
+    '/settings',
+    '/help',
+  ];
+  for (const path of paths) {
+    const route = matchAppRoute(path);
+    assert.ok(route, `route ${path} matches a frame slot`);
+    const html = renderFrame({
+      pathname: path,
+      frame: true,
+      session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'rail' } },
+      slots: { [route.slot]: createElement('p', null, `Screen ${route.slot}`) },
+    });
+    assert.ok(html.includes('data-frame="true"'), `${path} draws inside a frame`);
+    assert.ok(html.includes('aria-label="Main menu"'), `${path} loads in the frame`);
+    assert.ok(html.includes(`Screen ${route.slot}`), `${path} shows its screen slot`);
+  }
+  const embed = splitEmbedPath('/embed/brain');
+  assert.deepEqual(embed, { path: '/brain', embed: true });
+  const embedHtml = renderFrame({ pathname: '/embed/brain', frame: true, slots: { 'screen:brain': createElement('p', null, 'Brain stand-in') } });
+  assert.ok(embedHtml.includes('Brain stand-in'));
+  assert.ok(embedHtml.includes('data-frame="true"'));
+
+  const unknown = renderFrame({ pathname: '/not-a-screen', frame: true, slots: undefined, children: undefined });
+  assert.ok(unknown.includes('Not found'));
+  assert.ok(unknown.includes('aria-label="Main menu"'));
+  assert.equal(normalizePath('/team/?x=1#y'), '/team');
+  assert.equal(normalizePath(''), '/');
+});
+
+test('F65-A7: phone layout under 768px and Back to Command Center only when paired', () => {
+  const phoneHtml = renderFrame({
+    pathname: '/',
+    phone: true,
+    frame: false,
+    session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'wide' } },
+  });
+  assert.ok(phoneHtml.includes('data-phone="true"'));
+  assert.ok(phoneHtml.includes('aria-label="Open menu"'));
+  assert.ok(phoneHtml.includes('data-frame="false"'));
+
+  const paired: FrameCompany = {
+    ...ON_COMPANY,
+    paired_command_center_url: 'https://command.example.com/funnel-studio',
+  };
+  assert.equal(hasPairedCommandCenter(paired), true);
+  assert.equal(hasPairedCommandCenter(ON_COMPANY), false);
+  assert.equal(hasPairedCommandCenter({ paired_command_center_url: 'not-a-link' }), false);
+  assert.equal(hasPairedCommandCenter({ paired_command_center_url: '' }), false);
+
+  const pairedHtml = renderFrame({ session: { company: paired } });
+  assert.ok(pairedHtml.includes('Back to Command Center'));
+  assert.ok(pairedHtml.includes('href="https://command.example.com/funnel-studio"'));
+
+  const unpairedHtml = renderFrame({ session: { company: ON_COMPANY } });
+  assert.ok(!unpairedHtml.includes('Back to Command Center'));
+  assert.ok(!unpairedHtml.includes('paired_command_center_url'));
+
+  const parsed = parseFrameSession({
+    company: paired,
+    prefs: { look: 'light', menu_width: 'wide' },
+    setup_done: 3,
+    alerts_dot: true,
+  });
+  assert.ok(parsed);
+  assert.equal(parsed?.company?.app_on, true);
+  assert.deepEqual(parsed?.prefs, { look: 'light', menu_width: 'wide' });
+  assert.equal(parsed?.frame, undefined);
+  assert.deepEqual(parseFrameSession('nope'), null);
+  assert.deepEqual(parseFrameSession({ company: null }), { company: null, frame: undefined });
+});
+
+// ---------------------------------------------------------------------------
+// F65-A8 — the one browser test reads the parts list and checks widths, looks,
+// both frames, sideways scrolling, keyboard reach and the focus ring.
+// ---------------------------------------------------------------------------
+
+test('F65-A8: the browser test and its config cover every part at 1280 and 390, dark and light, top and framed', () => {
+  assert.ok(existsSync(browserSpecFile), 'apps/web/tests/browser/funnel-studio.spec.ts exists');
+  assert.ok(existsSync(playwrightConfigFile), 'apps/web/playwright.config.ts exists');
+  const config = readFileSync(playwrightConfigFile, 'utf8');
+  assert.ok(config.includes('workers: 1'));
+  assert.ok(config.includes('fullyParallel: false'));
+  assert.ok(config.includes('headless: true'));
+  assert.ok(config.includes("testDir: './tests/browser'"));
+  assert.ok(config.includes('port: PORT'));
+
+  const spec = readFileSync(browserSpecFile, 'utf8');
+  assert.ok(spec.includes("from '../../src/lib/parts'"));
+  assert.ok(spec.includes('PARTS.filter(isPartAvailable)'));
+  assert.ok(spec.includes('const WIDTHS = [1280, 390]'));
+  assert.ok(spec.includes("const LOOKS = ['dark', 'light']"));
+  assert.ok(spec.includes("const MODES = ['top', 'frame']"));
+  assert.ok(spec.includes('scrollWidth'));
+  assert.ok(spec.includes('auditKeyboard'));
+  assert.ok(spec.includes(':focus-visible'));
+  assert.ok(spec.includes('focus ring'));
+  assert.ok(spec.includes('/api/session'));
+
+  assert.ok(PARTS.some((part) => part.screen === 'S0' && part.slot === 'frame' && part.path === '/'));
+  assert.ok(PARTS.some((part) => part.screen === 'S1' && part.slot === 'menu' && part.path === '/'));
+  assert.equal(PARTS.filter(isPartAvailable).length >= 2, true);
+  const temporaryParts: ScreenPart[] = [{ piece: 'F74', screen: 'S3', slot: 'screen:home', path: '/', label: 'Home', available: false }];
+  assert.equal(foldedSlots(temporaryParts).size, 0, 'an unavailable line is greyed');
+});

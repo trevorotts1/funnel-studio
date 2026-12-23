@@ -1,0 +1,370 @@
+import { test, expect, type Frame, type Page } from '@playwright/test';
+import { PARTS, isPartAvailable } from '../../src/lib/parts';
+
+// The phase's one browser test, first version (F65; completed by F93).
+// It reads apps/web/src/lib/parts.ts, so every screen folded in later is opened
+// with no edit to this file. One worker, one page at a time, stand-in data
+// only. It never runs on the build Mac: GitHub runs it at the marks and, on
+// the second Mac, ufa_browser.sh runs it through its own hidden Chrome.
+
+const STANDIN_COMPANY = {
+  company_id: 'company_demo',
+  company_name: 'Sample Bakery Co.',
+  app_on: true,
+  paired_command_center_url: null,
+  owner_label: 'Owner Demo',
+};
+
+const WIDTHS = [1280, 390] as const;
+const LOOKS = ['dark', 'light'] as const;
+const MODES = ['top', 'frame'] as const;
+
+type Look = (typeof LOOKS)[number];
+type Mode = (typeof MODES)[number];
+
+async function installStandIn(page: Page) {
+  await page.route('**/api/session', async (route) => {
+    const request = route.request();
+    const framed = request.headers()['x-fs-frame'] === '1';
+    const body = framed
+      ? {
+          company: STANDIN_COMPANY,
+          prefs: { look: 'dark', menu_width: 'rail' },
+          alerts_dot: false,
+          setup_done: 3,
+        }
+      : { company: STANDIN_COMPANY, alerts_dot: false, setup_done: 3 };
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+}
+
+function withLook(base: string, path: string, look: Look): string {
+  const separator = path.includes('?') ? '&' : '?';
+  return `${base}${path}${separator}look=${look}`;
+}
+
+async function openPart(
+  page: Page,
+  base: string,
+  path: string,
+  width: number,
+  look: Look,
+  mode: Mode,
+): Promise<Frame> {
+  await page.setViewportSize({ width, height: 800 });
+  await installStandIn(page);
+  const url = withLook(base, path, look);
+  if (mode === 'frame') {
+    await page.setContent(
+      `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${url}" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
+    );
+    const handle = await page.waitForSelector('#outer');
+    const frame = await handle.contentFrame();
+    if (!frame) throw new Error('the stand-in outer frame did not load');
+    return frame;
+  }
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  return page.mainFrame();
+}
+
+async function waitReady(frame: Frame, width: number, look: Look, mode: Mode) {
+  const phone = width < 768;
+  await frame.waitForSelector('.fs-app', { state: 'attached', timeout: 45_000 });
+  await frame.waitForFunction(
+    (expected) => {
+      const app = document.querySelector('.fs-app');
+      return (
+        !!app &&
+        app.getAttribute('data-gate') === 'ok' &&
+        app.getAttribute('data-phone') === expected.phone &&
+        app.getAttribute('data-look') === expected.look &&
+        app.getAttribute('data-frame') === expected.frame
+      );
+    },
+    { phone: String(phone), look, frame: mode === 'frame' ? 'true' : 'false' },
+    { timeout: 30_000 },
+  );
+  await frame.waitForSelector('nav[aria-label="Main menu"]', { state: 'attached' });
+}
+
+async function expectNoSidewaysScroll(frame: Frame, where: string) {
+  const size = await frame.evaluate(() => {
+    const doc = document.documentElement;
+    const body = document.body;
+    return {
+      scrollWidth: Math.max(doc.scrollWidth, body ? body.scrollWidth : 0),
+      clientWidth: doc.clientWidth,
+    };
+  });
+  expect(size.scrollWidth, `nothing scrolls sideways (${where})`).toBeLessThanOrEqual(size.clientWidth + 1);
+}
+
+type FocusedControl = {
+  idx: number;
+  tag: string;
+  name: string;
+  ring: boolean;
+  focusVisible: boolean;
+};
+
+async function inspectFocus(frame: Frame): Promise<FocusedControl | null> {
+  return frame.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || !el.dataset.fsAuditIndex) return null;
+    const style = window.getComputedStyle(el);
+    const width = parseFloat(style.outlineWidth || '0');
+    const colour = style.outlineColor;
+    const ring =
+      style.outlineStyle !== 'none' &&
+      width > 0 &&
+      Boolean(colour) &&
+      colour !== 'transparent' &&
+      !colour.endsWith(', 0)');
+    return {
+      idx: Number(el.dataset.fsAuditIndex),
+      tag: el.tagName.toLowerCase(),
+      name: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 40),
+      ring,
+      focusVisible: el.matches(':focus-visible'),
+    };
+  });
+}
+
+// Every visible control must be reachable by Tab, in reading order, with a
+// visible focus ring.
+async function auditKeyboard(
+  page: Page,
+  frame: Frame,
+  options: { within?: string; fromCurrent?: boolean } = {},
+) {
+  const expected = await frame.evaluate((within) => {
+    document.querySelectorAll('[data-fs-audit-index]').forEach((el) => {
+      delete (el as HTMLElement).dataset.fsAuditIndex;
+    });
+    const root: ParentNode = within ? (document.querySelector(within) ?? document) : document;
+    const selector =
+      'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="tab"]';
+    const out: Array<{ idx: number; tag: string; name: string; tabIndex: number }> = [];
+    let idx = 0;
+    for (const node of Array.from(root.querySelectorAll<HTMLElement>(selector))) {
+      if ((node as HTMLButtonElement).disabled) continue;
+      if (node.closest('[hidden]')) continue;
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      node.dataset.fsAuditIndex = String(idx);
+      out.push({
+        idx,
+        tag: node.tagName.toLowerCase(),
+        name: (node.getAttribute('aria-label') || node.textContent || '').trim().slice(0, 40),
+        tabIndex: node.tabIndex,
+      });
+      idx += 1;
+    }
+    return out;
+  }, options.within ?? null);
+
+  expect(expected.length, 'visible controls to audit').toBeGreaterThan(0);
+  for (const item of expected) {
+    expect(item.tabIndex, `control "${item.name}" is reachable by keyboard`).toBeGreaterThanOrEqual(0);
+  }
+
+  if (!options.fromCurrent) {
+    await frame.locator('body').click({ position: { x: 2, y: 2 } });
+    await frame.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== document.body) active.blur();
+    });
+  }
+
+  const order: number[] = [];
+  const limit = expected.length * 2 + 8;
+  for (let step = 0; step < limit && order.length < expected.length; step += 1) {
+    const current = await inspectFocus(frame);
+    if (current && !order.includes(current.idx)) {
+      expect(current.ring, `focus ring on "${current.name}"`).toBe(true);
+      expect(current.focusVisible, `:focus-visible on "${current.name}"`).toBe(true);
+      order.push(current.idx);
+    }
+    if (order.length >= expected.length) break;
+    await page.keyboard.press('Tab');
+  }
+  expect(order, 'controls reached by Tab in reading order').toEqual(expected.map((item) => item.idx));
+}
+
+for (const part of PARTS.filter(isPartAvailable)) {
+  for (const width of WIDTHS) {
+    for (const look of LOOKS) {
+      for (const mode of MODES) {
+        test(`${part.screen} ${part.label}: ${width}px ${look} ${mode}`, async ({ page, baseURL }) => {
+          const base = baseURL ?? 'http://127.0.0.1:3100';
+          const frame = await openPart(page, base, part.path, width, look, mode);
+          await waitReady(frame, width, look, mode);
+          const phone = width < 768;
+
+          const gate = await frame.evaluate(() => {
+            const app = document.querySelector('.fs-app');
+            return {
+              look: app?.getAttribute('data-look'),
+              phone: app?.getAttribute('data-phone'),
+              frame: app?.getAttribute('data-frame'),
+              drawer: app?.getAttribute('data-drawer'),
+            };
+          });
+          expect(gate.look).toBe(look);
+          expect(gate.phone).toBe(String(phone));
+          expect(gate.frame).toBe(mode === 'frame' ? 'true' : 'false');
+          expect(gate.drawer).toBe('closed');
+
+          if (mode === 'frame') {
+            const cookies = await page.context().cookies();
+            expect(cookies.some((cookie) => cookie.name === 'fs_prefs'), 'no cookie set inside a frame').toBe(false);
+          }
+
+          const menuVisible = await frame.locator('nav[aria-label="Main menu"]').isVisible();
+          const drawerVisible = await frame.locator('.fs-drawer-button').isVisible();
+          if (phone) {
+            expect(menuVisible, 'the menu is a drawer at phone width').toBe(false);
+            expect(drawerVisible, 'one button opens the drawer').toBe(true);
+          } else {
+            expect(menuVisible, 'the menu is visible on a wide screen').toBe(true);
+            expect(drawerVisible, 'no drawer button on a wide screen').toBe(false);
+          }
+
+          await expectNoSidewaysScroll(frame, 'initial');
+          await auditKeyboard(page, frame);
+
+          if (phone) {
+            const agentTab = frame.locator('[role="tab"]', { hasText: 'Your agent' });
+            if ((await agentTab.count()) > 0) {
+              await agentTab.focus();
+              await page.keyboard.press('Enter');
+              await frame.waitForSelector('#fs-panel-agent:not([hidden])');
+              expect(await frame.locator('#fs-panel-agent').isVisible(), 'the agent tab opens the agent column').toBe(true);
+              await expectNoSidewaysScroll(frame, 'agent tab');
+              const pageTab = frame.locator('[role="tab"]', { hasText: 'Page' });
+              await pageTab.focus();
+              await page.keyboard.press('Enter');
+              await frame.waitForSelector('#fs-panel-screen:not([hidden])');
+            }
+
+            const drawerButton = frame.locator('.fs-drawer-button');
+            await drawerButton.focus();
+            await page.keyboard.press('Enter');
+            await frame.waitForSelector('.fs-app[data-drawer="open"]');
+            expect(await frame.locator('nav[aria-label="Main menu"]').isVisible(), 'the drawer opens').toBe(true);
+            await expectNoSidewaysScroll(frame, 'drawer open');
+            await auditKeyboard(page, frame, { within: '#fs-menu', fromCurrent: true });
+            await page.keyboard.press('Escape');
+            await frame.waitForSelector('.fs-app[data-drawer="closed"]');
+            expect(await frame.locator('nav[aria-label="Main menu"]').isVisible(), 'Escape closes the drawer').toBe(false);
+            const returned = await frame.evaluate(() =>
+              Boolean((document.activeElement as HTMLElement | null)?.classList.contains('fs-drawer-button')),
+            );
+            expect(returned, 'focus returns to the drawer button').toBe(true);
+          }
+        });
+      }
+    }
+  }
+}
+
+test('F65-A2/A3: dark is the default, light can be chosen, and menu width survives a reload', async ({
+  page,
+  baseURL,
+}) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installStandIn(page);
+
+  await page.goto(`${base}/?look=dark`, { waitUntil: 'domcontentloaded' });
+  await waitReady(page.mainFrame(), 1280, 'dark', 'top');
+  expect(await page.locator('.fs-app').getAttribute('data-menu-width')).toBe('rail');
+
+  await page.getByRole('button', { name: 'Widen menu' }).click();
+  await page.waitForFunction(() => document.querySelector('.fs-app')?.getAttribute('data-menu-width') === 'wide');
+  expect(await page.locator('nav[aria-label="Main menu"]').getAttribute('class')).toContain('fs-menu-wide');
+
+  const cookies = await page.context().cookies();
+  expect(cookies.some((cookie) => cookie.name === 'fs_prefs'), 'one first-party cookie remembers the choice').toBe(true);
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.fs-app')?.getAttribute('data-gate') === 'ok' &&
+      document.querySelector('.fs-app')?.getAttribute('data-menu-width') === 'wide',
+  );
+  expect(await page.locator('nav[aria-label="Main menu"]').getAttribute('class')).toContain('fs-menu-wide');
+
+  await page.goto(`${base}/?look=light`, { waitUntil: 'domcontentloaded' });
+  await waitReady(page.mainFrame(), 1280, 'light', 'top');
+  expect(await page.locator('.fs-app').getAttribute('data-look')).toBe('light');
+});
+
+test('F65-A7: inside a frame the prefs cookie is neither read nor set', async ({ page, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.context().addCookies([
+    {
+      name: 'fs_prefs',
+      value: encodeURIComponent(JSON.stringify({ look: 'light', menu_width: 'wide' })),
+      url: base,
+    },
+  ]);
+  let sessionHeaders: Record<string, string> = {};
+  await page.route('**/api/session', async (route) => {
+    const request = route.request();
+    if (request.headers()['x-fs-frame'] === '1') sessionHeaders = request.headers();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        company: STANDIN_COMPANY,
+        prefs: { look: 'dark', menu_width: 'rail' },
+        setup_done: 3,
+      }),
+    });
+  });
+
+  await page.setContent(
+    `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${base}/" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
+  );
+  const handle = await page.waitForSelector('#outer');
+  const frame = await handle.contentFrame();
+  if (!frame) throw new Error('the stand-in outer frame did not load');
+  await waitReady(frame, 1280, 'dark', 'frame');
+
+  expect(await frame.locator('.fs-app').getAttribute('data-menu-width'), 'the cookie is not read in a frame').toBe('rail');
+  expect(sessionHeaders['x-fs-frame']).toBe('1');
+  expect(sessionHeaders.cookie, 'the framed session request carries no cookie').toBeUndefined();
+  const cookies = await page.context().cookies();
+  expect(cookies.filter((cookie) => cookie.name === 'fs_prefs').length, 'no cookie is set in a frame').toBe(1);
+});
+
+test('F65-A1: a company whose app is off sees the one screen; other addresses answer not found', async ({
+  page,
+  baseURL,
+}) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/session', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ company: { ...STANDIN_COMPANY, app_on: false } }),
+    });
+  });
+
+  await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.fs-app[data-gate="off"]');
+  await expect(page.locator('.fs-off-message')).toHaveText('Funnel Studio is not turned on for your company yet.');
+  await expect(page.locator('nav[aria-label="Main menu"]')).toHaveCount(0);
+  await expect(page.locator('.fs-account')).toHaveCount(0);
+
+  await page.goto(`${base}/team`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.fs-app[data-gate="not-found"]');
+  await expect(page.getByRole('heading', { name: 'Not found' })).toBeVisible();
+  await expect(page.locator('.fs-off-message')).toHaveCount(0);
+  await expect(page.locator('nav[aria-label="Main menu"]')).toHaveCount(0);
+});
