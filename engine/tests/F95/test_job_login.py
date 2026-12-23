@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -122,8 +123,8 @@ class TestJobLogin(unittest.TestCase):
             job.execute("SELECT set_config(%s, %s, false)", (setting, self.b))
         job.execute("SELECT set_config('request.jwt.claims', %s, false)", ('{"app_metadata": {"company_id": "%s"}}' % self.b,))
         self.assertEqual(self.seen(job)[0], {self.a})
-        job.execute("SET ROLE job_worker")  # the group it is in: still the same login
-        self.assertEqual(self.seen(job)[0], {self.a})
+        job.execute("SET ROLE job_worker")  # the group it is in: no rule names it, so it sees nothing
+        self.assertEqual(self.seen(job)[0], set())
         job.execute("RESET ROLE")
         for role in ("worker", "service_role", "authenticated", "job_files", "postgres", other.name):
             self.refused(job, f"SET ROLE {role}")
@@ -134,7 +135,7 @@ class TestJobLogin(unittest.TestCase):
             "SELECT public.app_close_job_logins(NULL)", "SELECT public.worker_set_company(NULL)", "SELECT public.app_engine_walls()",
             "SELECT * FROM public.jobs", "SELECT * FROM public.companies", "SELECT rolpassword FROM pg_authid",
             "UPDATE ufa.store_meta SET meta_value = 'x'", "ALTER TABLE ufa.events DISABLE ROW LEVEL SECURITY",
-            "DROP POLICY engine_job_company ON ufa.events", "CREATE TABLE ufa.x (x int)", "CREATE TABLE public.x (x int)",
+            f"DROP POLICY {login.name} ON ufa.events", "CREATE TABLE ufa.x (x int)", "CREATE TABLE public.x (x int)",
             f"ALTER ROLE {login.name} VALID UNTIL 'infinity'", f"ALTER ROLE {login.name} BYPASSRLS",
         ):
             self.refused(job, sql)
@@ -145,6 +146,34 @@ class TestJobLogin(unittest.TestCase):
                               "AND has_function_privilege(oid, 'EXECUTE')").fetchall()
         self.assertEqual(allowed, [("job_company_id",)])
         self.assertEqual(self.seen(job)[0], {self.a})
+
+    def test_it_cannot_take_the_rules_of_other_logins_away(self):
+        jobs = {company: self.connect(open_login(ADMIN_DSN, self.jobs[company])) for company in (self.a, self.b)}
+        jobs[self.a].execute("DROP OWNED BY job_worker")
+        jobs[self.a].execute("SET ROLE job_worker")
+        jobs[self.a].execute("DROP OWNED BY job_worker")
+        jobs[self.a].execute("RESET ROLE")
+        after = [*jobs.items(), *((company, self.connect(open_login(ADMIN_DSN, self.jobs[company]))) for company in jobs)]
+        for number, (company, job) in enumerate(after):
+            with self.subTest(login=number):
+                self.assertEqual(self.seen(job)[0], {company})
+                job.execute(EVENT, (company, f"event-after-{number}", "mine"))
+                job.execute(APPROVAL, (company, f"approval-after-{number}"))
+
+    def test_opening_and_closing_one_never_breaks_an_engine_transaction_half_way(self):
+        login = open_login(ADMIN_DSN, self.jobs[self.a])
+        other = self.connect(open_login(ADMIN_DSN, self.jobs[self.b]))
+        for work in (lambda: open_login(ADMIN_DSN, self.jobs[self.a]), lambda: self.close(login.name)):
+            with ThreadPoolExecutor(1) as pool:
+                with other.transaction():
+                    other.execute("SELECT 1 FROM ufa.records")  # the last table first, so waiting in table order would deadlock
+                    waiting = pool.submit(work)
+                    time.sleep(0.5)
+                    other.execute("SET LOCAL lock_timeout = '500ms'")
+                    other.execute("UPDATE ufa.events SET text = 'half way'")
+                    self.assertFalse(waiting.done())
+                waiting.result(timeout=10)
+        self.assertNotIn(login.name, self.logins())
 
     def test_only_the_keeper_opens_one_and_only_for_a_running_heavy_job(self):
         ask = "SELECT public.app_open_job_login(%s, %s, %s, %s)"

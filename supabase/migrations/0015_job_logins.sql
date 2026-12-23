@@ -54,22 +54,35 @@ as $$
 $$;
 
 -- Like the worker, a job reads its company's approvals and may ask for one,
--- and never writes a decision.
-do $$
-begin
-  if not exists (
-    select 1 from pg_policies
-    where schemaname = 'public' and tablename = 'approvals' and policyname = 'approvals_job_read'
-  ) then
-    create policy approvals_job_read on public.approvals for select to job_worker
-      using (company_id = (select public.job_company_id()));
-    create policy approvals_job_ask on public.approvals for insert to job_worker
-      with check (company_id = (select public.job_company_id()) and status = 'pending' and decided_by is null and decided_at is null and decided_in is null);
-  end if;
-end
-$$;
+-- and never writes a decision. The row rules come with each login, below.
 grant select, insert on public.approvals to job_worker;
 grant select on public.approval_queue to job_worker;
+
+-- Making or removing a row rule locks its table. This takes all of those tables
+-- at once and holds none while it waits, so it never blocks an engine's own
+-- transaction half way.
+create or replace function job_private.lock_walled_tables()
+returns void
+language plpgsql
+set search_path = pg_catalog, pg_temp
+as $$
+declare
+  v_tables text;
+begin
+  select string_agg(format('%I.%I', c.relnamespace::regnamespace::text, c.relname), ', ') into v_tables
+  from pg_class c
+  where c.oid = 'public.approvals'::regclass or (c.relnamespace = 'ufa'::regnamespace and c.relkind = 'r');
+  for v_try in 1..40 loop
+    begin
+      execute format('lock table %s in access exclusive mode nowait', v_tables);
+      return;
+    exception when lock_not_available then
+      perform pg_sleep(0.05);
+    end;
+  end loop;
+  raise exception 'the tables of the job logins are busy';
+end
+$$;
 
 -- One login for one running heavy job. The company comes from the job's row,
 -- never from the caller. The caller sends a SCRAM verifier, not the password,
@@ -106,8 +119,22 @@ begin
     raise exception 'that job is not running';
   end if;
 
-  -- The engine makes its tables after the migrations, so a table gets its job
-  -- rule here, the first time a job needs it.
+  execute format(
+    'create role %I login nosuperuser nocreatedb nocreaterole nobypassrls password %L valid until %L in role job_worker',
+    v_role, p_verifier, v_ends_at
+  );
+
+  -- The rules name this one login, never the group: a member of a group may
+  -- DROP OWNED BY the group, which would take every company's rules away.
+  perform job_private.lock_walled_tables();
+  execute format(
+    'create policy %I on public.approvals for select to %I using (company_id = (select public.job_company_id()))',
+    v_role || '_read', v_role
+  );
+  execute format(
+    'create policy %I on public.approvals for insert to %I with check (company_id = (select public.job_company_id()) and status = ''pending'' and decided_by is null and decided_at is null and decided_in is null)',
+    v_role || '_ask', v_role
+  );
   for v_table in
     select c.relname, exists (
       select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'client_id' and not a.attisdropped
@@ -116,25 +143,16 @@ begin
     where c.relnamespace = 'ufa'::regnamespace and c.relkind = 'r'
   loop
     if v_table.walled then
-      if not exists (
-        select 1 from pg_policies
-        where schemaname = 'ufa' and tablename = v_table.relname and policyname = 'engine_job_company'
-      ) then
-        execute format(
-          'create policy engine_job_company on ufa.%I for all to job_worker using (client_id = (select public.job_company_id())::text) with check (client_id = (select public.job_company_id())::text)',
-          v_table.relname
-        );
-        execute format('grant select, insert, update, delete on ufa.%I to job_worker', v_table.relname);
-      end if;
+      execute format(
+        'create policy %I on ufa.%I for all to %I using (client_id = (select public.job_company_id())::text) with check (client_id = (select public.job_company_id())::text)',
+        v_role, v_table.relname, v_role
+      );
+      execute format('grant select, insert, update, delete on ufa.%I to job_worker', v_table.relname);
     elsif v_table.relname = 'store_meta' then
       grant select on ufa.store_meta to job_worker; -- the engine's version stamp: no company's data
     end if;
   end loop;
 
-  execute format(
-    'create role %I login nosuperuser nocreatedb nocreaterole nobypassrls password %L valid until %L in role job_worker',
-    v_role, p_verifier, v_ends_at
-  );
   -- The pooler may give every transaction another connection, so a SET search_path of the engine does not hold.
   execute format('alter role %I set search_path = ufa, public', v_role);
   return v_role;
@@ -165,6 +183,7 @@ begin
       execute format('alter role %I nologin', v_role);
       perform pg_terminate_backend(pid, 5000) from pg_stat_activity where usename = v_role;
       execute format('grant %I to current_user', v_role); -- drop owned asks for it
+      perform job_private.lock_walled_tables();
       execute format('drop owned by %I', v_role);
       execute format('drop role %I', v_role);
       v_gone := v_gone + 1;
