@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useEffect, useReducer, type ReactNode } from 'react';
+import { useEffect, useReducer, useState, type ReactNode } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import {
   BACK_TO_STARTERS_LABEL,
@@ -49,6 +49,8 @@ export type AdPickerProps = {
 
 export type HomeScreenProps = {
   has_campaign?: boolean;
+  // Asked in the browser when the server page could not tell.
+  load_has_campaign?: () => Promise<boolean>;
   working_mode?: WorkingMode;
   campaign_run_id?: string | null;
   model_connections?: readonly ModelConnection[];
@@ -205,6 +207,7 @@ function WayCard({
 
 export function HomeScreen({
   has_campaign = false,
+  load_has_campaign,
   working_mode = 'do_it_for_me',
   campaign_run_id = null,
   model_connections = [],
@@ -229,6 +232,21 @@ export function HomeScreen({
   const starter = selectedStarter(state);
   const pageStarters = startersOnPage(state.page);
   const connectionsReady = brainFolded();
+  const [campaignFound, setCampaignFound] = useState(false);
+
+  useEffect(() => {
+    if (has_campaign || !load_has_campaign) return;
+    let mounted = true;
+    load_has_campaign().then(
+      (found) => {
+        if (mounted) setCampaignFound(found);
+      },
+      () => {}, // a failed read keeps the first-campaign line
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [has_campaign, load_has_campaign]);
 
   useEffect(() => {
     if (state.strip_dismissed) return;
@@ -247,7 +265,7 @@ export function HomeScreen({
     ? ad_picker({
         open: state.ad_picker_open,
         onClose: () => dispatch({ type: 'close_ad_picker' }),
-        onPick: (choice) => dispatch({ type: 'pick_ad', name: choice.name }),
+        onPick: (choice) => dispatch({ type: 'pick_ad', name: choice.name, ad_id: choice.ad_id }),
       })
     : null;
 
@@ -264,6 +282,7 @@ export function HomeScreen({
         onValueChange={(text) => dispatch({ type: 'edit_text', text })}
         tag={starter ? { label: starter.title, onRemove: () => dispatch({ type: 'remove_tag' }) } : null}
         ad_name={state.ad_name}
+        ad_id={state.ad_id}
         onRemoveAd={() => dispatch({ type: 'remove_ad' })}
         model_connections={model_connections}
         linked_tools={linked_tools}
@@ -294,7 +313,7 @@ export function HomeScreen({
         {adPickerNode}
       </div>
 
-      {has_campaign ? null : <p className="fs-home-first-campaign">{FIRST_CAMPAIGN_LINE}</p>}
+      {has_campaign || campaignFound ? null : <p className="fs-home-first-campaign">{FIRST_CAMPAIGN_LINE}</p>}
 
       <section className="fs-home-starters" aria-label="Starters">
         <header className="fs-home-starters-head">
