@@ -19,6 +19,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -204,12 +205,12 @@ class Engine(unittest.TestCase):
             kind="page_revision", record_id=f"{run_id}:solo:A", revision=1, body=body))
         return f"{run_id}:solo:A"
 
-    def engine_command(self, run_id, action, inputs, page, key):
+    def engine_command(self, run_id, action, inputs, target_id, key, kind="page"):
         from ufa.core.contracts import records
         return records.new("command", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id,
                            command_id=f"command-{key}", request_key=key, source_channel="command_line",
                            principal={"kind": "owner", "id": "owner-1"}, binding_id="binding-a", action=action,
-                           target={"kind": "page", "id": page}, expected_revision=1, inputs=inputs, approval_refs=[],
+                           target={"kind": kind, "id": target_id}, expected_revision=1, inputs=inputs, approval_refs=[],
                            origin={"door": "app", "ref": f"studio:{self.chat}"})
 
     def test_make_me_a_page_runs_the_engine_and_the_same_turn_again_runs_nothing(self):
@@ -266,20 +267,129 @@ class Engine(unittest.TestCase):
         outcome = self.turn("turn-2", "check my page")[1]
         self.assertEqual((outcome["state"], bool(outcome["long_job_id"])), ("done", True), outcome)
 
-        # The sandbox: the run folder is the working folder, and the engine's own run entry answers on the cloud store.
+        done, answer = self.sandbox(run_id, jobs[0][5]["command"])  # this pack has no Skill 71, and the engine says so in its own Result
+        self.assertEqual((done.returncode, answer["action"], answer["failure_code"]), (4, "page.check", "missing_prerequisite"), done.stderr)
+
+    def test_a_yes_the_owner_gave_is_carried_out_in_the_sandbox(self):
+        run_id = self.start()
+        page = self.approved_page(run_id)
+        soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        request = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": page, "revision": 1}, "plan": "Put the page live.",
+                   "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "The page can be put back."}
+        asked = self.ask(self.engine_command(run_id, "approval.ask", {"request": request}, page, "ask-1"))
+        self.assertEqual((asked["state"], asked["details"].get("status")), ("done", "pending"), asked)
+        approval_id = asked["details"]["approval_id"]
+        act = self.engine_command(run_id, "approval.act", {"approval_id": approval_id}, run_id, "act-1", kind="campaign")
+        self.assertEqual(self.ask({**act, "command_id": "command-early", "request_key": "early"})["failure_code"], "not_authorized")
+        self.sql("UPDATE public.approvals SET status = 'approved', decided_by = %s::jsonb, decided_at = now(), decided_in = 'app' "
+                 "WHERE company_id = %s AND approval_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company, approval_id)
+
+        for _ in range(2):
+            result = self.ask(act)
+            self.assertEqual(result["state"], "running", result)
+        jobs = self.heavy_jobs()
+        self.assertEqual([job[0] for job in jobs], [result["details"]["job_id"]])
+        self.assertEqual([key for key, state in self.commands() if state is None], [])
+
+        done, answer = self.sandbox(run_id, jobs[0][1]["command"])
+        self.assertEqual((answer["action"], answer["state"]), ("approval.act", "refused"), done.stderr)  # this pack has no Skill 6
+        self.assertEqual(answer["message"], "Skill 6's publish gate refused: Skill 6 is not on this machine.")
+
+    def test_only_the_rows_the_command_began_itself_are_taken_back(self):
+        run_id = self.start()
+        page = self.save_page(run_id)
+        dispatcher = self.command.make_dispatcher(company_id=self.company)
+        from ufa.core.contracts import tables
+        inputs = {"page_key": "solo", "version": "A", "revision": 1, "with_look": False, "look_only": False}
+        other = self.engine_command(run_id, "page.check", inputs, page, "someone-else")
+        self.assertIsNone(self.store.begin_command(other))  # another request that is still at work
+        dispatcher.hand_over(self.company, run_id, next(iter(tables.steps())), "page.check", inputs, doer="agent")
+
+        result = self.ask(self.engine_command(run_id, "campaign.go", {}, run_id, "go-1", kind="campaign"))
+        self.assertEqual(result["state"], "running", result)
+        self.assertEqual([key for key, state in self.commands() if state is None], ["someone-else"])
+        self.assertEqual([(job["state"], job["runner"]) for job in self.store.jobs(self.company, run_id)], [("queued", None)])
+
+        done, answer = self.sandbox(run_id, self.heavy_jobs()[0][1]["command"])
+        self.assertEqual((answer["action"], answer["failure_code"]), ("campaign.go", "missing_prerequisite"), done.stderr)
+
+    def test_the_write_gate_reads_the_cloud_yes(self):
+        from ufa.core.contracts.interfaces import NotAuthorized
+        run_id = self.start()
+        soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        request = {"kind": "automation_write", "action": "form.build", "object": {"kind": "form", "id": "form-1"}, "plan": "Build the form.",
+                   "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "The form can be taken away."}
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in) "
+                 "VALUES (%s, 'apr_form', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app')",
+                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}))
+        gate = self.command.make_dispatcher(company_id=self.company).engine.authority.approvals
+        yes = gate.read_for_write_gate(self.company, run_id, "apr_form")
+        self.assertEqual((yes["approval_id"], yes["action"], yes["object_key"], len(yes["plan_sha256"])), ("apr_form", "form.build", "form-1", 64))
+        for wrong in ((self.company, "run-other", "apr_form"), (self.company, run_id, "apr_none")):
+            with self.assertRaises(NotAuthorized):
+                gate.read_for_write_gate(*wrong)
+
+    def test_the_keepers_tick_runs_the_timed_work_of_one_company(self):
+        self.start()
+        first, self.company = self.company, str(uuid.uuid4())
+        self.assertEqual(self.tick(self.company), {"ok": True, "summary": None})  # nothing connected yet, so nothing is due
+        self.sql("INSERT INTO public.companies (company_id, company_name) VALUES (%s, 'Second Company')", self.company)
+        self.store = self.command.make_dispatcher(company_id=self.company).store
+        from ufa.core.contracts import contract_tests
+        self.store.put("binding", contract_tests.example("binding", client_id=self.company))
+        run_id = self.start()
+
+        def kept(company):
+            return self.sql("SELECT (SELECT count(*) FROM ufa.records WHERE client_id = %s), (SELECT count(*) FROM ufa.events WHERE client_id = %s)",
+                            company, company)
+        untouched = kept(first)
+        self.assertEqual(self.tick(self.company)["ok"], True)  # the first tick makes the schedule
+        self.sql("UPDATE ufa.records SET text = regexp_replace(text, '(\"next_due_at\": ?\")[^\"]*', '\\12020-01-01T00:00:00Z', 'g') "
+                 "WHERE client_id = %s AND kind = 'schedule'", self.company)
+        ran = self.tick(self.company)["summary"]["ran"]
+        self.assertTrue(any(line.startswith(f"health_check {run_id}: ") and "failed" not in line for line in ran), ran)
+        self.assertEqual(kept(first), untouched)
+        self.assertEqual(self.heavy_jobs(), [])
+
+    def tick(self, company):
+        status, answer = post(self.address, {"op": "command", "company_id": company, "command": {
+            "client_id": company, "action": "engine.tick", "inputs": {"period_key": "2026-12-23"}}})
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    def ask(self, command):
+        status, result = post(self.address, {"op": "command", "company_id": self.company, "command": command})
+        self.assertEqual(status, 200, result)
+        return result
+
+    def heavy_jobs(self):
+        return self.sql("SELECT id::text, payload FROM public.jobs WHERE company_id = %s AND kind = 'heavy' ORDER BY created_at", self.company)
+
+    def approved_page(self, run_id):
+        """The saved page as Skill 6 leaves it once it is installed and its look has passed."""
+        from ufa.core.contracts import contract_tests, records
+        page = self.save_page(run_id)
+        self.store.put("skill06_current", records.new(
+            "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="skill06_current",
+            record_id=page, revision=1, body={"page_key": "solo", "version": "A", "page_revision": 1, "page_id": "page-1", "funnel_name": "Solo",
+                                              "preview_address": "https://www.example.com/solo", "blocks": [{"receipt": "receipts/one.json"}],
+                                              "order_ok": True, "look_passed": True}))
+        self.store.put("destination", contract_tests.example("destination", client_id=self.company, run_id=run_id))
+        return page
+
+    def sandbox(self, run_id, argv):
+        """The run folder is the working folder, and the engine's own run entry answers on the cloud store."""
+        self.assertEqual(argv[:3], ["python3", "-m", "engine.host.compose"])
         with tempfile.TemporaryDirectory() as folder:
             for (company, run, path), content in self.files.kept.items():
                 if (company, run) == (self.company, run_id):
                     (Path(folder) / path).parent.mkdir(parents=True, exist_ok=True)
                     (Path(folder) / path).write_bytes(content)
             engine = self.root / "apps/web/api/_engine"
-            argv = jobs[0][5]["command"]
-            self.assertEqual(argv[:3], ["python3", "-m", "engine.host.compose"])
             done = subprocess.run([sys.executable, *argv[1:]], cwd=folder, capture_output=True, text=True, timeout=120, env={
                 **os.environ, "PYTHONPATH": os.pathsep.join([str(engine), os.environ.get("PYTHONPATH", "")]),
                 "UFA_PACK_ROOT": str(engine / "pack")})
-        answer = json.loads(done.stdout)  # this pack has no Skill 71, and the engine says so in its own Result
-        self.assertEqual((done.returncode, answer["action"], answer["failure_code"]), (4, "page.check", "missing_prerequisite"), done.stderr)
+        return done, json.loads(done.stdout)
 
     def test_records_and_emit(self):
         run_id = self.start()
