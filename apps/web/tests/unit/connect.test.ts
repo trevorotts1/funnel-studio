@@ -55,17 +55,16 @@ import {
   type SessionClaims,
 } from '../../src/lib/auth/session';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
+import { makeConnectHandlers, type ConnectDeps } from '../../src/app/api/connect/route-factory';
 import {
   createConnectSessionClient,
   createProductionConnectDeps,
   createSupabaseConnectRecordStore,
   createSupabaseSecretVault,
-  makeConnectHandlers,
   readConnectEnv,
   unavailableConnectionTester,
-  type ConnectDeps,
   type ConnectEnv,
-} from '../../src/app/api/connect/route-factory';
+} from '../../src/components/connect/supabase-adapters';
 import * as connectRoute from '../../src/app/api/connect/route';
 import {
   CONNECT_CSS,
@@ -1428,14 +1427,19 @@ test('framed route refuses a cookie-only caller before the verifier runs', async
 
 test('the web route handles every owner action and names only its own adapters', () => {
   const source = readFileSync(new URL('../../src/app/api/connect/route-factory.ts', import.meta.url), 'utf8');
+  const adapters = readFileSync(
+    new URL('../../src/components/connect/supabase-adapters.ts', import.meta.url),
+    'utf8',
+  );
   for (const action of ['add_model', 'choose_model', 'test_model', 'link_caf', 'unlink_caf']) {
     assert.ok(source.includes(`case '${action}'`), `${action} handled`);
   }
   assert.ok(source.includes("auth.session.role !== 'owner'"));
   assert.ok(source.includes('allowCookie: !frame'));
-  assert.ok(source.includes('createConnectSessionClient(env, accessToken, makeClient)'));
-  assert.equal(source.includes('app_connection_secret_put'), true);
-  assert.equal(source.includes('caf_unlink'), true);
+  assert.equal(source.includes('@supabase/supabase-js'), false, 'the route folder holds no bare library import (F65-A6)');
+  assert.ok(adapters.includes('createConnectSessionClient(env, accessToken, makeClient)'));
+  assert.equal(adapters.includes('app_connection_secret_put'), true);
+  assert.equal(adapters.includes('caf_unlink'), true);
   assert.equal(typeof unavailableConnectionTester.test, 'function');
 });
 
