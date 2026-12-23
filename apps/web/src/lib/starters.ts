@@ -898,6 +898,8 @@ function responseMessage(data: Record<string, unknown> | null, fallback: string)
 // The two routes F74 calls: F73's chats route makes the one chat (named from
 // the first message), and F75's message route stores the turn and queues its
 // job before forwarding it. F74 never forwards to an agent directly.
+// The caller passes apiFetch (F96 fix 3): it sets credentials and the framed
+// session header.
 export function makeHomeSendClient(
   fetchImpl: FetchLike,
 ): Pick<HomeSendDeps, 'createChat' | 'sendMessage'> {
@@ -905,7 +907,6 @@ export function makeHomeSendClient(
     async createChat({ first_message }) {
       const response = await fetchImpl(CHATS_ROUTE, {
         method: 'POST',
-        credentials: 'same-origin',
         cache: 'no-store',
         headers: { accept: 'application/json', 'content-type': 'application/json' },
         body: JSON.stringify({ first_message }),
@@ -928,7 +929,6 @@ export function makeHomeSendClient(
     async sendMessage(input) {
       const response = await fetchImpl(MESSAGE_ROUTE, {
         method: 'POST',
-        credentials: 'same-origin',
         cache: 'no-store',
         headers: { accept: 'application/json', 'content-type': 'application/json' },
         body: JSON.stringify(input),
