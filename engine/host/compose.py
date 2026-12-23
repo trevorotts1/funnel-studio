@@ -130,8 +130,46 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
             part.approvals = bridge
     engine.approvals = dispatcher.modules["approvals"] = bridge
     dispatcher._handlers["approval.ask"] = bridge.handle
+    box._read = lambda client_id, approval_id: cloud_yes(bridge, client_id, approval_id)
+    dispatcher.engine = engine  # it holds the scheduler, which the timed work asks
+    host.begun = note_begun(engine.store)
     host.composed = True  # from here on a call for a skill comes from a command
     return dispatcher
+
+
+def cloud_yes(bridge: Any, client_id: str, approval_id: str) -> Any:
+    """What the box's gate copies read: the one cloud approval, and that yes in the words the write gate compares."""
+    from ufa.adapters.approvals.adapter import plan_sha256  # type: ignore
+
+    approval = bridge.read(client_id, approval_id)
+    if approval is None:
+        return None, None
+    request, answers = approval["request"], approval["request"].get("plan_answers")
+    return approval, {
+        "approval_id": approval_id, "action": request["action"], "object_key": request["object"]["id"],
+        "plan_sha256": plan_sha256(client_id, approval["location_id"], approval["run_id"], request),
+        "scope": [f"publish:{answers['publish']}", f"reentry:{answers['reentry']}"] if answers else None}
+
+
+def note_begun(store: Any) -> List[Any]:
+    """The commands and due steps this store began, in their order, so a hand-over can take back the inner ones."""
+    begun: List[Any] = []
+    begin, claim = store.begin_command, store.claim_job
+
+    def begin_command(command: Mapping[str, Any]) -> Any:
+        earlier = begin(command)
+        if earlier is None:
+            begun.append(("command", command["request_key"], None))
+        return earlier
+
+    def claim_job(client_id: str, runner: str, *given: Any, **more: Any) -> Any:
+        job = claim(client_id, runner, *given, **more)
+        if job:
+            begun.append(("step", job["job_id"], runner))
+        return job
+
+    store.begin_command, store.claim_job = begin_command, claim_job
+    return begun
 
 
 # ---- heavy work -------------------------------------------------------------------------------------------
@@ -167,10 +205,24 @@ def queue_heavy(host: Any, company_id: str, run_id: str, name: str, inputs: Mapp
     return str(rows(host, "SELECT id FROM public.jobs WHERE company_id = %s::uuid AND request_key = %s", (company_id, key))[0][0])
 
 
+def take_back_inner(dispatcher: Any, command: Mapping[str, Any]) -> None:
+    """The sandbox does the whole command again, so what it began inside itself and did not finish must be free again."""
+    store, client_id, begun = dispatcher.store, command["client_id"], dispatcher.host.begun
+    for kind, key, runner in begun[begun.index(("command", command["request_key"], None)) + 1:]:
+        if kind == "command":
+            rows(dispatcher.host, "DELETE FROM commands WHERE client_id = %s AND request_key = %s AND result_text IS NULL RETURNING seq",
+                 (client_id, key))
+        elif any(job["job_id"] == key and (job["state"], job["runner"]) == ("running", runner)
+                 for job in store.jobs(client_id, command["run_id"])):
+            store.finish_job(client_id, key, runner, "waiting")
+            store.wake_job(client_id, key)
+
+
 def queue_for_sandbox(dispatcher: Any, command: Mapping[str, Any]) -> Dict[str, Any]:
     """The Result of a command that raised NeedsSandbox: it is a heavy job now, and answers `running`."""
     from ufa.core.contracts import records  # type: ignore
 
+    take_back_inner(dispatcher, command)
     job_id = queue_heavy(dispatcher.host, command["client_id"], command["run_id"], command["action"], command["inputs"],
                          command.get("origin") or {}, request_key=command["request_key"], target=command["target"],
                          approvals=command["approval_refs"])
