@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { createHash, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import type { IssueOwnerResult, SessionIssuer, VerifySignInResult } from '../../src/lib/auth/issuer';
 import { passSigningText, tradePass } from '../../src/lib/auth/pass';
