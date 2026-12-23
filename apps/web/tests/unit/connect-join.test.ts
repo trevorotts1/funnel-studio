@@ -22,6 +22,7 @@ function world() {
     connection_name: 'My model',
     kind: 'provider_style',
     address: 'https://models.example.test/v1',
+    model: 'example-model',
     key_name: 'model_conn_model_1',
     chosen: true,
     healthy: false,
@@ -85,11 +86,19 @@ function world() {
   return { state, post };
 }
 
-async function withEngine(answer: () => Response, run: () => Promise<void>) {
+// Like the engine's own test: a connection without a model never reaches the provider.
+async function engineTest(request: Request): Promise<Response> {
+  const body = (await request.json()) as { connection: { model?: string | null } };
+  return body.connection.model
+    ? Response.json({ passed: true, reason: null })
+    : Response.json({ passed: false, reason: 'No model is set for this connection test.' });
+}
+
+async function withEngine(answer: (request: Request) => Response | Promise<Response>, run: () => Promise<void>) {
   const saved = { fetch: globalThis.fetch, address: process.env.APP_ADDRESS, secret: process.env.UFA_ENGINE_SECRET };
   process.env.APP_ADDRESS = 'https://app.example.test';
   process.env.UFA_ENGINE_SECRET = 'standin-engine-secret';
-  globalThis.fetch = (async () => answer()) as typeof fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => answer(new Request(input, init))) as typeof fetch;
   try {
     await run();
   } finally {
@@ -105,13 +114,39 @@ const TEST_MODEL = { action: 'test_model', connection_id: 'conn_model_1' };
 
 test('CF-8 a passing engine marks the connection healthy', async () => {
   const w = world();
-  await withEngine(() => Response.json({ passed: true, reason: null }), async () => {
+  await withEngine(engineTest, async () => {
     const answer = await w.post(TEST_MODEL);
     assert.equal(answer.status, 200, answer.text);
     assert.equal(answer.body.passed, true);
     assert.equal(w.state.models[0].healthy, true);
     assert.equal(w.state.models[0].last_passed_at, '2026-12-23T12:00:00Z');
     assert.equal(answer.text.includes(KEY), false);
+  });
+});
+
+test('CF-8 a connection added with its model tests healthy; one stored without a model does not', async () => {
+  const w = world();
+  w.state.models[0].model = null;
+  await withEngine(engineTest, async () => {
+    const old = await w.post(TEST_MODEL);
+    assert.equal(old.body.passed, false);
+    assert.equal(old.body.reason, 'No model is set for this connection test.');
+
+    const added = await w.post({
+      action: 'add_model',
+      connection_name: 'Added',
+      kind: 'provider_style',
+      address: 'https://models.example.test/v1',
+      model: 'example-model',
+      key: KEY,
+    });
+    assert.equal(added.status, 201, added.text);
+    const tested = await w.post({ action: 'test_model', connection_id: added.body.connection_id });
+    assert.equal(tested.body.passed, true, tested.text);
+    const stored = w.state.models.find((item) => item.connection_id === added.body.connection_id);
+    assert.equal(stored?.model, 'example-model');
+    assert.equal(stored?.healthy, true);
+    assert.equal(w.state.models[0].healthy, false);
   });
 });
 

@@ -68,6 +68,7 @@ function mapModelConnectionRow(raw: unknown, companyId: string): ModelConnection
   const connectionName = raw.connection_name;
   const kind = raw.kind;
   const address = raw.address;
+  const model = raw.model;
   const keyName = raw.key_name;
   if (typeof connectionId !== 'string' || !ID_PATTERN.test(connectionId)) {
     throw new Error('a stored connection id is not valid');
@@ -86,6 +87,9 @@ function mapModelConnectionRow(raw: unknown, companyId: string): ModelConnection
   if (typeof address !== 'string' || address.length > 500 || !STORED_ADDRESS_PATTERN.test(address)) {
     throw new Error('a stored connection address is not valid');
   }
+  if (model !== null && (typeof model !== 'string' || !model.trim() || model.length > 200 || /[\r\n]/.test(model))) {
+    throw new Error('a stored connection model is not valid');
+  }
   if (typeof keyName !== 'string' || !isVaultKeyName(keyName)) {
     throw new Error('a stored connection key name is not valid');
   }
@@ -98,6 +102,7 @@ function mapModelConnectionRow(raw: unknown, companyId: string): ModelConnection
     connection_name: connectionName,
     kind: kind as ModelConnectionKind,
     address,
+    model,
     key_name: keyName,
     chosen: raw.chosen,
     healthy: raw.healthy,
@@ -143,7 +148,7 @@ export function createSupabaseConnectRecordStore(
     async loadModelConnections(companyId) {
       const { data, error } = await sessionClient
         .from('model_connections')
-        .select('connection_id, company_id, connection_name, kind, address, key_name, chosen, healthy, last_passed_at')
+        .select('connection_id, company_id, connection_name, kind, address, model, key_name, chosen, healthy, last_passed_at')
         .eq('company_id', companyId)
         .order('connection_id', { ascending: true });
       if (error) throw new Error('model connections could not be read');
@@ -163,6 +168,7 @@ export function createSupabaseConnectRecordStore(
         connection_name: record.connection_name,
         kind: record.kind,
         address: record.address,
+        model: record.model,
         key_name: record.key_name,
         chosen: record.chosen,
         healthy: record.healthy,
@@ -340,6 +346,7 @@ export function createEngineConnectionTester(engine: typeof callEngine = callEng
           connection_name: connection.connection_name,
           kind: connection.kind,
           address: connection.address,
+          model: connection.model,
           key_name: connection.key_name,
         },
         secret,

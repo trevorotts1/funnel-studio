@@ -301,6 +301,7 @@ function record(
     connection_name: 'Example router',
     kind: '9router_style',
     address: 'https://router.example.test/v1',
+    model: 'example-model',
     key_name: keyNameForConnection(connection_id),
     chosen: false,
     healthy: true,
@@ -598,6 +599,7 @@ test('F112-A2 a pasted key goes once to Vault, never on a record or in any answe
     connection_name: 'My provider',
     kind: 'provider_style',
     address: 'https://api.provider.example.test/v1',
+    model: 'example-model',
     key: FAKE_KEY,
   });
   assert.equal(world.vault.putCalls, 1, 'the key is handed to Vault once');
@@ -656,6 +658,7 @@ test('F112-A2 every route answer is searched for the planted key and never carri
           connection_name: 'Added provider',
           kind: 'provider_style',
           address: 'https://provider.example.test/v1',
+          model: 'example-model',
           key: FAKE_KEY,
         },
       }),
@@ -678,7 +681,7 @@ test('F112-A2 every route answer is searched for the planted key and never carri
     {
       label: 'add bad address',
       token: TOKEN_A,
-      body: { action: 'add_model', connection_name: 'Bad', kind: 'provider_style', address: 'ftp://bad', key: FAKE_KEY },
+      body: { action: 'add_model', connection_name: 'Bad', kind: 'provider_style', address: 'ftp://bad', model: 'example-model', key: FAKE_KEY },
     },
     {
       label: 'add unknown field',
@@ -688,6 +691,7 @@ test('F112-A2 every route answer is searched for the planted key and never carri
         connection_name: 'Bad',
         kind: 'provider_style',
         address: 'https://x.test',
+        model: 'example-model',
         key: FAKE_KEY,
         extra: 'x',
       },
@@ -700,6 +704,7 @@ test('F112-A2 every route answer is searched for the planted key and never carri
         connection_name: 'Bad',
         kind: 'provider_style',
         address: 'https://x.test',
+        model: 'example-model',
         key: FAKE_KEY,
         company_id: COMPANY_B,
       },
@@ -707,7 +712,7 @@ test('F112-A2 every route answer is searched for the planted key and never carri
     {
       label: 'add key wrong type',
       token: TOKEN_A,
-      body: { action: 'add_model', connection_name: 'Bad', kind: 'provider_style', address: 'https://x.test', key: 12345 },
+      body: { action: 'add_model', connection_name: 'Bad', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: 12345 },
     },
     {
       label: 'unknown action',
@@ -717,12 +722,12 @@ test('F112-A2 every route answer is searched for the planted key and never carri
     {
       label: 'member add',
       token: TOKEN_A_MEMBER,
-      body: { action: 'add_model', connection_name: 'No', kind: 'provider_style', address: 'https://x.test', key: FAKE_KEY },
+      body: { action: 'add_model', connection_name: 'No', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: FAKE_KEY },
     },
     {
       label: 'no session add',
       token: '',
-      body: { action: 'add_model', connection_name: 'No', kind: 'provider_style', address: 'https://x.test', key: FAKE_KEY },
+      body: { action: 'add_model', connection_name: 'No', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: FAKE_KEY },
     },
   ];
   for (const failure of failures) {
@@ -811,6 +816,7 @@ test('F112-A2 the browser sends a pasted key once over the session', async () =>
       connection_name: 'Added',
       kind: 'provider_style',
       address: 'https://provider.example.test/v1',
+      model: 'example-model',
       key: FAKE_KEY,
     });
     assert.equal(result.connection_id, 'conn_added1');
@@ -826,6 +832,7 @@ test('F112-A2 the browser sends a pasted key once over the session', async () =>
     const bodyText = String(calls[0].init.body);
     const body = JSON.parse(bodyText) as Record<string, unknown>;
     assert.equal(body.action, 'add_model');
+    assert.equal(body.model, 'example-model');
     assert.equal(body.key, FAKE_KEY);
     assert.equal(bodyText.split(FAKE_KEY).length - 1, 1, 'the key appears once in the request');
     assert.equal(JSON.stringify(calls[0].init.headers ?? {}).includes(FAKE_KEY), false);
@@ -907,6 +914,7 @@ test('F112-A2 a Vault or record failure refuses plainly, cleans up and leaks not
         connection_name: 'Broken',
         kind: 'provider_style',
         address: 'https://provider.example.test/v1',
+        model: 'example-model',
         key: FAKE_KEY,
       },
     }),
@@ -930,6 +938,7 @@ test('F112-A2 a Vault or record failure refuses plainly, cleans up and leaks not
         connection_name: 'Broken two',
         kind: 'provider_style',
         address: 'https://provider.example.test/v1',
+        model: 'example-model',
         key: FAKE_KEY,
       },
     }),
@@ -959,6 +968,7 @@ test('add validation: every field is checked and no error repeats the key', () =
     connection_name: '  My provider  ',
     kind: 'provider_style',
     address: '  https://provider.example.test/v1  ',
+    model: '  example-model  ',
     key: `  ${FAKE_KEY}  `,
   });
   assert.deepEqual(good, {
@@ -967,6 +977,7 @@ test('add validation: every field is checked and no error repeats the key', () =
       connection_name: 'My provider',
       kind: 'provider_style',
       address: 'https://provider.example.test/v1',
+      model: 'example-model',
       key: FAKE_KEY,
     },
   });
@@ -976,20 +987,25 @@ test('add validation: every field is checked and no error repeats the key', () =
     [],
     'text',
     {},
-    { connection_name: '   ', kind: 'provider_style', address: 'https://x.test', key: 'k' },
-    { connection_name: 'x'.repeat(121), kind: 'provider_style', address: 'https://x.test', key: 'k' },
-    { connection_name: 'a\nb', kind: 'provider_style', address: 'https://x.test', key: 'k' },
-    { connection_name: 'Good', kind: 'other', address: 'https://x.test', key: 'k' },
-    { connection_name: 'Good', kind: 'provider_style', address: 'ftp://x.test', key: 'k' },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://user@x.test', key: 'k' },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test/a b', key: 'k' },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: '' },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: '   ' },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: 'a'.repeat(8193) },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: `line1\n${FAKE_KEY}` },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: 42 },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: FAKE_KEY, company_id: COMPANY_B },
-    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: FAKE_KEY, extra: 1 },
+    { connection_name: '   ', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: 'k' },
+    { connection_name: 'x'.repeat(121), kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: 'k' },
+    { connection_name: 'a\nb', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: 'k' },
+    { connection_name: 'Good', kind: 'other', address: 'https://x.test', model: 'example-model', key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'ftp://x.test', model: 'example-model', key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://user@x.test', model: 'example-model', key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test/a b', model: 'example-model', key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: '   ', key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'a\nb', key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'x'.repeat(201), key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 42, key: 'k' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: '' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: '   ' },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: 'a'.repeat(8193) },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: `line1\n${FAKE_KEY}` },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: 42 },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: FAKE_KEY, company_id: COMPANY_B },
+    { connection_name: 'Good', kind: 'provider_style', address: 'https://x.test', model: 'example-model', key: FAKE_KEY, extra: 1 },
   ];
   for (const [index, bad] of bads.entries()) {
     const result = parseAddModelConnection(bad);
@@ -1032,6 +1048,7 @@ test('F112-A3 only the owner can add, choose, test, link or unlink', async () =>
         connection_name: 'Added',
         kind: 'provider_style',
         address: 'https://provider.example.test/v1',
+        model: 'example-model',
         key: FAKE_KEY,
       },
     },
@@ -1321,7 +1338,7 @@ test('F112-A5 the window is a labelled modal dialog, every control is reachable 
 });
 
 test('F112-A5 the add form is fully labelled and fits the phone form', () => {
-  const values = { connection_name: '', kind: 'provider_style' as const, address: '', key: '' };
+  const values = { connection_name: '', kind: 'provider_style' as const, address: '', model: '', key: '' };
   const html = renderToStaticMarkup(
     createElement(AddModelConnectionForm, {
       values,
@@ -1331,8 +1348,8 @@ test('F112-A5 the add form is fully labelled and fits the phone form', () => {
     }),
   );
   assert.ok(html.includes('aria-label="Add a model connection"'));
-  assert.equal((html.match(/<label for="[^"]+">/g) ?? []).length, 4, 'four labelled fields');
-  for (const label of ['Connection name', 'Kind', 'Address', 'Key']) {
+  assert.equal((html.match(/<label for="[^"]+">/g) ?? []).length, 5, 'five labelled fields');
+  for (const label of ['Connection name', 'Kind', 'Address', 'Model', 'Key']) {
     assert.ok(html.includes(`>${label}</label>`), `${label} label drawn`);
   }
   const labelFor = Array.from(html.matchAll(/<label for="([^"]+)">/g)).map((m) => m[1]);
@@ -1342,6 +1359,7 @@ test('F112-A5 the add form is fully labelled and fits the phone form', () => {
   assert.ok(html.includes('value="9router_style"') && html.includes('>9Router style</option>'));
   assert.ok(html.includes('value="provider_style"') && html.includes('>Provider style</option>'));
   assert.ok(html.includes('name="address"') && html.includes('type="url"'));
+  assert.match(html, /<input(?=[^>]*name="model")(?=[^>]*required)/);
   assert.ok(html.includes('name="key"') && html.includes('type="password"'));
   assert.ok(html.toLowerCase().includes('autocomplete="off"'), 'the fields ask the browser not to remember the key');
   assert.ok(html.includes('Paste the key here'));
@@ -1599,6 +1617,7 @@ test('production wiring: session client for company tables, server key only for 
         connection_name: 'Wired provider',
         kind: 'provider_style',
         address: 'https://provider.example.test/v1',
+        model: 'example-model',
         key: FAKE_KEY,
       },
     }),
@@ -1610,6 +1629,11 @@ test('production wiring: session client for company tables, server key only for 
     calls.some((call) => call.method === 'upsert' && call.arg === 'model_connections' && call.client === 'session'),
     true,
     'the connection row is saved with the session client',
+  );
+  assert.equal(
+    sessionTables.model_connections.find((row) => row.connection_id === addAnswer.json.connection_id)?.model,
+    'example-model',
+    'the model is stored on the row',
   );
   const vaultCalls = calls.filter((call) => call.method === 'rpc' && call.arg === 'app_connection_secret_put');
   assert.equal(vaultCalls.length, 1, 'the key is handed once to Vault');
@@ -1681,6 +1705,7 @@ test('store adapter enforces the company on every row it reads back', async () =
                 connection_name: 'Other company',
                 kind: '9router_style',
                 address: 'https://router.example.test/v1',
+                model: 'example-model',
                 key_name: 'MODEL_KEY_CONN_MODEL_1',
                 chosen: true,
                 healthy: true,
@@ -1749,6 +1774,7 @@ test('client calls parse every answer and surface the plain refusal', async () =
           connection_name: 'x',
           kind: 'provider_style',
           address: 'https://x.test',
+          model: 'example-model',
           key: FAKE_KEY,
         }),
       /Only the owner can change connections/,
@@ -2093,6 +2119,7 @@ test('CF-8 production deps wire the model test through the engine', async () => 
   assert.equal(engineCalls[0].op, 'test_model');
   assert.equal(engineCalls[0].body.company_id, COMPANY_A);
   assert.equal((engineCalls[0].body.connection as Record<string, unknown>).connection_id, CONN_A2);
+  assert.equal((engineCalls[0].body.connection as Record<string, unknown>).model, 'example-model', 'read from the row');
   assert.equal(engineCalls[0].body.secret, FAKE_KEY);
   const readCalls = calls.filter((call) => call.method === 'rpc' && call.arg === 'app_connection_secret_read');
   assert.equal(readCalls.length, 1);
