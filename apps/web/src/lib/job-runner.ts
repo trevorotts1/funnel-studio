@@ -7,6 +7,7 @@
 // A key or a Convert & Flow value is read for the one job that needs it, goes
 // in that one call, and never goes in a job row, a log or a reason.
 
+import https from 'node:https';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { agentParagraphsForTurn, eventsForTurns, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
 import { createSupabaseConnectRecordStore, createSupabaseSecretVault } from '../components/connect/supabase-adapters';
@@ -81,6 +82,23 @@ type Runtime = {
   now: () => Date;
   remainingMs: () => number;
 };
+
+// Node's fetch gives up after 300 seconds without an answer; a turn may need longer,
+// and giving up would start the same turn twice.
+const patientFetch = ((url: string, init: RequestInit) =>
+  new Promise<Response>((resolve, reject) => {
+    const call = https.request(url, { method: init.method, headers: init.headers as Record<string, string> }, (answer) => {
+      const parts: Buffer[] = [];
+      answer.on('data', (part: Buffer) => parts.push(part));
+      answer.on('error', reject);
+      answer.on('end', () => {
+        const status = answer.statusCode ?? 502;
+        resolve(new Response(status === 200 ? Buffer.concat(parts).toString('utf8') : null, { status }));
+      });
+    });
+    call.on('error', reject);
+    call.end(init.body);
+  })) as typeof fetch;
 
 type Answer = Record<string, unknown>;
 
@@ -361,7 +379,7 @@ export function createProductionJobRunner(options: ProductionJobRunnerOptions = 
     jobs: options.jobs ?? createSupabaseJobStore({ client }),
     thread: createSessionThreadDeps({ url: env.url, publicKey: '', token: '', client, engineClient: client, now }),
     supabaseUrl: env.url,
-    fetchImpl: options.fetchImpl,
+    fetchImpl: options.fetchImpl ?? patientFetch,
     createSandbox: options.createSandbox,
     now,
     remainingMs: () => createdAt + KEEPER_BUDGET_MS - now().getTime(),

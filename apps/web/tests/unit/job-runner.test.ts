@@ -2,6 +2,9 @@
 // and the sandbox are stand-ins; the runner, the keeper and the readers are real.
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import http, { createServer } from 'node:http';
+import https from 'node:https';
+import type { AddressInfo } from 'node:net';
 import '../setup/safe-assert';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { POST } from '../../src/app/api/keeper/route';
@@ -455,8 +458,9 @@ test('without its settings there is no runner and the keeper answers 503', async
 });
 
 // The real route with no connected runner: the production runner and the daily
-// limits are both in it. Only the network is a stand-in.
-test('the keeper route starts work with the production runner and keeps the daily limits', async () => {
+// limits are both in it. The engine is a real local server, so its answer comes
+// through the runner's own request and not through fetch, which stops at 300 seconds.
+test('the keeper route starts work with the production runner and keeps the daily limits', async (t) => {
   const realFetch = globalThis.fetch;
   const row = {
     id: 'job_1', company_id: A, kind: 'light', state: 'queued', waiting_on: null, reason: null, lease_expires_at: null,
@@ -465,6 +469,21 @@ test('the keeper route starts work with the production runner and keeps the dail
   };
   let used = 0;
   let engineCalls = 0;
+  const engine = createServer((request, response) => {
+    let body = '';
+    request.on('data', (part) => (body += part));
+    request.on('end', () => {
+      assert.equal(request.headers.authorization, `Bearer ${ENGINE_SECRET}`);
+      assert.equal(JSON.parse(body).command.action, 'page.history');
+      engineCalls += 1;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ state: 'done' }));
+    });
+  });
+  await new Promise<void>((ready) => engine.listen(0, '127.0.0.1', ready));
+  const local = `http://127.0.0.1:${(engine.address() as AddressInfo).port}`;
+  t.mock.method(https, 'request', ((url: string, options: http.RequestOptions, answered: (answer: http.IncomingMessage) => void) =>
+    http.request(url.replace(SETTINGS.APP_ADDRESS, local), options, answered)) as typeof https.request);
   const runRoute = async () => {
     const answer = await POST(
       new Request('https://studio.example.test/api/keeper', { method: 'POST', headers: { authorization: 'Bearer planted-cron-secret' } }),
@@ -474,10 +493,7 @@ test('the keeper route starts work with the production runner and keeps the dail
   };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.pathname === '/api/engine') {
-      engineCalls += 1;
-      return Response.json({ state: 'done' });
-    }
+    assert.notEqual(url.pathname, '/api/engine');
     if (url.pathname.endsWith('/daily_usage')) return Response.json([{ company_id: A, jobs_started: used, sandbox_seconds: 0, pictures: 0 }]);
     if (url.pathname.includes('/rpc/')) return Response.json(null);
     if (!url.pathname.endsWith('/jobs')) return Response.json([]);
@@ -498,5 +514,6 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.equal(row.state, 'done');
   } finally {
     globalThis.fetch = realFetch;
+    engine.close();
   }
 });
