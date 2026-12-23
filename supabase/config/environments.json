@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "note": "Names only. No value is stored here: every value is typed by Trevor, or a person Trevor names, into Vercel's, Supabase's or GitHub's own settings pages (Design 9). A preview build holds only the preview names (Test values); a name that exists only in Live is never allowed outside a production build. See docs/RELEASING.md.",
+  "environments": {
+    "checks": {
+      "where": "GitHub check runner",
+      "database": "throwaway PostgreSQL inside the check",
+      "names": []
+    },
+    "test": {
+      "where": "Vercel preview builds and the fixed test address; Supabase Test project",
+      "database": "Supabase Test project",
+      "names": [
+        "UFA_ENVIRONMENT",
+        "APP_ADDRESS",
+        "NEXT_PUBLIC_APP_URL",
+        "NEXT_PUBLIC_SUPABASE_URL",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "SUPABASE_SECRET_KEY",
+        "CRON_SECRET",
+        "TEST_SUPABASE_DB_URL"
+      ],
+      "preview_names": [
+        "UFA_ENVIRONMENT",
+        "APP_ADDRESS",
+        "NEXT_PUBLIC_APP_URL",
+        "NEXT_PUBLIC_SUPABASE_URL",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "SUPABASE_SECRET_KEY",
+        "CRON_SECRET"
+      ]
+    },
+    "live": {
+      "where": "Vercel production deployment; Supabase Live project",
+      "database": "Supabase Live project",
+      "names": [
+        "UFA_ENVIRONMENT",
+        "APP_ADDRESS",
+        "NEXT_PUBLIC_APP_URL",
+        "NEXT_PUBLIC_SUPABASE_URL",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "SUPABASE_SECRET_KEY",
+        "CRON_SECRET",
+        "LIVE_SUPABASE_DB_URL"
+      ]
+    }
+  }
+}
