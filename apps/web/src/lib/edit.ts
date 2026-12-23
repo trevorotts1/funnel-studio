@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { ID_PATTERN, idSchema, revisionSchema } from './contract/common';
 import { styleChangeSchema, stylePropertySchema } from './contract/commands';
 import { blockMapSchema, type Block, type BlockMap } from './contract/blocks';
-import { decodeEntities } from './select';
+import { charCount, decodeEntities } from './select';
 
 export const WORD_CHANGE_ACTION = 'page.change_text';
 export const SET_STYLE_ACTION = 'page.set_style';
@@ -135,7 +135,7 @@ export function wordChangeCommandFor(input: {
   if (input.offset < block.start || input.offset >= block.end) {
     return { ok: false, reason: 'That word position is not inside the block.' };
   }
-  if (input.old_text.length === 0 || input.offset + input.old_text.length > block.end) {
+  if (input.old_text.length === 0 || input.offset + charCount(input.old_text) > block.end) {
     return { ok: false, reason: 'The old words do not sit inside the block.' };
   }
   if (input.new_text.length === 0) {

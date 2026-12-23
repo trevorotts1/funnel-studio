@@ -3,10 +3,12 @@
 // run_command posts F64's `{ name, input }` tile commands to the dashboards
 // engine route, which adds the signed-in company and runs them through F95.
 // send_words uses F75's message path (POST /api/message, action "send") so the
-// owner's words reach the agent as one turn, with the dashboard's name in them.
+// owner's words reach the agent as one turn, with the dashboard's name in them,
+// then reads that conversation until the tile request card comes back.
 
 import { apiFetch } from '../../lib/auth/client';
 import type { SendWords, SendWordsInput, TileCommandRunner } from '../../lib/tile-request';
+import type { ThreadView } from '../thread/view';
 
 export const TILE_ENGINE_ROUTE = '/api/dashboards/engine';
 export const MESSAGE_ROUTE = '/api/message';
@@ -67,8 +69,48 @@ function newTileRequestKey(): string {
   return `tile_${id.replace(/-/g, '')}`;
 }
 
+export const NO_TILE_FROM_AGENT =
+  'Your agent finished without a tile request. Its answer is in your conversations.';
+// The conversation screen reads at the same pace.
+const REPLY_POLL_MS = 3000;
+const MAX_FAILED_READS = 5;
+
+// The chat's tile request card once the agent's turn stored one. Null when the
+// turn waits on the owner, whose answer belongs in the conversation.
+async function readTileCard(
+  fetcher: FetchLike,
+  route: string,
+  chatId: string,
+  pollMs: number,
+): Promise<{ card_kind: string; content: unknown } | null> {
+  let failed = 0;
+  for (;;) {
+    let view: ThreadView | null = null;
+    try {
+      const response = await fetcher(`${route}?chat_id=${encodeURIComponent(chatId)}`, {
+        headers: { accept: 'application/json' },
+      });
+      const data: unknown = await response.json();
+      if (response.ok && isRecord(data) && data.ok === true && isRecord(data.view)) view = data.view as ThreadView;
+    } catch {
+      view = null;
+    }
+    if (view) {
+      failed = 0;
+      const card = view.events.filter((event) => event.kind === 'card' && event.card_kind === 'tile_request').at(-1);
+      if (card) return { card_kind: 'tile_request', content: card.card };
+      if (!view.working) throw new Error(view.notice ?? NO_TILE_FROM_AGENT);
+      if (view.active_job?.state === 'waiting') return null;
+    } else {
+      failed += 1;
+      if (failed >= MAX_FAILED_READS) throw new Error("Your agent's answer could not be read right now.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
 export function makeTileWordsSender(
-  options: { route?: string; fetchImpl?: FetchLike } = {},
+  options: { route?: string; fetchImpl?: FetchLike; pollMs?: number } = {},
 ): SendWords {
   const route = options.route ?? MESSAGE_ROUTE;
   const fetcher: FetchLike = options.fetchImpl ?? apiFetch;
@@ -98,6 +140,8 @@ export function makeTileWordsSender(
     if (!response.ok || !isRecord(data) || data.ok !== true) {
       throw new Error(messageOf(data, 'The words could not be sent to your agent.'));
     }
-    return data;
+    const chatId = isRecord(data.chat) ? data.chat.chat_id : null;
+    if (typeof chatId !== 'string') return data;
+    return (await readTileCard(fetcher, route, chatId, options.pollMs ?? REPLY_POLL_MS)) ?? data;
   };
 }

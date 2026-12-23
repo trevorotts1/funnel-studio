@@ -52,6 +52,7 @@ import {
   type StoredChecks,
 } from '../../lib/preview';
 import { blockMapSchema } from '../../lib/contract';
+import { annotateHtml, selectionChannel, selectionScriptBody } from '../../lib/select';
 import { slotElementId } from '../frame/AppFrame';
 import { Button, LoadingCard, cx } from '../ui/primitives';
 import { EDITOR_CSS } from './editor-css';
@@ -69,6 +70,7 @@ export type EditorSelectionSlotProps = {
   block_map: BlockMap;
   run_command?: EditorFrameRunCommand;
   on_revision?: (revision: number) => void;
+  on_select_block?: (block_id: string | null) => void;
 };
 
 export type EditorBlocksSlotProps = EditorSelectionSlotProps & {
@@ -106,6 +108,7 @@ export type EditorFrameProps = {
   checks?: StoredChecks | null;
   block_map?: BlockMap | null;
   selected_block_id?: string | null;
+  on_select_block?: (block_id: string | null) => void;
   approval?: Approval | null;
   publish_request?: ApprovalRequest | null;
   is_draft?: boolean;
@@ -291,6 +294,7 @@ export function EditorFrame({
   checks,
   block_map,
   selected_block_id,
+  on_select_block,
   approval,
   publish_request,
   is_draft,
@@ -376,11 +380,15 @@ export function EditorFrame({
 
   const previewDoc = useMemo(() => {
     if (displayStatus !== 'ready' || typeof displayHtml !== 'string') return '';
-    return buildPreviewDocument(displayHtml, {
+    if (state.mode !== 'edit') return buildPreviewDocument(displayHtml, { mode: state.mode });
+    // F81's marks are placed by the block map's offsets into the stored HTML, so they go in first.
+    return buildPreviewDocument(blockMap ? annotateHtml(displayHtml, blockMap) : displayHtml, {
       mode: state.mode,
-      selection_script: state.mode === 'edit' ? selection_script ?? null : null,
+      selection_script:
+        selection_script ??
+        (blockMap ? selectionScriptBody({ channel: selectionChannel(blockMap.page, blockMap.revision) }) : null),
     });
-  }, [displayStatus, displayHtml, state.mode, selection_script]);
+  }, [displayStatus, displayHtml, state.mode, selection_script, blockMap]);
 
   if (addressError || !address) {
     return (
@@ -478,6 +486,7 @@ export function EditorFrame({
                       on_revision: showSlotRevision,
                     }
                   : {}),
+                ...(on_select_block !== undefined ? { on_select_block } : {}),
               })
             : null}
         </EditorSlot>
@@ -494,6 +503,7 @@ export function EditorFrame({
                       on_revision: showSlotRevision,
                     }
                   : {}),
+                ...(on_select_block !== undefined ? { on_select_block } : {}),
               })
             : null}
         </EditorSlot>

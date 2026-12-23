@@ -2,21 +2,18 @@
 //
 // F89's tile commands keep F64's `{ name, input }` shape. On the server they
 // become one full engine Command for the signed-in company and run through
-// F95's Python command entry (engine/api/command.py, mounted as /api/command
-// or named by UFA_ENGINE_COMMAND_URL). The company always comes from the
-// verified session, never from a request body or the browser.
+// the engine function's `command` op (lib/engine.ts). The company always comes
+// from the verified session, never from a request body or the browser.
 
 import { randomUUID } from 'node:crypto';
 import { tileQuerySchema, tileRequestSchema } from '../../../lib/contract/tiles';
+import { callEngine } from '../../../lib/engine';
 import {
   makeEngineTileDataSource,
   type TileDataSource,
   type TileSourceScope,
 } from '../../../lib/tiles';
 import type { TileEngineCommand } from '../../../lib/tile-request';
-
-export const ENGINE_COMMAND_ROUTE = '/api/command';
-export const ENGINE_COMMAND_ENV = 'UFA_ENGINE_COMMAND_URL';
 
 export const TILE_ENGINE_ACTIONS = ['tile.data', 'tile.request'] as const;
 export type TileEngineAction = (typeof TILE_ENGINE_ACTIONS)[number];
@@ -40,8 +37,7 @@ export type EngineCommand = {
   origin: { door: 'app' };
 };
 
-export type EngineCommandContext = { origin?: string };
-export type EngineCommandTransport = (command: EngineCommand, context?: EngineCommandContext) => Promise<unknown>;
+export type EngineCommandTransport = (command: EngineCommand) => Promise<unknown>;
 
 export type ParsedTileCommand = { name: TileEngineAction; input: Record<string, unknown> };
 
@@ -62,51 +58,10 @@ export function parseTileCommand(value: unknown): ParsedTileCommand | null {
   return { name: record.name, input: parsed.data as Record<string, unknown> };
 }
 
-export function engineCommandEndpoint(origin?: string): string | null {
-  const configured = process.env[ENGINE_COMMAND_ENV]?.trim();
-  if (configured) return configured;
-  const base = (
-    process.env.APP_ADDRESS ??
-    process.env.NEXT_PUBLIC_APP_URL ??
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : origin ?? '')
-  ).trim();
-  if (!base) return null;
-  try {
-    const url = new URL(base);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    return `${url.origin}${url.pathname.replace(/\/+$/, '')}${ENGINE_COMMAND_ROUTE}`;
-  } catch {
-    return null;
-  }
-}
-
-// The production transport: one POST of `{ command }` to F95's command entry,
-// answer returned as F95 gave it (done Result or refusal).
-export function makeEngineCommandTransport(
-  options: { endpoint?: () => string | null; fetchImpl?: typeof fetch } = {},
-): EngineCommandTransport {
-  return async (command, context = {}) => {
-    const endpoint = options.endpoint ? options.endpoint() : engineCommandEndpoint(context.origin);
-    if (!endpoint) throw new Error('The engine command address is not set.');
-    const fetchImpl = options.fetchImpl ?? fetch;
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ company_id: command.client_id, command }),
-    });
-    let data: unknown = null;
-    try {
-      data = await response.json();
-    } catch {
-      data = null;
-    }
-    if (data !== null && typeof data === 'object' && !Array.isArray(data)) return data;
-    throw new Error(response.ok ? 'The engine did not answer.' : 'The engine could not be reached right now.');
-  };
-}
-
-export const productionEngineTransport: EngineCommandTransport = makeEngineCommandTransport();
+// The production transport: the app's one signed call to the engine. A refusal
+// throws; the engine's own Result comes back as it is.
+export const productionEngineTransport: EngineCommandTransport = (command) =>
+  callEngine('command', { company_id: command.client_id, command });
 
 // One engine Command for the signed-in company. F95's dispatcher checks the
 // full Command shape; workspace, location and binding are the app's own
@@ -151,7 +106,7 @@ export function makeF95TileDataSource(transport: EngineCommandTransport = produc
       owner_id: scope.owner_id,
       run_id: scope.run_id,
     });
-    return transport(engineCommand, { origin: scope.origin });
+    return transport(engineCommand);
   });
 }
 

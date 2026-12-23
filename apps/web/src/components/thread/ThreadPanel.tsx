@@ -114,8 +114,8 @@ export function buildDisplayTurns(view: ThreadView): DisplayTurn[] {
     const next = turns[index + 1];
     if (next && next.role === 'agent') continue;
     const paragraphs = agentParagraphsForTurn(view.events, [turn.turn_id]);
-    if (paragraphs.length === 0) continue;
     const turnEvents = eventsForTurns(view.events, [turn.turn_id]);
+    if (paragraphs.length === 0 && !turnEvents.some((event) => event.kind === 'card')) continue;
     const lastMessage = [...turnEvents].reverse().find((event) => event.kind === 'message');
     out.push({
       key: `answer_${turn.turn_id}`,
@@ -351,6 +351,10 @@ export function ThreadPanel({
   const chatId = view.chat?.chat_id ?? null;
   const openPageRef = pageRef ?? null;
   const displayTurns = buildDisplayTurns(view);
+  // A stopped card already drawn inside its answer is not drawn a second time below.
+  const turnsWithCards = new Set<string | null>(
+    slots.cards ? displayTurns.filter((entry) => entry.turn.role === 'agent').map((entry) => entry.slot_turn_id) : [],
+  );
   const lastOwner = [...view.turns].reverse().find((turn) => turn.role === 'owner') ?? null;
   const marksByTurn = new Map(view.marks.map((mark) => [mark.turn_id, mark.mark]));
   const sendMessage: MessageSender =
@@ -637,7 +641,7 @@ export function ThreadPanel({
             </ul>
           </section>
         ) : null}
-        <StoppedSummary events={view.events} />
+        <StoppedSummary events={view.events.filter((event) => !turnsWithCards.has(event.turn_id))} />
         {view.notice ? (
           <p className="fs-thread-notice" role="status">
             {view.notice}
