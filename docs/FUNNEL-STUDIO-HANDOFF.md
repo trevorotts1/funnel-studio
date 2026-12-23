@@ -354,6 +354,11 @@ this section must be settled. If one is not, stop there.
      it, and makes a pairing code. The code works once, for ten minutes.
    - The owner opens Command Center, then Settings, then "Connect Funnel
      Studio", and pastes the code.
+   - If the company already has campaigns on its box, the technical person
+     moves them into the app once, as section 2 describes: export on the box,
+     import in the app, then mark them moved on the box. Do not switch the app
+     on before that is done. Running the move twice does no harm. (See open
+     point 5 below.)
    - Support switches the app on for that company. Every other company stays
      off.
    - Trevor does the nine owner proofs and the three measurements in section 4
@@ -361,14 +366,23 @@ this section must be settled. If one is not, stop there.
      sign-in window, comes first, because it has never been run for real.
 10. **Go to Live (only on Trevor's word).** Do this only when every proof has
     passed.
-    - Do step 5 again in the Live project, after its tables are in.
-    - Fill in the Production side of the settings with Live values.
+    - Fill in the Production side of the settings with Live values. Leave
+      `UFA_WORKER_DB_URL`, `BLACKCEO_SUPPORT_ACCOUNTS` and
+      `BLACKCEO_SUPPORT_IDS` for later: they need the Live tables and users.
+    - Merge the pull request of the `funnel-studio` repository into `main` (only
+      on Trevor's word). GitHub then updates the Test database by itself and
+      Vercel makes the Production deployment. The Live address does not change
+      yet.
     - Put `LIVE_SUPABASE_DB_URL` in GitHub's `live` environment. In GitHub, open
       Actions, choose Release, choose Run workflow, and choose `live`. Trevor
-      approves it. That puts the tables in the Live database.
-    - In Vercel, redeploy so the settings count, then press Promote on that
-      deployment. The Live address now shows the app.
-    - Switch on one company at a time.
+      approves it. That puts the tables in the Live database. The Release
+      choice appears only after the merge.
+    - Do step 5 again, this time in the Live project.
+    - Fill in the three settings left for later, on the Production side.
+    - In Vercel, redeploy the Production deployment so the settings count, then
+      press Promote on the new one. The Live address now shows the app.
+    - Switch on one company at a time, and move its campaigns first, as in
+      step 9.
     - Before the first paying client's data arrives, turn on Supabase's
       any-minute backup and do the restore drill in `docs/RUNBOOK.md`.
 
@@ -400,3 +414,9 @@ settled.
    refuses it, set `UFA_PACK_SOURCE` to an address that works.
 4. **The pinned pack is old.** `engine/pin.json` still names an onboarding
    commit from before the engine was finished. It must move first (step 6).
+5. **The campaign move has no ready-made command.** Both halves exist and are
+   tested: the box's side in the onboarding repository
+   (`86-ultimate-funnel-ai/ufa/campaign/move/move.py`) and the app's import door
+   (`docs/INTERFACE.md`, `transfer_campaign`). Nothing yet runs them one after
+   the other, and `/admin` does not check that the move was done. Until that is
+   settled, switch on only a company with no campaigns on its box.

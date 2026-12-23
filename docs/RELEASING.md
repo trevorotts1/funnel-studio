@@ -55,8 +55,8 @@ Test and Live. Never send one by chat or email.
 | `SUPABASE_URL` | yes | the same Supabase address again |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | yes, or the next one | Supabase's public key, named "anon". It is meant to be public |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | only without the one above | Supabase's newer public key, named "publishable" |
-| `SUPABASE_SERVICE_ROLE_KEY` | yes, or the next one | SECRET. Supabase's server key, named "service_role". It opens every company's data |
-| `SUPABASE_SECRET_KEY` | only without the one above | SECRET. Supabase's newer server key, named "secret" |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes | SECRET. Supabase's server key, named "service_role". If the project only offers the newer key named "secret", paste that one here. It opens every company's data |
+| `SUPABASE_SECRET_KEY` | no | leave empty: the keeper does not read this name |
 | `CRON_SECRET` | yes | SECRET. Make one up. Vercel shows it when it wakes the keeper every minute |
 | `UFA_OWNER_LINK_SECRET` | yes | SECRET. Make one up. It signs the "let me drive" links |
 | `FILES_LINK_SECRET` | yes | SECRET. Make one up. It signs links to private files. Left empty, the app signs them with the Supabase server key instead |
