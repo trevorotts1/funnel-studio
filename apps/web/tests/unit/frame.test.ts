@@ -8,12 +8,23 @@ import { fileURLToPath } from 'node:url';
 
 import {
   APP_OFF_MESSAGE,
+  frameHref,
   matchAppRoute,
   normalizePath,
   resolveAppRoute,
   splitEmbedPath,
 } from '../../src/components/frame/access';
 import { AppFrame } from '../../src/components/frame/AppFrame';
+import {
+  loadFrameSession,
+  watchFrameSession,
+} from '../../src/components/frame/AppFrameRouter';
+import type { AuthDeps } from '../../src/lib/auth/deps';
+import { setMemorySession } from '../../src/lib/auth/client';
+import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
+import { frameSessionAnswerSchema } from '../../src/lib/auth/session-answer';
+import { makeSessionRoute } from '../../src/lib/auth/session-route';
+import { MemoryAuthStore } from '../../src/lib/auth/store';
 import {
   DEFAULT_PREFS,
   PREFS_COOKIE,
@@ -68,6 +79,7 @@ const docsFile = join(repoRoot, 'docs/FUNNEL-STUDIO.md');
 const browserDir = join(webRoot, 'tests/browser');
 const playwrightConfigFile = join(webRoot, 'playwright.config.ts');
 const browserSpecFile = join(browserDir, 'funnel-studio.spec.ts');
+const sessionAnswerFile = join(webRoot, 'tests/fixtures/session-answer.json');
 const TOKEN_FILE = resolve(srcDir, 'components/ui/tokens.ts');
 
 const ON_COMPANY: FrameCompany = {
@@ -209,7 +221,7 @@ test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1
   }
 
   // Before the integrator adds a line, every screen entry is greyed and cannot be opened.
-  assert.deepEqual([...foldedSlots()].sort(), ['frame', 'menu']);
+  assert.deepEqual([...foldedSlots()].sort(), ['chat-list', 'frame', 'menu', 'screen:home']);
   assert.ok(rail.includes(COMING_IN_BUILD));
   assert.ok(wide.includes(COMING_IN_BUILD));
   assert.equal((wide.match(/fs-nav-entry-disabled/g) ?? []).length, 13);
@@ -433,9 +445,11 @@ test('F65-A5: the page shell holds no campaign data and no other product appears
     assert.ok(!text.includes('campaign_run_ids'), `${relative(repoRoot, file)} holds no campaign link data`);
     if (text.includes('fetch(')) fetchFiles.push(relative(repoRoot, file));
   }
-  assert.deepEqual(fetchFiles, ['apps/web/src/components/frame/AppFrameRouter.tsx'], 'the shell fetches only the session');
+  assert.deepEqual(fetchFiles, [], 'the shell calls the server only through apiFetch');
   const routerText = readFileSync(join(srcDir, 'components/frame/AppFrameRouter.tsx'), 'utf8');
-  assert.ok(routerText.includes('fetch(SESSION_ROUTE'));
+  assert.equal((routerText.match(/apiFetch\(/g) ?? []).length, 1, 'the shell has exactly one server call');
+  assert.ok(routerText.includes('apiFetch(SESSION_ROUTE'));
+  assert.equal(routerText.includes('fetch('), false, 'the shell never calls fetch directly');
   assert.equal(SESSION_ROUTE, '/api/session');
 
   const emptyHtml = renderFrame({ session: null, pathname: '/', slots: undefined, children: undefined });
@@ -542,6 +556,7 @@ test('F65-A6: no library is added and every import is already in the scaffold', 
     'node:fs',
     'node:path',
     'node:url',
+    'node:crypto',
   ]);
   const visited = [
     ...walkFiles(join(srcDir, 'app')),
@@ -682,6 +697,200 @@ test('F65-A7: phone layout under 768px and Back to Command Center only when pair
   assert.equal(parsed?.frame, undefined);
   assert.deepEqual(parseFrameSession('nope'), null);
   assert.deepEqual(parseFrameSession({ company: null }), { company: null, frame: undefined });
+});
+
+// ---------------------------------------------------------------------------
+// F65 fix 1-5: the real session route join, the signed-out gate, framed links
+// and the memory-session reload.
+// ---------------------------------------------------------------------------
+
+function makeJoinRoute(company: { company_id: string; company_name: string; app_on: boolean }) {
+  const store = new MemoryAuthStore();
+  store.addCompany(company);
+  const verifier: AuthDeps['verifier'] = {
+    async verify() {
+      return {
+        ok: true as const,
+        claims: {
+          company_id: company.company_id,
+          owner_id: 'owner_demo',
+          role: 'owner' as const,
+          expires_at: '2026-12-23T13:00:00Z',
+          app_on: company.app_on,
+        },
+      };
+    },
+  };
+  const issuer: AuthDeps['issuer'] = {
+    async issueForOwner() {
+      return { ok: false, reason: 'unavailable' };
+    },
+    async sendSignInCode() {
+      return { ok: false, reason: 'unavailable' };
+    },
+    async verifySignInCode() {
+      return { ok: false, reason: 'unavailable' };
+    },
+  };
+  const deps: AuthDeps = {
+    store,
+    issuer,
+    verifier,
+    appAddress: 'https://app.example.com',
+    now: () => Date.parse('2026-12-23T12:00:00Z'),
+  };
+  const route = makeSessionRoute(() => deps);
+  const cookie = encodeURIComponent(
+    Buffer.from(JSON.stringify({ access_token: 'standin-frame-token' }), 'utf8').toString('base64url'),
+  );
+  return { route, cookieHeader: `${SESSION_COOKIE}=${cookie}` };
+}
+
+test('F65-A1 join: the real GET /api/session answer drives the switch and the signed-out gate', async () => {
+  const fixture = JSON.parse(readFileSync(sessionAnswerFile, 'utf8')) as unknown;
+  const fixtureAnswer = frameSessionAnswerSchema.parse(fixture);
+  assert.equal(fixtureAnswer.company?.app_on, true);
+  const fixtureSession = parseFrameSession(fixture);
+  assert.ok(fixtureSession?.company);
+  assert.ok(renderFrame({ session: fixtureSession }).includes('aria-label="Main menu"'));
+
+  for (const appOn of [false, true]) {
+    const { route, cookieHeader } = makeJoinRoute({
+      company_id: 'company_demo',
+      company_name: 'Sample Bakery Co.',
+      app_on: appOn,
+    });
+    const response = await route.GET(
+      new Request('https://app.example.com/api/session', {
+        method: 'GET',
+        headers: { cookie: cookieHeader },
+      }),
+    );
+    assert.equal(response.status, 200);
+    const raw = (await response.json()) as unknown;
+    assert.equal(frameSessionAnswerSchema.safeParse(raw).success, true, 'the real route answer loads through the shared schema');
+    const parsed = parseFrameSession(raw);
+    assert.ok(parsed?.company, 'the frame learns the company from the real route');
+    assert.equal(parsed?.company?.app_on, appOn);
+    const rootHtml = renderFrame({ session: parsed, pathname: '/' });
+    if (appOn) {
+      assert.ok(rootHtml.includes('aria-label="Main menu"'));
+      assert.ok(rootHtml.includes('Home stand-in'));
+    } else {
+      assert.ok(rootHtml.includes('Funnel Studio is not turned on for your company yet.'));
+      assert.ok(!rootHtml.includes('aria-label="Main menu"'));
+      const teamHtml = renderFrame({ session: parsed, pathname: '/team' });
+      assert.ok(teamHtml.includes('Not found'));
+      assert.ok(!teamHtml.includes(APP_OFF_MESSAGE));
+    }
+  }
+});
+
+test('F65 signed-out gate: no screen content without a company; public pages draw their children', () => {
+  const home = renderFrame({ session: null, pathname: '/', children: createElement('p', null, 'Home stand-in') });
+  assert.ok(!home.includes('Home stand-in'), 'a signed-out top page never draws the home screen');
+  assert.ok(home.includes('fs-signin-card'));
+  assert.ok(home.includes('href="/sign-in"'));
+  assert.ok(home.includes('Sign in'));
+  assert.ok(!home.includes('aria-label="Main menu"'));
+
+  const signIn = renderFrame({ session: null, pathname: '/sign-in', children: createElement('p', null, 'Sign-in stand-in') });
+  assert.ok(signIn.includes('Sign-in stand-in'));
+
+  const embed = renderFrame({ session: null, pathname: '/embed', children: createElement('p', null, 'Embed stand-in') });
+  assert.ok(embed.includes('Embed stand-in'));
+
+  const framed = renderFrame({ session: null, pathname: '/team', frame: true, children: createElement('p', null, 'Team stand-in') });
+  assert.ok(!framed.includes('Team stand-in'));
+  assert.ok(framed.includes('Open Funnel Studio from Command Center.'));
+});
+
+test('F65 menu links: /embed prefix only when the frame is drawn under /embed', () => {
+  assert.equal(frameHref('/', false), '/');
+  assert.equal(frameHref('/team', false), '/team');
+  assert.equal(frameHref('/', true), '/embed');
+  assert.equal(frameHref('/team', true), '/embed/team');
+
+  const parts: ScreenPart[] = [
+    { piece: 'F65', screen: 'S0', slot: 'frame', path: '/', label: 'The frame' },
+    ...NAV_ENTRIES.map((entry) => ({ piece: 'Fxx', screen: 'Sx', slot: entry.slot, path: entry.href, label: entry.label })),
+  ];
+  const embedHtml = renderFrame({ session: { company: ON_COMPANY }, pathname: '/embed/team', parts });
+  const nav = embedHtml.match(/<nav[^>]*aria-label="Main menu"[\s\S]*?<\/nav>/)?.[0] ?? '';
+  assert.ok(nav.length > 0);
+  const hrefs = [...nav.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(hrefs.includes('/embed'));
+  for (const entry of NAV_ENTRIES) {
+    assert.ok(hrefs.includes(`/embed${entry.href}`), `${entry.label} keeps the /embed prefix`);
+  }
+  assert.deepEqual(
+    hrefs.filter((href) => href.startsWith('/') && !href.startsWith('/embed')),
+    [],
+    'no menu link leaves the framed page',
+  );
+
+  const topHtml = renderFrame({ session: { company: ON_COMPANY }, pathname: '/team', parts });
+  const topNav = topHtml.match(/<nav[^>]*aria-label="Main menu"[\s\S]*?<\/nav>/)?.[0] ?? '';
+  assert.ok(topNav.includes('href="/team"'));
+  assert.ok(topNav.includes('href="/"'));
+  assert.equal(topNav.includes('/embed'), false, 'top page links have no /embed prefix');
+});
+
+test('F65 loader: a stand-in memory-session event makes a second load with the session header', async () => {
+  const fixture = JSON.parse(readFileSync(sessionAnswerFile, 'utf8')) as unknown;
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; framed: string | null; session: string | null; credentials: RequestCredentials | undefined }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers ?? undefined);
+    calls.push({
+      url: String(input),
+      framed: headers.get('x-fs-frame'),
+      session: headers.get('x-ufa-session'),
+      credentials: init?.credentials,
+    });
+    return new Response(JSON.stringify(fixture), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    setMemorySession(null);
+    const first = await loadFrameSession();
+    assert.equal(first?.company?.company_id, 'company_demo');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, SESSION_ROUTE);
+    assert.equal(calls[0].framed, '0');
+    assert.equal(calls[0].credentials, 'same-origin');
+    assert.equal(calls[0].session, null);
+
+    calls.length = 0;
+    const seen: Array<Parameters<Parameters<typeof watchFrameSession>[0]>[0]> = [];
+    const stop = watchFrameSession((parsed) => seen.push(parsed));
+    await flush();
+    assert.equal(calls.length, 1, 'loader runs once on mount');
+    assert.equal(calls[0].framed, '0');
+    assert.equal(calls[0].credentials, 'same-origin');
+    assert.equal(calls[0].session, null);
+
+    setMemorySession({ token: 'standin-token' });
+    await flush();
+    assert.equal(calls.length, 2, 'a memory-session event makes the loader run a second time');
+    assert.equal(calls[1].framed, '1');
+    assert.equal(calls[1].credentials, 'omit');
+    assert.equal(calls[1].session, 'standin-token');
+    assert.equal(seen.length, 2);
+    assert.equal(seen[1]?.company?.company_id, 'company_demo');
+
+    stop();
+    const afterStop = calls.length;
+    setMemorySession(null);
+    await flush();
+    assert.equal(calls.length, afterStop, 'unsubscribed loader does not run again');
+  } finally {
+    setMemorySession(null);
+    globalThis.fetch = originalFetch;
+  }
 });
 
 // ---------------------------------------------------------------------------

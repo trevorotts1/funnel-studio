@@ -1,7 +1,9 @@
 // The frame's session shape and the request that asks F96's /api/session for
 // it. The switch (app_on) is read from the company's record and from nothing
-// else: never a box, a cookie or a browser value.
+// else: never a box, a cookie or a browser value. The answer shape itself is
+// F96's one schema so the route and the frame cannot drift.
 
+import { frameSessionAnswerSchema } from '../../lib/auth/session-answer';
 import { normalizePrefs, type AppearancePrefs } from './prefs';
 
 export type FrameCompany = {
@@ -40,47 +42,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseCompany(raw: unknown): FrameCompany | null {
-  if (!isRecord(raw)) return null;
-  const companyId = raw.company_id;
-  const companyName = raw.company_name;
-  const paired = raw.paired_command_center_url;
-  const owner = raw.owner_label;
-  if (typeof companyId !== 'string' || !companyId) return null;
-  if (typeof companyName !== 'string' || !companyName) return null;
-  if (typeof raw.app_on !== 'boolean') return null;
-  if (paired !== undefined && paired !== null && typeof paired !== 'string') return null;
-  if (owner !== undefined && owner !== null && typeof owner !== 'string') return null;
-  return {
-    company_id: companyId,
-    company_name: companyName,
-    app_on: raw.app_on,
-    paired_command_center_url: typeof paired === 'string' ? paired : null,
-    owner_label: typeof owner === 'string' ? owner : null,
-  };
-}
-
-// Reads the answer of /api/session. Anything malformed is a signed-out shell,
+// Reads the answer of /api/session with F96's one schema. Anything malformed
+// (including an app_on that is not a real boolean) is a signed-out shell,
 // never a half-trusted company.
 export function parseFrameSession(raw: unknown): FrameSession | null {
-  if (!isRecord(raw)) return null;
-  if ('company' in raw && raw.company !== null) {
-    const company = parseCompany(raw.company);
-    if (!company) return null;
-    const prefs = isRecord(raw.prefs) ? normalizePrefs(raw.prefs as Partial<AppearancePrefs>) : undefined;
-    const setupDone =
-      typeof raw.setup_done === 'number' && Number.isFinite(raw.setup_done)
-        ? Math.max(0, Math.min(8, Math.floor(raw.setup_done)))
-        : undefined;
-    return {
-      company,
-      prefs,
-      frame: typeof raw.frame === 'boolean' ? raw.frame : undefined,
-      alerts_dot: raw.alerts_dot === true,
-      setup_done: setupDone,
-    };
-  }
-  return { company: null, frame: typeof raw.frame === 'boolean' ? raw.frame : undefined };
+  const parsed = frameSessionAnswerSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const answer = parsed.data;
+  const frame = typeof answer.frame === 'boolean' ? answer.frame : undefined;
+  if (answer.company === null) return { company: null, frame };
+  const prefs = isRecord(answer.prefs) ? normalizePrefs(answer.prefs as Partial<AppearancePrefs>) : undefined;
+  const setupDone =
+    typeof answer.setup_done === 'number' && Number.isFinite(answer.setup_done)
+      ? Math.max(0, Math.min(8, Math.floor(answer.setup_done)))
+      : undefined;
+  return {
+    company: {
+      company_id: answer.company.company_id,
+      company_name: answer.company.company_name,
+      app_on: answer.company.app_on,
+      paired_command_center_url: answer.company.paired_command_center_url ?? null,
+      owner_label: answer.company.owner_label ?? null,
+    },
+    prefs,
+    frame,
+    alerts_dot: answer.alerts_dot === true,
+    setup_done: setupDone,
+  };
 }
 
 // Inside the outer frame the request carries no cookie at all (credentials

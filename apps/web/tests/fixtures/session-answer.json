@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "session": {
+    "company_id": "company_demo",
+    "owner_id": "owner_demo",
+    "role": "owner",
+    "expires_at": "2026-12-23T12:00:00Z"
+  },
+  "company": {
+    "company_id": "company_demo",
+    "company_name": "Sample Bakery Co.",
+    "app_on": true,
+    "paired_command_center_url": null
+  },
+  "frame": false
+}

@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import type { ReactNode } from 'react';
+import Link from 'next/link';
 import {
   ArrowLeft,
   BarChart3,
@@ -30,6 +31,7 @@ import {
   type NavEntry,
   type NavIcon,
 } from '../../lib/nav';
+import { frameHref } from './access';
 import { hasPairedCommandCenter, type FrameCompany } from './session';
 import { BrandMark } from '../ui/primitives';
 import { SETUP_STEP_COUNT } from '../ui/tokens';
@@ -70,6 +72,7 @@ export type MenuProps = {
   onCloseDrawer?: () => void;
   onNavigate?: () => void;
   menuId?: string;
+  embed?: boolean;
 };
 
 function Entry({
@@ -77,11 +80,13 @@ function Entry({
   folded,
   active,
   alertsDot,
+  embed,
 }: {
   entry: NavEntry;
   folded: boolean;
   active: boolean;
   alertsDot: boolean;
+  embed: boolean;
 }) {
   const Icon = ICONS[entry.icon];
   if (!folded) {
@@ -94,8 +99,8 @@ function Entry({
     );
   }
   return (
-    <a
-      href={entry.href}
+    <Link
+      href={frameHref(entry.href, embed)}
       className={active ? 'fs-nav-entry fs-nav-entry-active' : 'fs-nav-entry'}
       aria-current={active ? 'page' : undefined}
     >
@@ -107,7 +112,7 @@ function Entry({
           <span className="sr-only">new alert</span>
         </>
       ) : null}
-    </a>
+    </Link>
   );
 }
 
@@ -125,6 +130,7 @@ export function Menu({
   onCloseDrawer,
   onNavigate,
   menuId = 'fs-menu',
+  embed = false,
 }: MenuProps) {
   const wide = drawer || menuWidth === 'wide';
   const safeSetup = Math.max(0, Math.min(SETUP_STEP_COUNT, Math.round(setupDone)));
@@ -139,12 +145,12 @@ export function Menu({
       aria-label="Main menu"
     >
       <div className="fs-menu-head">
-        <a className="fs-brand" href="/" aria-label="Funnel Studio home">
+        <Link className="fs-brand" href={frameHref('/', embed)} aria-label="Funnel Studio home">
           <BrandMark />
           <span className="fs-brand-word">
             Funnel <span className="fs-brand-accent">Studio</span>
           </span>
-        </a>
+        </Link>
         {drawer ? (
           <button type="button" className="fs-icon-btn fs-menu-toggle" aria-label="Close menu" onClick={onCloseDrawer}>
             <X size={16} aria-hidden="true" />
@@ -171,7 +177,7 @@ export function Menu({
       </div>
 
       <div className="fs-nav" onClick={onNavigate}>
-        <Entry entry={NAV_TOP} folded={isEntryFolded(NAV_TOP, folded)} active={activeEntryId === NAV_TOP.id} alertsDot={alertsDot} />
+        <Entry entry={NAV_TOP} folded={isEntryFolded(NAV_TOP, folded)} active={activeEntryId === NAV_TOP.id} alertsDot={alertsDot} embed={embed} />
         {NAV_GROUPS.map((group) => (
           <div className="fs-nav-group" key={group.id}>
             <div className="fs-nav-group-label">{group.label}</div>
@@ -182,6 +188,7 @@ export function Menu({
                 folded={isEntryFolded(entry, folded)}
                 active={activeEntryId === entry.id}
                 alertsDot={alertsDot}
+                embed={embed}
               />
             ))}
           </div>

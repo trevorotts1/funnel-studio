@@ -9,10 +9,43 @@ import { parseQueryPrefs, type AppearancePrefs } from './prefs';
 import {
   SESSION_ROUTE,
   parseFrameSession,
-  sessionRequestInit,
   type FrameSession,
 } from './session';
+import { apiFetch, onMemorySession } from '../../lib/auth/client';
 import { PHONE_BREAKPOINT } from '../ui/tokens';
+
+// Asks /api/session for the frame's company record. apiFetch sends the frame
+// marker, the in-memory session when there is one, and omits cookies when
+// framed. Anything malformed is a signed-out shell.
+export async function loadFrameSession(): Promise<FrameSession | null> {
+  try {
+    const response = await apiFetch(SESSION_ROUTE, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    });
+    return response.ok ? parseFrameSession(await response.json()) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Runs the loader now and again on every memory-session change (the moment the
+// framed pass has been traded, and when a session ends). Returns an
+// unsubscribe for unmount.
+export function watchFrameSession(onSession: (session: FrameSession | null) => void): () => void {
+  let active = true;
+  const load = () => {
+    void loadFrameSession().then((parsed) => {
+      if (active) onSession(parsed);
+    });
+  };
+  load();
+  const unsubscribe = onMemorySession(load);
+  return () => {
+    active = false;
+    unsubscribe();
+  };
+}
 
 export function useIsPhone(): boolean {
   const [phone, setPhone] = useState(false);
@@ -49,23 +82,10 @@ export function AppFrameRouter({
     setInFrame(framed);
     setQueryPrefs(parseQueryPrefs(window.location.search));
     setPhase('loading');
-
-    let cancelled = false;
-    fetch(SESSION_ROUTE, sessionRequestInit(framed))
-      .then(async (response) => (response.ok ? parseFrameSession(await response.json()) : null))
-      .then((parsed) => {
-        if (cancelled) return;
-        setSession(parsed);
-        setPhase('ready');
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSession(null);
-        setPhase('ready');
-      });
-    return () => {
-      cancelled = true;
-    };
+    return watchFrameSession((parsed) => {
+      setSession(parsed);
+      setPhase('ready');
+    });
   }, []);
 
   if (phase !== 'ready') {

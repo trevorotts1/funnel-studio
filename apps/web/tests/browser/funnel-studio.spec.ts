@@ -1,4 +1,6 @@
 import { test, expect, type Frame, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
 import { PARTS, isPartAvailable } from '../../src/lib/parts';
 
@@ -8,13 +10,24 @@ import { PARTS, isPartAvailable } from '../../src/lib/parts';
 // only. It never runs on the build Mac: GitHub runs it at the marks and, on
 // the second Mac, ufa_browser.sh runs it through its own hidden Chrome.
 
-const STANDIN_COMPANY = {
-  company_id: 'company_demo',
-  company_name: 'Sample Bakery Co.',
-  app_on: true,
-  paired_command_center_url: null,
-  owner_label: 'Owner Demo',
+type SessionAnswer = {
+  ok: true;
+  session: { company_id: string; owner_id: string; role: 'owner' | 'member'; expires_at: string };
+  company: {
+    company_id: string;
+    company_name: string;
+    app_on: boolean;
+    paired_command_center_url: string | null;
+    owner_label?: string | null;
+  };
+  frame?: boolean;
 };
+
+// One sample answer for GET /api/session, also parsed through F96's schema by
+// the unit test, so this test cannot invent a shape the server does not send.
+const SESSION_ANSWER = JSON.parse(
+  readFileSync(join(process.cwd(), 'tests/fixtures/session-answer.json'), 'utf8'),
+) as SessionAnswer;
 
 const WIDTHS = [1280, 390] as const;
 const LOOKS = ['dark', 'light'] as const;
@@ -23,28 +36,34 @@ const MODES = ['top', 'frame'] as const;
 type Look = (typeof LOOKS)[number];
 type Mode = (typeof MODES)[number];
 
-// Middleware sends any page without a session token to /sign-in; the stand-in
-// data needs this cookie on the document request, top level and inside a frame.
-// SameSite=None because the frame stand-in's outer page is about:blank.
-test.beforeEach(async ({ context, baseURL }) => {
-  const base = baseURL ?? 'http://127.0.0.1:3100';
-  await context.addCookies([
+function standInAnswer(overrides: { app_on?: boolean; frame?: boolean } = {}): SessionAnswer {
+  return {
+    ...SESSION_ANSWER,
+    frame: overrides.frame ?? SESSION_ANSWER.frame,
+    company: {
+      ...SESSION_ANSWER.company,
+      app_on: overrides.app_on ?? SESSION_ANSWER.company.app_on,
+    },
+  };
+}
+
+// The top page needs one session token in the middleware (F65B); a framed page
+// is public (/embed) and carries no session cookie at all.
+async function seedTopSession(page: Page, base: string) {
+  await page.context().addCookies([
     { name: SESSION_COOKIE, value: 'stand-in-session', url: `${base}/`, sameSite: 'None', secure: true },
   ]);
-});
+}
+
+function framePath(path: string): string {
+  return path === '/' ? '/embed' : `/embed${path}`;
+}
 
 async function installStandIn(page: Page) {
   await page.route('**/api/session', async (route) => {
     const request = route.request();
     const framed = request.headers()['x-fs-frame'] === '1';
-    const body = framed
-      ? {
-          company: STANDIN_COMPANY,
-          prefs: { look: 'dark', menu_width: 'rail' },
-          alerts_dot: false,
-          setup_done: 3,
-        }
-      : { company: STANDIN_COMPANY, alerts_dot: false, setup_done: 3 };
+    const body = standInAnswer({ frame: framed });
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
 }
@@ -64,7 +83,7 @@ async function openPart(
 ): Promise<Frame> {
   await page.setViewportSize({ width, height: 800 });
   await installStandIn(page);
-  const url = withLook(base, path, look);
+  const url = withLook(base, mode === 'frame' ? framePath(path) : path, look);
   if (mode === 'frame') {
     await page.setContent(
       `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${url}" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
@@ -74,6 +93,7 @@ async function openPart(
     if (!frame) throw new Error('the stand-in outer frame did not load');
     return frame;
   }
+  await seedTopSession(page, base);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   return page.mainFrame();
 }
@@ -288,6 +308,7 @@ test('F65-A2/A3: dark is the default, light can be chosen, and menu width surviv
   const base = baseURL ?? 'http://127.0.0.1:3100';
   await page.setViewportSize({ width: 1280, height: 800 });
   await installStandIn(page);
+  await seedTopSession(page, base);
 
   await page.goto(`${base}/?look=dark`, { waitUntil: 'domcontentloaded' });
   await waitReady(page.mainFrame(), 1280, 'dark', 'top');
@@ -330,16 +351,17 @@ test('F65-A7: inside a frame the prefs cookie is neither read nor set', async ({
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        company: STANDIN_COMPANY,
-        prefs: { look: 'dark', menu_width: 'rail' },
-        setup_done: 3,
-      }),
+      body: JSON.stringify(standInAnswer({ frame: request.headers()['x-fs-frame'] === '1' })),
     });
   });
 
+  // No session cookie at all: the framed entry is public and the stand-in
+  // session comes through the page's memory holder (setMemorySession).
+  const cookiesBefore = await page.context().cookies();
+  expect(cookiesBefore.filter((cookie) => cookie.name === SESSION_COOKIE).length, 'frame run needs no session cookie').toBe(0);
+
   await page.setContent(
-    `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${base}/" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
+    `<!doctype html><html><body style="margin:0"><iframe id="outer" title="outer frame" src="${base}/embed" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>`,
   );
   const handle = await page.waitForSelector('#outer');
   const frame = await handle.contentFrame();
@@ -359,11 +381,12 @@ test('F65-A1: a company whose app is off sees the one screen; other addresses an
 }) => {
   const base = baseURL ?? 'http://127.0.0.1:3100';
   await page.setViewportSize({ width: 1280, height: 800 });
+  await seedTopSession(page, base);
   await page.route('**/api/session', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ company: { ...STANDIN_COMPANY, app_on: false } }),
+      body: JSON.stringify(standInAnswer({ app_on: false })),
     });
   });
 

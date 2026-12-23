@@ -2,10 +2,11 @@
 
 import * as React from 'react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import Link from 'next/link';
 import { Menu as MenuIcon } from 'lucide-react';
 import { activeEntryForPath } from '../../lib/nav';
 import { PARTS, foldedSlots, type ScreenPart } from '../../lib/parts';
-import { APP_OFF_MESSAGE, resolveAppRoute, splitEmbedPath } from './access';
+import { APP_OFF_MESSAGE, frameHref, resolveAppRoute, splitEmbedPath } from './access';
 import { Menu } from './Menu';
 import { NotFoundContent } from './NotFoundContent';
 import {
@@ -200,13 +201,23 @@ export function AppFrame({
   if (loading) return <LoadingFrame />;
 
   if (gate.state === 'signed-out') {
+    const publicPage = gate.path === '/sign-in' || gate.embed;
     return (
       <div className="fs-app fs-bare" data-gate="signed-out" data-look={prefs.look} data-frame={frameMode ? 'true' : 'false'}>
         <main id="fs-panel-screen" className="fs-bare-main">
-          {children ?? (
+          {publicPage && children ? (
+            children
+          ) : (
             <div className="fs-panel fs-signin-card">
               <BrandMark size={28} />
-              <p>Sign in to continue.</p>
+              {frameMode ? (
+                <p>Open Funnel Studio from Command Center.</p>
+              ) : (
+                <>
+                  <p>Sign in to continue.</p>
+                  <Link href="/sign-in">Sign in</Link>
+                </>
+              )}
             </div>
           )}
         </main>
@@ -281,10 +292,10 @@ export function AppFrame({
         >
           <MenuIcon size={18} aria-hidden="true" />
         </button>
-        <a className="fs-phone-brand" href="/" aria-label="Funnel Studio home">
+        <Link className="fs-phone-brand" href={frameHref('/', embed)} aria-label="Funnel Studio home">
           <BrandMark size={18} />
           <span>Funnel Studio</span>
-        </a>
+        </Link>
       </div>
 
       {drawerOpen ? (
@@ -311,6 +322,7 @@ export function AppFrame({
             drawerOpen={drawerOpen}
             onCloseDrawer={() => closeDrawer(true)}
             onNavigate={() => closeDrawer(false)}
+            embed={embed}
           />
         </aside>
 
