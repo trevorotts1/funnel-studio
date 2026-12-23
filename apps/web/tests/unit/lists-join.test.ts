@@ -5,9 +5,13 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
+import LeadsPage from '../../src/app/leads/page';
+import PagesPage from '../../src/app/pages/page';
+import QuizzesPage from '../../src/app/quizzes/page';
+import TestsPage from '../../src/app/tests/page';
 import { makeRecordsHandler } from '../../src/app/api/records/route-factory';
 import { ListScreen } from '../../src/components/lists/ListScreens';
-import { readStoredList } from '../../src/components/lists/StoredList';
+import { StoredList, readStoredList } from '../../src/components/lists/StoredList';
 import { engineMoreSource, makeSetupRoute, makeSupabaseScreenPrefsStore } from '../../src/components/more/server';
 import { setMemorySession } from '../../src/lib/auth/client';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
@@ -245,6 +249,14 @@ test('each list renders one stored row of its own company and none of another', 
     const html = renderToStaticMarkup(createElement(ListScreen, { kind, company_id: A, records: body }));
     assert.ok(html.includes(own), `${kind} shows its own row`);
     assert.ok(!html.includes(foreign), `${kind} shows nothing of the other company`);
+  }
+});
+
+test('the four pages mount the screen that reads the stored records', async () => {
+  for (const [Page, kind] of [[PagesPage, 'pages'], [QuizzesPage, 'quizzes'], [TestsPage, 'tests'], [LeadsPage, 'leads']] as const) {
+    const screen = await Page({});
+    assert.equal(screen.type, StoredList, kind);
+    assert.equal(screen.props.kind, kind);
   }
 });
 
