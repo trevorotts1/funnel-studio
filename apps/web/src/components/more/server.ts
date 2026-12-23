@@ -14,6 +14,8 @@ import { readSessionCookieToken, readSessionHeader, decodeSessionCookie, type Se
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from '../../lib/auth/supabase';
 import { SupabaseSessionVerifier } from '../../lib/auth/supabase-store';
 import { ID_PATTERN } from '../../lib/contract/common';
+import { EngineRefusal } from '../../lib/engine';
+import { readEngineRecords, type EngineRecord } from '../../lib/engine-records';
 import {
   DEFAULT_SCREEN_PREFS,
   normalizeScreenPrefs,
@@ -55,6 +57,94 @@ export function connectMoreSource(source: MoreSource | null): void {
 
 export function currentMoreSource(): MoreSource | null {
   return connectedSource;
+}
+
+// The engine's own stored records, with the few facts only the app keeps: the
+// Convert & Flow link, the owner's decided approvals and the paired box.
+export function engineMoreSource(client: SupabaseClient | null): MoreSource {
+  // Every caller below takes the company from a verified session, and the read uses nothing else of it.
+  const read = (companyId: string, kinds: string[]) => readEngineRecords({ companyId } as StoreSession, kinds);
+
+  async function appRows(table: string, columns: string, companyId: string): Promise<Record<string, unknown>[]> {
+    if (!client) throw new Error('the app store is not configured');
+    const { data, error } = await client.from(table).select(columns).eq('company_id', companyId);
+    if (error) throw new Error('a stored fact could not be read');
+    return (data ?? []) as unknown as Record<string, unknown>[];
+  }
+
+  return {
+    async readSetupSnapshot(companyId) {
+      const [records, links, approvals] = await Promise.all([
+        read(companyId, ['binding', 'offer', 'audience_set', 'page_revision', 'tracking_plan']),
+        appRows('caf_connections', 'state', companyId),
+        appRows('approvals', 'status', companyId),
+      ]);
+      const count = (kind: string) => records.filter((record) => record.kind === kind).length;
+      // The engine stores no reconciliation and no "report read" record, so those two steps stay open.
+      return {
+        company_id: companyId,
+        convert_and_flow: links[0]?.state,
+        ad_accounts_linked: records.some((record) => typeof record.ad_account_id === 'string'),
+        offer_on_file: count('offer') > 0,
+        audiences_on_file: count('audience_set') > 0,
+        pages_drafted: count('page_revision'),
+        approvals_approved: approvals.filter((row) => row.status === 'approved').length,
+        tracking_records: count('tracking_plan'),
+      };
+    },
+
+    async listCompanyAlerts(companyId) {
+      return (await read(companyId, ['alert'])).map((record) => {
+        const body = bodyOf(record);
+        const on = body.page_key ? `page ${body.page_key}` : 'this campaign';
+        return {
+          company_id: record.client_id,
+          alert_id: record.record_id,
+          occurred_at: body.last_seen_at,
+          happened: body.state === 'recovered' ? `Recovery confirmed: ${body.line}` : body.line,
+          // The engine's own words to the owner about an alert (its recovery module).
+          to_do:
+            body.state === 'recovered'
+              ? `Winner decisions on ${on} are no longer frozen by this alert.`
+              : `Winner decisions on ${on} are frozen. The campaign agent is fixing it.`,
+        };
+      });
+    },
+
+    async listCompanyIdeas(companyId) {
+      return (await read(companyId, ['recommendation'])).map((record) => ({
+        company_id: record.client_id,
+        idea_id: record.record_id,
+        words: bodyOf(record).action,
+        reason: bodyOf(record).reason,
+      }));
+    },
+
+    async readCompanyTeam(companyId) {
+      const boxes = await appRows('paired_boxes', 'revoked_at', companyId);
+      if (!boxes.some((box) => box.revoked_at === null)) return null;
+      // Only the pairing is stored; whether the box itself has Telegram or claude-nine is not.
+      const state_line = 'Not recorded in the app';
+      return {
+        company_id: companyId,
+        doors: [
+          { door: 'chat_on_box', linked: true },
+          { door: 'telegram', state_line },
+          { door: 'claude_nine', state_line },
+        ],
+      };
+    },
+  };
+}
+
+function bodyOf(record: EngineRecord): Record<string, unknown> {
+  return isRecord(record.body) ? record.body : {};
+}
+
+export function moreSource(): MoreSource {
+  if (connectedSource) return connectedSource;
+  const admin = readSupabaseAdminEnv();
+  return engineMoreSource(admin ? createSupabaseAdminClient(admin.url, admin.key) : null);
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +376,9 @@ export function makeSetupRoute(getDeps: () => SetupRouteDeps | null): SetupHandl
       let raw: unknown;
       try {
         raw = await auth.deps.setupSource.readSetupSnapshot(auth.session.companyId);
-      } catch {
+      } catch (error) {
+        // An engine that does not answer must not take the look and menu width with it.
+        if (error instanceof EngineRefusal) return jsonResponse({ ok: true, prefs, setup: null }, 200);
         return jsonResponse(
           { ok: false, refusal: 'setup_unavailable', message: 'Setup progress is not available right now.' },
           503,
@@ -330,7 +422,7 @@ export function getSetupRouteDeps(): SetupRouteDeps | null {
   return {
     verifier: new SupabaseSessionVerifier(client),
     prefsStore: makeSupabaseScreenPrefsStore(client),
-    setupSource: currentMoreSource(),
+    setupSource: currentMoreSource() ?? engineMoreSource(client),
   };
 }
 
@@ -381,10 +473,9 @@ function callerCompany(caller: PageCaller): string | null {
 
 export async function loadAlertsForCaller(caller: PageCaller): Promise<AlertView[]> {
   const companyId = callerCompany(caller);
-  const source = currentMoreSource();
-  if (!companyId || !source) return [];
+  if (!companyId) return [];
   try {
-    return normalizeAlertRecords(await source.listCompanyAlerts(companyId), companyId);
+    return normalizeAlertRecords(await moreSource().listCompanyAlerts(companyId), companyId);
   } catch {
     return [];
   }
@@ -392,10 +483,9 @@ export async function loadAlertsForCaller(caller: PageCaller): Promise<AlertView
 
 export async function loadIdeasForCaller(caller: PageCaller): Promise<IdeaView[]> {
   const companyId = callerCompany(caller);
-  const source = currentMoreSource();
-  if (!companyId || !source) return [];
+  if (!companyId) return [];
   try {
-    return normalizeIdeaRecords(await source.listCompanyIdeas(companyId), companyId);
+    return normalizeIdeaRecords(await moreSource().listCompanyIdeas(companyId), companyId);
   } catch {
     return [];
   }
@@ -403,10 +493,9 @@ export async function loadIdeasForCaller(caller: PageCaller): Promise<IdeaView[]
 
 export async function loadTeamForCaller(caller: PageCaller): Promise<TeamView> {
   const companyId = callerCompany(caller);
-  const source = currentMoreSource();
-  if (!companyId || !source) return EMPTY_TEAM_VIEW;
+  if (!companyId) return EMPTY_TEAM_VIEW;
   try {
-    return normalizeTeamRecord(await source.readCompanyTeam(companyId), companyId);
+    return normalizeTeamRecord(await moreSource().readCompanyTeam(companyId), companyId);
   } catch {
     return EMPTY_TEAM_VIEW;
   }
