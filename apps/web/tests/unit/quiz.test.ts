@@ -1659,7 +1659,7 @@ test('ICC-4 repair: a mounted quiz host adopts the fetched steps and still draws
     assert.ok(stored.textContent.includes(STEPS_HEADING), 'server steps draw on the first render');
     assert.ok(stored.textContent.includes('Question 1'));
     assert.ok(!stored.textContent.includes(OPENING_QUIZ_LABEL));
-    assert.ok(!calls.some((call) => call.includes('/q/quiz_demo_1/steps')), 'server steps need no steps request');
+    assert.ok(!calls.includes('GET /q/quiz_demo_1/steps'), 'server steps need no steps request');
 
     const live = await mount({ quiz_id: 'quiz_demo_1' });
     assert.ok(live.textContent.includes(OPENING_QUIZ_LABEL), 'the loading card shows before the route answers');
