@@ -1,0 +1,89 @@
+name: Company walls
+
+# Runs on every pull request into main and on main itself. Pushing a feature
+# branch does not start it. No live service, key, browser or container is used:
+# the database is a throwaway PostgreSQL made inside the runner.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  company-wall:
+    name: Company wall test (throwaway database)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start a throwaway PostgreSQL
+        run: |
+          set -euo pipefail
+          if ! ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
+          PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)"
+          echo "PG_BIN=$PG_BIN" >> "$GITHUB_ENV"
+          echo "PG_PORT=55432" >> "$GITHUB_ENV"
+          "$PG_BIN/initdb" -D "$RUNNER_TEMP/pgdata" -U postgres --auth=trust --no-locale -E UTF8
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -o "-p 55432 -k $RUNNER_TEMP -c listen_addresses=127.0.0.1" -l "$RUNNER_TEMP/postgres.log" start
+          "$PG_BIN/createdb" -h 127.0.0.1 -p 55432 -U postgres wall_test
+          "$PG_BIN/psql" -h 127.0.0.1 -p 55432 -U postgres -d wall_test -c "select version();"
+
+      - name: Apply every migration in order
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          migrations=(supabase/migrations/*.sql)
+          if [ "${#migrations[@]}" -eq 0 ]; then
+            echo "No migrations found" >&2
+            exit 1
+          fi
+          for f in "${migrations[@]}"; do
+            echo "Applying $f"
+            "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d wall_test -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: Run the company-wall test
+        run: |
+          set -euo pipefail
+          "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d wall_test -v ON_ERROR_STOP=1 -f supabase/tests/walls.test.sql
+
+      - name: Show PostgreSQL log on failure
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/postgres.log" || true
+
+      - name: Stop throwaway PostgreSQL
+        if: always()
+        run: |
+          if [ -n "${PG_BIN:-}" ] && [ -d "$RUNNER_TEMP/pgdata" ]; then
+            "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -m immediate stop || true
+          fi
+          rm -rf "$RUNNER_TEMP/pgdata"
+
+  store-unit:
+    name: Store unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install packages
+        run: npm ci --no-audit --no-fund
+
+      - name: Run the store tests
+        run: node --import tsx --test tests/unit/store.test.ts
