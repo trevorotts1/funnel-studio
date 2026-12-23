@@ -1,0 +1,394 @@
+"""The cloud host of the pinned engine and the connected parts of one turn.
+
+`EngineHost` is the engine's host in the cloud: its store is the worker connection of one company,
+its files are that company's own run folders, and no message leaves through it.  In the Vercel
+function Skills 6, 44 and 71 are not there, so a command that reaches for one becomes a heavy job;
+the sandbox runs that job with this file as its entry:
+
+    python3 -m engine.host.compose --client <id> --run <id> --action <name> --inputs-file <json>
+                                   [--target-file <json>] [--approval <id>] [--origin <tag>]
+
+which is the engine's own `ufa.campaign.commands.run`, on the cloud store instead of a box's file.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import os
+import re
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+from engine.host.approvals import cloud_approvals_module
+from engine.host.conductor import ConductorError
+from engine.host.models import ModelConnections
+from engine.host.models.records import MemoryStore, new_state
+from engine.host.runner.files import RunnerFilesError, SupabaseStorageFiles
+from engine.host.store_conn import CloudStoreHost, install_cloud_dialect
+from engine.host.toolbox import SkillPack, ToolboxHost
+
+FILES_BUCKET = "company-files"  # the name lib/sandbox.ts hands every job
+CONNECTION_FIELDS = ("connection_id", "company_id", "connection_name", "kind", "address", "key_name")
+CHAT_REF = re.compile(r"^studio:([0-9a-fA-F-]{36})$")
+OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
+JOB_LINE = "This takes a while, so it is being worked on now."
+
+
+class NeedsSandbox(BaseException):
+    """A command reached for something only the sandbox has.  Not an Exception, so the engine's own
+    catch-all cannot record it as an unknown outcome; the engine rolls its open write back."""
+
+
+def digest(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
+
+
+def company_files() -> Optional[SupabaseStorageFiles]:
+    """The company files bucket, or None where no server key is set (tests, and the sandbox, whose runner carries files)."""
+    url = os.environ.get("NEXT_PUBLIC_SUPABASE_URL") or os.environ.get("SUPABASE_URL")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SECRET_KEY")
+    return SupabaseStorageFiles(url, FILES_BUCKET, key) if url and key else None
+
+
+class EngineHost(CloudStoreHost):
+    """The engine's host in the cloud, for one company."""
+
+    def __init__(self, *, dsn: Optional[str] = None, company_id: Optional[str] = None, pack_root: Any = "",
+                 workspace: Any = None, sandbox: bool = False, files: Any = None) -> None:
+        self._folder = None if workspace is not None else tempfile.TemporaryDirectory(prefix="ufa-engine-")
+        super().__init__(dsn=dsn, company_id=company_id, base_host=ToolboxHost(
+            SkillPack(pack_root), workspace if workspace is not None else self._folder.name))
+        self.sandbox, self.files, self.composed = sandbox, files, False
+
+    def store_connection(self) -> Any:
+        install_cloud_dialect()  # the engine writes its own database's words until it is told this one is PostgreSQL
+        return super().store_connection()
+
+    def _only_in_sandbox(self) -> None:
+        if self.composed and not self.sandbox:
+            raise NeedsSandbox()
+
+    def skill_folder(self, skill: int) -> Optional[str]:
+        self._only_in_sandbox()
+        return self.base_host.skill_folder(skill) if self.sandbox else None
+
+    def run_child(self, argv: Sequence[str], **given: Any) -> Dict[str, Any]:
+        self._only_in_sandbox()
+        return self.base_host.run_child(argv, **given)
+
+    def start_skill71_worker(self, client_id: str, run_id: str, role: str, instructions: str) -> Dict[str, Any]:
+        self._only_in_sandbox()
+        return {"session_id": None, "state": "unavailable", "line": "No page worker is connected to this command."}
+
+    def model_connection(self, role: str) -> None:
+        return None
+
+    def message_owner(self, client_id: str, text: str, *, message_key: str) -> Dict[str, Any]:
+        return {"message_key": message_key, "state": "unavailable", "line": "The owner reads this in the app."}
+
+    def send_event(self, event: Mapping[str, Any]) -> Dict[str, Any]:
+        return {"state": "sent", "line": "Stored."}  # the app's screens read the stored event itself
+
+    def keep_file(self, client_id: str, run_id: str, path: str, content: bytes) -> str:
+        kept = self.base_host.keep_file(client_id, run_id, path, content)
+        if self.files is not None:
+            try:
+                self.files.send_run_changes(client_id, run_id, [(kept.split("/", 3)[3], bytes(content))])
+            except RunnerFilesError as why:
+                raise self.base_host._unavailable(str(why)) from None
+        return kept
+
+    def fetch_file(self, client_id: str, run_id: str, path: str) -> bytes:
+        inside = self.base_host._inside(client_id, run_id, path)
+        if self.files is not None and not (self.base_host.workspace / inside).is_file():
+            try:
+                return self.files.fetch_file(client_id, run_id, inside.split("/", 3)[3])
+            except RunnerFilesError as why:
+                raise self.base_host._unavailable(str(why)) from None
+        return self.base_host.fetch_file(client_id, run_id, path)
+
+
+def composed_dispatcher(host: Any, clock: Any) -> Any:
+    """The dispatcher of the pack's own composition, with the one Funnel Studio approval record in place of
+    the box's; None for a pack made before it had a composition."""
+    try:
+        composition = importlib.import_module("ufa.studio.composition")
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("ufa", "ufa.studio", "ufa.studio.composition"):
+            raise
+        return None
+    engine = composition.compose(host, now=clock)
+    dispatcher, box = engine.dispatcher, engine.approvals
+    bridge = cloud_approvals_module(host, now=clock, inner=box)
+    for part in vars(engine).values():
+        if getattr(part, "approvals", None) is box:
+            part.approvals = bridge
+    engine.approvals = dispatcher.modules["approvals"] = bridge
+    dispatcher._handlers["approval.ask"] = bridge.handle
+    host.composed = True  # from here on a call for a skill comes from a command
+    return dispatcher
+
+
+# ---- heavy work -------------------------------------------------------------------------------------------
+def rows(host: Any, sql: str, params: Sequence[Any]) -> List[Any]:
+    connection = host.store_connection()
+    try:
+        return connection.execute(sql, params).fetchall()
+    finally:
+        connection.close()
+
+
+def queue_heavy(host: Any, company_id: str, run_id: str, name: str, inputs: Mapping[str, Any], origin: Mapping[str, Any], *,
+                request_key: str, target: Optional[Mapping[str, Any]] = None, approvals: Sequence[str] = ()) -> str:
+    """One heavy job row for this command; the same request key gives the same row."""
+    key = "heavy:" + digest(company_id, request_key)
+    ref = str((origin or {}).get("ref") or "")
+    chat = CHAT_REF.match(ref)
+    command = ["python3", "-m", "engine.host.compose", "--client", company_id, "--run", run_id, "--action", name]
+    # The runner brings the run folder into the sandbox, so the inputs travel as files of the run.
+    for option, value in (("--inputs-file", dict(inputs)), ("--target-file", target)):
+        if value is not None:
+            path = f"commands/{key[6:]}{option[1:-5]}.json"
+            host.keep_file(company_id, run_id, path, json.dumps(value, ensure_ascii=False).encode("utf-8"))
+            command += [option, path]
+    for approval in approvals:
+        command += ["--approval", approval]
+    if ref:
+        command += ["--origin", ref]
+    rows(host, "INSERT INTO public.jobs (company_id, kind, request_key, chat_id, run_id, payload) "
+               "VALUES (%s::uuid, 'heavy', %s, %s::uuid, %s, %s::jsonb) ON CONFLICT (company_id, request_key) DO NOTHING RETURNING id",
+         (company_id, key, chat.group(1) if chat else None, run_id,
+          json.dumps({"company_id": company_id, "command": command})))
+    return str(rows(host, "SELECT id FROM public.jobs WHERE company_id = %s::uuid AND request_key = %s", (company_id, key))[0][0])
+
+
+def queue_for_sandbox(dispatcher: Any, command: Mapping[str, Any]) -> Dict[str, Any]:
+    """The Result of a command that raised NeedsSandbox: it is a heavy job now, and answers `running`."""
+    from ufa.core.contracts import records  # type: ignore
+
+    job_id = queue_heavy(dispatcher.host, command["client_id"], command["run_id"], command["action"], command["inputs"],
+                         command.get("origin") or {}, request_key=command["request_key"], target=command["target"],
+                         approvals=command["approval_refs"])
+    return dispatcher.store.finish_command(records.result_for(
+        command, "running", JOB_LINE, records.time_text(dispatcher.now()), details={"job_id": job_id}))
+
+
+# ---- the engine as the agent sees it ------------------------------------------------------------------------
+def _plain_schema(schema: Any, file: str, depth: int = 0) -> Any:
+    """The input shape with the pack's own references written out: a model provider cannot follow them."""
+    from ufa.core.contracts import validate  # type: ignore
+
+    if isinstance(schema, list):
+        return [_plain_schema(item, file, depth) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    plain = {key: _plain_schema(value, file, depth) for key, value in schema.items() if key != "$ref"}
+    if "$ref" in schema:
+        found, where = validate.resolve(schema["$ref"], file) if depth < 8 else ({}, file)
+        plain = {**_plain_schema(found, where, depth + 1), **plain}
+    return plain
+
+
+class EngineBridge:
+    """`registry()` and `run_command()` over the engine's dispatcher, and `emit()` over its store, for one turn."""
+
+    def __init__(self, dispatcher: Any, request: Mapping[str, Any]) -> None:
+        self.dispatcher, self.store = dispatcher, dispatcher.store
+        self.company_id = request["company_id"]
+        self.turn = (self.company_id, request.get("chat_id"), request.get("turn_id") or request.get("job_id"))
+        self.new_run = "run-" + digest(*self.turn)[:24]
+        self.asked: Dict[str, int] = {}
+        origin = f"studio:{request.get('chat_id')}"
+        mine = [c["run_id"] for c in self.store.find(self.company_id, "campaign")
+                if (c.get("origin") or {}).get("ref") == origin]
+        self.run_id = request.get("run_id") or (mine[-1] if mine else self.new_run)
+
+    def registry(self) -> List[Dict[str, Any]]:
+        d = self.dispatcher
+        return [{"name": name, "description": d.words(name), "input_schema": _plain_schema(d._inputs[name], "actions.json")}
+                for name in d._handlers if name not in OWNER_ONLY]
+
+    def scope(self, run_id: str) -> Dict[str, str]:
+        found = self.store.get(self.company_id, "campaign", run_id) or self.binding() or {}
+        return {"client_id": self.company_id, "workspace_id": found.get("workspace_id", self.company_id),
+                "location_id": found.get("location_id", "not-connected"), "run_id": run_id}
+
+    def binding(self) -> Optional[Dict[str, Any]]:
+        found = self.store.find(self.company_id, "binding")
+        return found[0] if len(found) == 1 else None
+
+    def run_command(self, name: str, inputs: Mapping[str, Any], *, origin: Mapping[str, Any]) -> Dict[str, Any]:
+        from ufa.campaign.commands.dispatcher import present_revision, target_of  # type: ignore
+        from ufa.core.contracts import records  # type: ignore
+
+        if name == "campaign.start" and self.store.get(self.company_id, "campaign", self.run_id):
+            self.run_id = self.new_run
+        inputs = dict(inputs)
+        asked = digest(self.run_id, name, inputs)
+        self.asked[asked] = self.asked.get(asked, 0) + 1
+        request_key = "turn:" + digest(*self.turn, asked, self.asked[asked])
+        # A turn cut off after the command and before its Result was kept asks again under the same key.
+        earlier = self.store.result_of(self.company_id, request_key)
+        if earlier:
+            return earlier
+        try:
+            target = {"kind": "page", "id": inputs["page"]} if "page" in inputs else target_of(name, self.run_id, inputs)
+            binding = self.binding()
+            command = records.new(
+                "command", **self.scope(self.run_id), command_id="command:" + digest(request_key), request_key=request_key,
+                source_channel="chat", principal={"kind": "agent", "id": "studio-agent"},
+                binding_id=binding["binding_id"] if binding else "not-found", action=name, target=target,
+                expected_revision=present_revision(self.store, self.company_id, target), inputs=inputs, approval_refs=[],
+                origin=dict(origin))
+            return self.dispatcher.submit(command)
+        except NeedsSandbox:
+            return queue_for_sandbox(self.dispatcher, command)
+        except (KeyError, records.ContractError) as why:  # the model named the inputs wrongly; it is told and may ask again
+            return {"state": "refused", "failure_code": "invalid_input", "details": {},
+                    "message": f"The inputs of {name} are not right: {why}", "recovery_action": "Put the inputs right, then ask again."}
+
+    def queue_long_work(self, name: str, inputs: Mapping[str, Any], origin: Mapping[str, Any]) -> str:
+        """For a command that answers `running` and names no job of its own."""
+        return queue_heavy(self.dispatcher.host, self.company_id, self.run_id, name, inputs, origin,
+                           request_key="turn:" + digest(*self.turn, self.run_id, name, dict(inputs)))
+
+    def emit(self, event: Mapping[str, Any]) -> Dict[str, Any]:
+        """Keep one of the turn's own events: a question as the engine's card, the agent's words as a named event."""
+        common = {"event_id": event["event_id"], "occurred_at": event["occurred_at"], "origin": event["origin"]}
+        run_id = event.get("run_id") or self.run_id
+        if event["event_type"] == "card":
+            kept = {key: event[key] for key in ("card_kind", "record", "title", "state", "pictures", "next_actions")}
+            return emit_event(self.store, "card_event", {**self.scope(run_id), **common, **kept, "event_type": "card",
+                                                         "content": {**event["content"], **event["payload"]}})
+        body = {key: event[key] for key in ("chat_id", "turn_id", "role", "text", "created_at")}
+        return emit_event(self.store, "named_event", {**self.scope(run_id), **common, "event_type": event["event_type"], "body": body})
+
+
+def emit_event(store: Any, kind: str, event: Mapping[str, Any]) -> Dict[str, Any]:
+    from ufa.core.contracts import records  # type: ignore
+    from ufa.core.contracts.interfaces import Conflict  # type: ignore
+
+    try:
+        return store.emit(records.new(kind, **event))
+    except Conflict:  # the ids are made from what is said, so this is the same event sent again
+        return dict(event)
+
+
+def emit_named(dispatcher: Any, company_id: str, event_type: str, body: Mapping[str, Any], *, run_id: Optional[str] = None,
+               origin: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """One named event of the app (an approval asked or decided), kept through the engine's own store."""
+    from ufa.core.contracts import records  # type: ignore
+
+    inner = next((value for value in body.values() if isinstance(value, Mapping) and value.get("run_id")), {})
+    bridge = EngineBridge(dispatcher, {"company_id": company_id, "run_id": run_id or inner.get("run_id") or "run-none"})
+    origin = origin or inner.get("origin") or (inner.get("request") or {}).get("origin")
+    return emit_event(dispatcher.store, "named_event", {
+        **bridge.scope(bridge.run_id), "event_id": f"{event_type}:{digest(event_type, body)}",
+        "occurred_at": records.time_text(dispatcher.now()), "event_type": event_type, "body": dict(body),
+        **({"origin": dict(origin)} if origin else {})})
+
+
+# ---- the parts of one turn ------------------------------------------------------------------------------------
+class AgentModel(ModelConnections):
+    """F99's connections, with the engine's dotted command names in the form every provider accepts."""
+
+    def turn(self, company_id, role, messages, tools=(), *, max_tokens=4096):
+        names = {tool["name"].replace(".", "__"): tool["name"] for tool in tools}
+        said = [{**m, "tool_calls": [{**c, "name": c["name"].replace(".", "__")} for c in m["tool_calls"]]}
+                if m.get("tool_calls") else m for m in messages]
+        answer = super().turn(company_id, role, said, [{**t, "name": t["name"].replace(".", "__")} for t in tools],
+                              max_tokens=max_tokens)
+        for call in answer.get("tool_calls") or []:
+            call["name"] = names.get(call.get("name"), call.get("name"))
+        return answer
+
+
+def model_connections(company_id: str, connections: Any, secrets: Any, models: Any = None) -> AgentModel:
+    """The company's connections as the app sent them with this one request; nothing of them is kept."""
+    if not isinstance(connections, list) or not all(isinstance(row, Mapping) for row in connections):
+        raise ConductorError("the request carries no model connection list")
+    state = new_state(company_id)
+    for row in connections:
+        state["connections"][row.get("connection_id")] = {field: row.get(field) for field in CONNECTION_FIELDS}
+    chosen = next((row for row in connections if row.get("chosen")), connections[0] if len(connections) == 1 else None)
+    if chosen is not None:
+        state["chosen_connection_id"] = chosen.get("connection_id")
+        if chosen.get("model"):
+            state["models"]["agent"] = chosen["model"]
+    state["models"].update(models if isinstance(models, Mapping) else {})
+    store = MemoryStore()
+    store.save(company_id, state)
+    held = dict(secrets) if isinstance(secrets, Mapping) else {}
+    return AgentModel(store, secret_reader=held.get, timeout=300)
+
+
+class TurnStates:
+    """The conductor's turn state in `public.turn_states`, so a turn cut off is carried on by the next process."""
+
+    def __init__(self, host: Any, company_id: str) -> None:
+        self.host, self.company_id = host, company_id
+
+    def load(self, key: str) -> Optional[Mapping[str, Any]]:
+        found = rows(self.host, "SELECT state FROM public.turn_states WHERE company_id = %s::uuid AND state_key = %s",
+                     (self.company_id, key))
+        if not found:
+            return None
+        state = found[0][0]
+        return json.loads(state) if isinstance(state, str) else state
+
+    def save(self, key: str, state: Mapping[str, Any]) -> None:
+        rows(self.host, "INSERT INTO public.turn_states (company_id, state_key, state) VALUES (%s::uuid, %s, %s::jsonb) "
+                        "ON CONFLICT (company_id, state_key) DO UPDATE SET state = excluded.state, updated_at = now() RETURNING state_key",
+             (self.company_id, key, json.dumps(state)))
+
+
+def build_turn_deps(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """The model, the engine, the event sink, the kept state and the heavy queue of one turn."""
+    from engine.api.command import make_dispatcher
+
+    company_id = request.get("company_id") if isinstance(request, Mapping) else None
+    if not isinstance(company_id, str) or not company_id:
+        raise ConductorError("the turn names no company")
+    model = model_connections(company_id, request.get("model_connections"), request.get("secrets"), request.get("models"))
+    dispatcher = make_dispatcher(company_id=company_id)
+    bridge = EngineBridge(dispatcher, request)
+    return {"model": model, "engine": bridge, "emit": bridge.emit, "state_store": TurnStates(dispatcher.host, company_id),
+            "queue_long_work": bridge.queue_long_work}
+
+
+# ---- the sandbox's entry ----------------------------------------------------------------------------------------
+def main(argv: Sequence[str]) -> int:
+    from engine.api.command import engine_imports, make_dispatcher, pack_root
+
+    argv = list(argv)
+    origin = None
+    if "--origin" in argv:
+        at = argv.index("--origin")
+        origin = {"door": "app", "ref": argv[at + 1]}
+        del argv[at:at + 2]
+    company_id, run_id = argv[argv.index("--client") + 1], argv[argv.index("--run") + 1]
+    engine_imports()
+    from ufa.campaign.commands import run  # type: ignore
+
+    with tempfile.TemporaryDirectory(prefix="ufa-engine-") as workspace:
+        # The runner's working folder is this run's folder: what the engine keeps there goes back to the company's files.
+        parts = [value.replace(":", "+") for value in (company_id, run_id)]
+        (Path(workspace) / "runs" / parts[0]).mkdir(parents=True)
+        (Path(workspace) / "runs" / parts[0] / parts[1]).symlink_to(Path.cwd(), target_is_directory=True)
+        host = EngineHost(company_id=company_id, pack_root=pack_root(), workspace=workspace, sandbox=True)
+
+        def compose() -> SimpleNamespace:
+            made = make_dispatcher(company_id=company_id, host=host)
+            send = (lambda command: made.submit({**command, "origin": origin})) if origin else made.submit
+            return SimpleNamespace(store=made.store, dispatcher=SimpleNamespace(submit=send, refuse=made.refuse))
+
+        return run.main(argv, compose=compose)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
