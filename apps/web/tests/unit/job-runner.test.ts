@@ -40,6 +40,9 @@ const SANDBOX_DB = 'postgresql://worker.ref:planted-db-password@pooler.supabase.
 const T = '2026-12-23T18:00:00Z';
 const NOW = new Date('2026-12-23T18:05:00Z');
 
+// Node 20 has no WebSocket and the Supabase client will not start without one.
+(globalThis as unknown as Record<string, unknown>).WebSocket ??= class {};
+
 type Row = Record<string, any>;
 
 // Just enough of the database client: filters, order, one row, update, insert, rpc.
@@ -412,6 +415,27 @@ test('an engine that does not answer is asked again by a later keeper, three tim
   assert.equal(h.db.tables.chats[0].state, 'idle');
 });
 
+test('waits are no failed attempts: a turn that waited three times still gets three tries at the engine', async () => {
+  let down = false;
+  const h = harness(() =>
+    down ? new Response(null, { status: 500 }) : { state: 'waiting', waiting_on: 'model', reason: 'The model did not answer.' },
+  );
+  const job = await queueTurn(h.jobs);
+  for (let wait = 1; wait <= 3; wait += 1) {
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, 'waiting');
+    h.later(3_600_000);
+  }
+  down = true;
+  for (const left of ['running', 'running', 'failed']) {
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, left);
+    h.later(100_000);
+  }
+  assert.equal(h.calls.length, 6);
+  assert.equal((await h.jobs.getJob(job.job_id))?.payload.turn_id, TURN_2, 'the count is kept beside the turn');
+});
+
 test('a stop asked for during a turn ends the job as stopped', async () => {
   const h = harness(() => ({ state: 'done' }));
   const job = await queueTurn(h.jobs);
@@ -433,8 +457,9 @@ test('due timed work goes to the engine as its own tick for that company', async
   const [job] = await h.jobs.listJobs();
   assert.equal(job.state, 'done');
   assert.deepEqual(h.calls.map((call) => [call.body.op, call.body.company_id, call.body.command]), [
-    ['command', A, { client_id: A, action: ENGINE_TICK_ACTION, inputs: { period_key: easternDay(NOW) } }],
+    ['command', A, { client_id: A, action: ENGINE_TICK_ACTION, inputs: { period_key: '2026-12-23T18:00:00Z' } }],
   ]);
+  assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).jobs_started, 0);
 });
 
 test('a company with no account connected yet has no timed work, and that is no failure', async () => {
