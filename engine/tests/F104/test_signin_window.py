@@ -219,14 +219,6 @@ class SignInWindowTests(unittest.TestCase):
             make_window(browser, idle_limit_seconds=0)  # type: ignore[arg-type]
 
 
-class FakeLocator:
-    def __init__(self, count: int) -> None:
-        self._count = count
-
-    def count(self) -> int:
-        return self._count
-
-
 class FakeKeyboard:
     def __init__(self) -> None:
         self.typed: list[str] = []
@@ -255,20 +247,15 @@ class FakePlaywrightPage:
         *,
         url: str,
         token: Any = None,
-        password_fields: int = 1,
         screen: bytes = b"\x89PNG-production-browser-screen",
     ) -> None:
         self.url = url
         self.token = token
-        self.password_fields = password_fields
         self.screen = screen
         self.keyboard = FakeKeyboard()
         self.mouse = FakeMouse()
         self.navigated: list[str] = []
         self.screenshot_calls = 0
-
-    def locator(self, selector: str) -> FakeLocator:
-        return FakeLocator(self.password_fields if "password" in selector else 0)
 
     def evaluate(self, _script: str) -> Any:
         return self.token
@@ -296,9 +283,9 @@ class ProductionBrowserTests(unittest.TestCase):
         for name in ("send_key", "send_click", "screenshot_png", "signed_in", "sign_in_token", "close"):
             self.assertTrue(callable(getattr(PlaywrightSignInBrowser, name, None)), f"production SignInBrowser has {name}")
         initial = "https://caf-signin.example.test/sign-in"
-        page = FakePlaywrightPage(url=initial + "#step", token=None, password_fields=1)
+        page = FakePlaywrightPage(url=initial + "#step", token=None)
         closed: list[str] = []
-        browser = PlaywrightSignInBrowser(page, initial_url=initial, closer=lambda: closed.append("closed"))
+        browser = PlaywrightSignInBrowser(page, closer=lambda: closed.append("closed"))
 
         browser.send_key("a")
         browser.send_key("B")
@@ -324,11 +311,10 @@ class ProductionBrowserTests(unittest.TestCase):
         page.token = "bad\ntoken"
         self.assertIsNone(browser.sign_in_token())
 
-        # Leaving the sign-in page without a password field also means signed in.
+        # The emailed-code page is another address with no password field: still not signed in.
         page.token = None
-        page.url = "https://caf-signin.example.test/dashboard"
-        page.password_fields = 0
-        self.assertTrue(browser.signed_in())
+        page.url = "https://caf-signin.example.test/verify-code"
+        self.assertFalse(browser.signed_in())
 
         browser.navigate(initial)
         self.assertEqual(page.navigated, [initial])
@@ -341,8 +327,8 @@ class ProductionBrowserTests(unittest.TestCase):
             base = Path(tmp)
             initial = "https://caf-signin.example.test/sign-in"
             (base / "window.json").write_text(json.dumps({"url": initial}), encoding="utf-8")
-            page = FakePlaywrightPage(url=initial, token=None, password_fields=1)
-            browser = PlaywrightSignInBrowser(page, initial_url=initial)
+            page = FakePlaywrightPage(url=initial, token=None)
+            browser = PlaywrightSignInBrowser(page)
             opener = FakeCdpOpener(browser)
             planted = "planted-password-hunter2-0123456789"
 
@@ -373,8 +359,8 @@ class ProductionBrowserTests(unittest.TestCase):
             base = Path(tmp)
             initial = "https://caf-signin.example.test/sign-in"
             (base / "window.json").write_text(json.dumps({"url": initial}), encoding="utf-8")
-            page = FakePlaywrightPage(url=initial, token=None, password_fields=1)
-            browser = PlaywrightSignInBrowser(page, initial_url=initial)
+            page = FakePlaywrightPage(url=initial, token=None)
+            browser = PlaywrightSignInBrowser(page)
             opener = FakeCdpOpener(browser)
 
             def run(argv: list[str], **kwargs: Any) -> tuple[int, dict[str, Any]]:
@@ -387,8 +373,8 @@ class ProductionBrowserTests(unittest.TestCase):
             self.assertEqual((code, payload), (0, {"ok": True, "signed_in": False}))
             self.assertEqual((base / "screen.png").read_bytes(), page.screen)
 
-            page.url = "https://caf-signin.example.test/dashboard"
-            page.password_fields = 0
+            planted = "planted-window-sign-in-token-0007"
+            page.token = planted
             (base / "screen.png").unlink()
             code, payload = run(["state"])
             self.assertEqual((code, payload), (0, {"ok": True, "signed_in": True}))
@@ -401,8 +387,6 @@ class ProductionBrowserTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertFalse(payload["ok"])
 
-            planted = "planted-window-sign-in-token-0007"
-            page.token = planted
             code, payload = run(["token"])
             self.assertEqual((code, payload), (0, {"ok": True, "token": planted}))
 

@@ -41,49 +41,27 @@ LAUNCH_WAIT_SECONDS = 30.0
 TOKEN_MIN_LENGTH = 1
 TOKEN_MAX_LENGTH = 8192
 
-# Finds the stored refresh token in either browser storage without reading
-# the app's own code.  The browser's screen and token go only to the caller.
+# Convert & Flow keeps its sign-in in the browser's Firebase database, the same
+# record Skills 6 and 44 use; the refresh token is there only once the owner is
+# signed in, emailed code included. The database is never created here.
 TOKEN_JS = """
-() => {
-  const isToken = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 8192 && !/[\\r\\n\\u0000]/.test(value);
-  const find = (node, depth) => {
-    if (depth > 8 || node === null || typeof node !== 'object') return null;
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        const found = find(item, depth + 1);
-        if (found) return found;
-      }
-      return null;
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (/refresh.?token/i.test(key) && isToken(value)) return value;
-      const found = find(value, depth + 1);
-      if (found) return found;
-    }
-    return null;
+() => new Promise((resolve) => {
+  const request = indexedDB.open('firebaseLocalStorageDb');
+  request.onupgradeneeded = () => request.transaction.abort();
+  request.onerror = () => resolve(null);
+  request.onsuccess = () => {
+    const db = request.result;
+    const finish = (value) => { db.close(); resolve(value); };
+    if (!db.objectStoreNames.contains('firebaseLocalStorage')) return finish(null);
+    const rows = db.transaction('firebaseLocalStorage', 'readonly').objectStore('firebaseLocalStorage').getAll();
+    rows.onerror = () => finish(null);
+    rows.onsuccess = () => {
+      const tokens = rows.result.map((row) => row?.value?.stsTokenManager?.refreshToken);
+      finish(tokens.find((token) => typeof token === 'string' && token) ?? null);
+    };
   };
-  for (const store of [window.localStorage, window.sessionStorage]) {
-    try {
-      for (let index = 0; index < store.length; index += 1) {
-        const key = store.key(index) || '';
-        const raw = store.getItem(key) || '';
-        if (/refresh.?token/i.test(key) && isToken(raw)) return raw;
-        try {
-          const parsed = JSON.parse(raw);
-          const found = find(parsed, 0);
-          if (found) return found;
-        } catch (error) {}
-      }
-    } catch (error) {}
-  }
-  return null;
-}
+})
 """
-
-
-def _clean_url(value: str) -> str:
-    text = (value or "").strip().split("#", 1)[0]
-    return text.rstrip("/")
 
 
 def _valid_token(value: object) -> Optional[str]:
@@ -103,11 +81,9 @@ class PlaywrightSignInBrowser:
         self,
         page: Any,
         *,
-        initial_url: str = "",
         closer: Optional[Callable[[], None]] = None,
     ) -> None:
         self._page = page
-        self._initial_url = _clean_url(initial_url)
         self._closer = closer
         self._closed = False
 
@@ -133,12 +109,7 @@ class PlaywrightSignInBrowser:
         return bytes(data)
 
     def signed_in(self) -> bool:
-        if self._refresh_token() is not None:
-            return True
-        current = _clean_url(str(getattr(self._page, "url", "") or ""))
-        if current and self._initial_url and current != self._initial_url and not self._has_password_field():
-            return True
-        return False
+        return self._refresh_token() is not None
 
     def sign_in_token(self) -> Optional[str]:
         return self._refresh_token()
@@ -149,12 +120,6 @@ class PlaywrightSignInBrowser:
         self._closed = True
         if self._closer is not None:
             self._closer()
-
-    def _has_password_field(self) -> bool:
-        try:
-            return int(self._page.locator('input[type="password"]').count()) > 0
-        except Exception:
-            return False
 
     def _refresh_token(self) -> Optional[str]:
         try:
@@ -167,9 +132,7 @@ class PlaywrightSignInBrowser:
 class _CdpSession:
     """One short-lived Playwright connection to the sandbox Chrome over CDP."""
 
-    def __init__(self, initial_url: str, closer: Optional[Callable[[], None]] = None) -> None:
-        self._initial_url = initial_url
-        self._closer = closer
+    def __init__(self) -> None:
         self._playwright: Any = None
         self._browser: Any = None
         self._page: Any = None
@@ -188,7 +151,7 @@ class _CdpSession:
         if self._page is None:
             context = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
             self._page = context.new_page()
-        return PlaywrightSignInBrowser(self._page, initial_url=self._initial_url, closer=self._closer)
+        return PlaywrightSignInBrowser(self._page)
 
     def __exit__(self, *_exc: object) -> None:
         if self._playwright is not None:
@@ -268,7 +231,7 @@ def launch_chromium(
     else:
         return {"ok": False, "error": "the sandbox browser did not open its debugging port"}
     try:
-        with _CdpSession(url) as browser:
+        with _CdpSession() as browser:
             browser.navigate(url)
     except Exception:
         return {"ok": False, "error": "the sign-in page did not load"}
@@ -278,8 +241,8 @@ def launch_chromium(
 Opener = Callable[[str], Any]
 
 
-def _default_opener(url: str) -> _CdpSession:
-    return _CdpSession(url)
+def _default_opener(_url: str) -> _CdpSession:
+    return _CdpSession()
 
 
 def _with_browser(

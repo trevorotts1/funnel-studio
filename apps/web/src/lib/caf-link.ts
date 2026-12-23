@@ -708,7 +708,11 @@ export type SignInWindowHandle = {
   close(reason?: string): Promise<void>;
 };
 
-export type SignInWindowStarter = (request: SignInWindowStartRequest) => Promise<SignInWindowHandle>;
+export type SignInWindowStarter = {
+  (request: SignInWindowStartRequest): Promise<SignInWindowHandle>;
+  // Finds this company's open window when another server process started it.
+  attach?(companyId: string, windowId: string): Promise<SignInWindowHandle | null>;
+};
 
 export type SignInWindowView = {
   window_id: string;
@@ -763,9 +767,7 @@ export function signInAllowedHosts(signInUrl: string | null | undefined): string
 type WindowEntry = {
   window_id: string;
   company_id: string;
-  owner_id: string;
   handle: SignInWindowHandle;
-  startedAtMs: number;
   lastActivityMs: number;
 };
 
@@ -795,8 +797,15 @@ export class CafSignInManager {
     return Math.round(this.idleLimitMs / 1000);
   }
 
-  private entryFor(companyId: string, windowId: string): WindowEntry {
-    const entry = this.entries.get(windowId);
+  private async entryFor(companyId: string, windowId: string): Promise<WindowEntry> {
+    let entry = this.entries.get(windowId);
+    if (!entry) {
+      const handle = await this.starter?.attach?.(companyId, windowId);
+      if (handle) {
+        entry = { window_id: windowId, company_id: companyId, handle, lastActivityMs: this.clock() };
+        this.entries.set(windowId, entry);
+      }
+    }
     if (!entry || entry.company_id !== companyId) {
       throw new CafRefusal('window_not_found', 'That sign-in window is not open for this company.', 404);
     }
@@ -816,7 +825,12 @@ export class CafSignInManager {
   async start(companyId: string, ownerId: string): Promise<SignInWindowStart> {
     idSchema.parse(companyId);
     idSchema.parse(ownerId);
-    if (this.openWindowFor(companyId)) {
+    const open = this.openWindowFor(companyId);
+    if (open && this.starter?.attach && !(await this.starter.attach(companyId, open.window_id))) {
+      // It ended through another server process.
+      await open.handle.close('ended').catch(() => undefined);
+      this.entries.delete(open.window_id);
+    } else if (open) {
       throw new CafRefusal('window_already_open', 'A sign-in window is already open for this company.', 409);
     }
     if (!this.starter) {
@@ -841,14 +855,11 @@ export class CafSignInManager {
       if (error instanceof CafRefusal) throw error;
       throw new CafRefusal('signin_unavailable', CAF_SIGNIN_START_UNAVAILABLE, 503);
     }
-    const nowMs = this.clock();
     this.entries.set(windowId, {
       window_id: windowId,
       company_id: companyId,
-      owner_id: ownerId,
       handle,
-      startedAtMs: nowMs,
-      lastActivityMs: nowMs,
+      lastActivityMs: this.clock(),
     });
     return { window_id: windowId, plain_line: CAF_SIGNIN_PLAIN_LINE, idle_limit_seconds: this.idleSeconds() };
   }
@@ -872,7 +883,7 @@ export class CafSignInManager {
   }
 
   async poll(companyId: string, windowId: string): Promise<SignInWindowView> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     const snapshot = await entry.handle.poll();
     if (snapshot.done) {
       const token = await entry.handle.takeToken();
@@ -921,7 +932,7 @@ export class CafSignInManager {
 
   // Forward one typed key to the sandbox's browser. Nothing else sees it.
   async sendKey(companyId: string, windowId: string, key: string): Promise<{ window_id: string; plain_line: string }> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     await this.assertActive(entry);
     if (typeof key !== 'string' || key.length < 1 || key.length > 64 || key.includes('\0')) {
       throw new CafRefusal('bad_key', 'A typed key is one short string.', 400);
@@ -937,7 +948,7 @@ export class CafSignInManager {
     x: number,
     y: number,
   ): Promise<{ window_id: string; plain_line: string }> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     await this.assertActive(entry);
     for (const value of [x, y]) {
       if (!Number.isInteger(value) || value < 0 || value > 100000) {
@@ -950,7 +961,7 @@ export class CafSignInManager {
   }
 
   async close(companyId: string, windowId: string, reason = 'owner'): Promise<SignInWindowView> {
-    const entry = this.entryFor(companyId, windowId);
+    const entry = await this.entryFor(companyId, windowId);
     await entry.handle.close(reason).catch(() => undefined);
     this.entries.delete(windowId);
     return {

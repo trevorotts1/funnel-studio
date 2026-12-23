@@ -125,6 +125,12 @@ export function CafSignInWindow({
   const clockRef = useRef<() => number>(nowProp ?? (() => Date.now()));
   if (nowProp) clockRef.current = nowProp;
 
+  // One command at a time, so the sandbox's browser gets the keys in typing order.
+  const inputQueue = useRef<Promise<void>>(Promise.resolve());
+  const enqueue = useCallback((send: () => Promise<void>) => {
+    inputQueue.current = inputQueue.current.then(send).catch(() => undefined);
+  }, []);
+
   const [windowId, setWindowId] = useState<string | null>(initialWindowId);
   const [phase, setPhase] = useState<'opening' | 'open' | 'done' | 'closed' | 'error'>(
     initialWindowId ? 'open' : 'opening',
@@ -166,7 +172,10 @@ export function CafSignInWindow({
   useEffect(() => {
     if (!open || !windowId || phase !== 'open') return;
     let cancelled = false;
+    let polling = false;
     const pollOnce = async (): Promise<void> => {
+      if (polling) return;
+      polling = true;
       try {
         const view = await transport.poll(windowId);
         if (cancelled) return;
@@ -188,6 +197,8 @@ export function CafSignInWindow({
         if (!cancelled) {
           setMessage(error instanceof Error ? error.message : 'The sign-in window could not be reached.');
         }
+      } finally {
+        polling = false;
       }
     };
     void pollOnce();
@@ -237,9 +248,9 @@ export function CafSignInWindow({
       event.preventDefault();
       markActivity();
       const request = cafSignInKeyRequest(windowId, event.key);
-      void transport.sendKey(request.window_id, request.key).catch(() => undefined);
+      enqueue(() => transport.sendKey(request.window_id, request.key));
     },
-    [windowId, phase, markActivity, transport],
+    [windowId, phase, markActivity, enqueue, transport],
   );
 
   const handleClick = useCallback(
@@ -254,9 +265,9 @@ export function CafSignInWindow({
       const y = Math.max(0, Math.min(height, Math.round(((event.clientY - rect.top) / rect.height) * height)));
       markActivity();
       const request = cafSignInClickRequest(windowId, x, y);
-      void transport.sendClick(request.window_id, request.x, request.y).catch(() => undefined);
+      enqueue(() => transport.sendClick(request.window_id, request.x, request.y));
     },
-    [windowId, phase, markActivity, transport],
+    [windowId, phase, markActivity, enqueue, transport],
   );
 
   const visible = open && phase !== 'done' && phase !== 'closed';

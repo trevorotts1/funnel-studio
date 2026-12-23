@@ -297,6 +297,24 @@ export const vercelSandboxFactory: SandboxFactory = async (params) => {
   return sandbox as unknown as SandboxLike;
 };
 
+export type FoundSandbox = SandboxLike & {
+  readonly status: string;
+  readonly tags?: Record<string, string>;
+};
+
+// Finds a sandbox another server process started (F104's sign-in window).
+export type SandboxFinder = (name: string) => Promise<FoundSandbox | null>;
+
+export const vercelSandboxFinder: SandboxFinder = async (name) => {
+  const { Sandbox } = await import('@vercel/sandbox');
+  try {
+    return (await Sandbox.get({ name })) as unknown as FoundSandbox;
+  } catch (error) {
+    if ((error as { response?: { status?: number } } | null)?.response?.status === 404) return null;
+    throw error;
+  }
+};
+
 export type StartSandboxInput = {
   purpose: SandboxPurpose;
   name?: string;
@@ -459,6 +477,8 @@ export async function startJobSandbox(input: StartJobSandboxInput): Promise<Star
 // F104's sign-in window starts its sandbox through this one starter, so saved
 // copies stay off there too.
 export type StartSignInSandboxInput = {
+  name?: string;
+  tags?: Record<string, string>;
   timeoutMs?: number;
   image?: string;
   vcpus?: number;
@@ -471,12 +491,13 @@ export type StartSignInSandboxInput = {
 export async function startSignInSandbox(input: StartSignInSandboxInput): Promise<StartedSandbox> {
   return startSandbox({
     purpose: 'sign_in',
+    name: input.name,
     timeoutMs: input.timeoutMs ?? DEFAULT_SIGNIN_TIME_LIMIT_MS,
     image: input.image,
     vcpus: input.vcpus,
     network: input.network,
     env: input.env,
-    tags: {},
+    tags: input.tags,
     factory: input.factory,
     onTimeout: input.onTimeout,
   });
