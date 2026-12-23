@@ -114,6 +114,31 @@ class TestEngineWalls(unittest.TestCase):
             self.admin.execute(MIGRATION.read_text(encoding="utf-8"))
         self.assertEqual(self.admin.execute(FINGERPRINT).fetchall(), before)
 
+    def test_supabase_default_grants_leave_no_definer_function_open(self):
+        """Supabase grants every new public function to anon and authenticated; a plain database does not."""
+        import psycopg
+
+        name = "ufa_supabase_grants_test"
+        if not self.admin.execute("SELECT to_regrole('anon')").fetchone()[0]:
+            self.admin.execute("CREATE ROLE anon NOLOGIN")
+            self.addCleanup(self.admin.execute, "DROP ROLE anon")
+        self.admin.execute(f"DROP DATABASE IF EXISTS {name}")
+        self.admin.execute(f"CREATE DATABASE {name}")
+        self.addCleanup(self.admin.execute, f"DROP DATABASE {name}")
+        with psycopg.connect(ADMIN_DSN, dbname=name, autocommit=True) as db:
+            db.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated")
+            for migration in sorted(MIGRATION.parent.glob("*.sql")):
+                db.execute(migration.read_text(encoding="utf-8"))
+            for role, allowed in {
+                "anon": [],
+                "authenticated": ["app_company_is_frozen"],
+                "worker": ["app_company_is_frozen", "app_engine_walls", "app_live_attach_events"],
+            }.items():
+                rows = db.execute(
+                    "SELECT proname::text FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prosecdef "
+                    "AND has_function_privilege(%s, oid, 'EXECUTE') ORDER BY 1", (role,)).fetchall()
+                self.assertEqual([r[0] for r in rows], allowed, role)
+
 
 if __name__ == "__main__":
     unittest.main()

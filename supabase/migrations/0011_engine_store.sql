@@ -104,3 +104,30 @@ $$;
 revoke insert, update, delete, truncate on public.turn_states from authenticated;
 grant select on public.turn_states to authenticated;
 grant select, insert, update, delete on public.turn_states to worker;
+
+-- Supabase grants every new function in schema public to anon and authenticated
+-- by default privileges, so a revoke from public alone leaves the definer
+-- functions of 0002 to 0011 open to anyone. Only the exact grants to worker,
+-- service_role and supabase_auth_admin stay. app_company_id() asks
+-- app_company_is_frozen() as the signed-in session, so that one grant stays too.
+grant execute on function public.app_live_attach_events() to worker;
+do $$
+declare
+  v_function regprocedure;
+begin
+  for v_function in
+    select p.oid::regprocedure
+    from pg_proc p
+    where p.pronamespace = 'public'::regnamespace and p.prosecdef
+    order by p.oid
+  loop
+    execute format('revoke execute on function %s from public', v_function);
+    if v_function <> 'public.app_company_is_frozen(uuid)'::regprocedure then
+      execute format('revoke execute on function %s from authenticated', v_function);
+    end if;
+    if to_regrole('anon') is not null then
+      execute format('revoke execute on function %s from anon', v_function);
+    end if;
+  end loop;
+end
+$$;
