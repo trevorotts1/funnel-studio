@@ -538,6 +538,19 @@ test('F78-A5: the ads route refuses an anonymous or invalid caller before readin
   assert.equal(badCookie.status, 401);
   assert.deepEqual(calls, [], 'no stored record is read for a refused caller');
 
+  // Inside a frame no cookie is read: a framed caller needs the session header.
+  const framedCookie = await route.GET(
+    new Request(`${APP}/api/ads`, {
+      headers: {
+        'x-fs-frame': '1',
+        cookie: `ufa_session=${Buffer.from(JSON.stringify({ access_token: TOKEN_A })).toString('base64url')}`,
+      },
+    }),
+  );
+  assert.equal(framedCookie.status, 401);
+  assert.equal((await readBody(framedCookie))?.refusal, 'no_session');
+  assert.deepEqual(calls, [], 'a framed cookie is never used and reads no record');
+
   const noAuth = makeAdsRoute(() => null);
   const tokenNoDeps = await noAuth.GET(
     new Request(`${APP}/api/ads`, { headers: { 'x-ufa-session': TOKEN_A } }),

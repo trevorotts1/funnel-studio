@@ -23,8 +23,9 @@ export type AdsRouteDeps = {
 
 export function makeAdsRoute(getDeps: () => AdsRouteDeps | null) {
   async function GET(request: Request): Promise<Response> {
+    const frame = request.headers.get('x-fs-frame') === '1';
     const headerToken = readSessionHeader(request);
-    const cookieToken = headerToken ? null : readSessionCookieToken(request);
+    const cookieToken = frame || headerToken ? null : readSessionCookieToken(request);
     if (!headerToken && !cookieToken) {
       return jsonResponse({ ok: false, refusal: 'no_session', message: 'A session is needed.' }, 401);
     }
@@ -35,7 +36,7 @@ export function makeAdsRoute(getDeps: () => AdsRouteDeps | null) {
         503,
       );
     }
-    const found = await authenticateRequest(request, deps.verifier, { allowCookie: true });
+    const found = await authenticateRequest(request, deps.verifier, { allowCookie: !frame });
     if (!found.ok) {
       return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
     }
