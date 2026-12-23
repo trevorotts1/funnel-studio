@@ -1,3 +1,4 @@
+import { normalizedAddress } from './address';
 import { verifyDirectSignIn, requestSignInCode } from './direct';
 import type { AuthDeps } from './deps';
 import { authenticateRequest, jsonResponse } from './http';
@@ -12,6 +13,14 @@ import { readSessionCookieToken, readSessionHeader, serializeSessionCookie } fro
 // GET /api/session:
 //   the top page reads its first-party cookie; a framed request (x-fs-frame: 1)
 //   reads the x-ufa-session header only and never a cookie.
+
+// The app's base path for a post-sign-in redirect: '/' at the root, '/base/'
+// when a proxy serves the app under a subpath.
+export function appBasePath(appAddress: string): string {
+  const base = normalizedAddress(appAddress);
+  const path = base ? new URL(base).pathname.replace(/\/+$/, '') : '';
+  return `${path}/`;
+}
 
 export function makeSessionRoute(getDeps: () => AuthDeps | null) {
   async function GET(request: Request): Promise<Response> {
@@ -172,7 +181,7 @@ async function handlePassForm(request: Request, deps: AuthDeps, nowMs: number): 
   return new Response(null, {
     status: 303,
     headers: {
-      location: '/',
+      location: appBasePath(deps.appAddress),
       'cache-control': 'no-store',
       'set-cookie': serializeSessionCookie(result.session, nowMs),
     },

@@ -419,11 +419,12 @@ function harness(options: { deps?: boolean; source?: Partial<LibrarySource> } = 
 function makeRequest(
   method: string,
   path: string,
-  options: { token?: string; cookie?: string; body?: unknown } = {},
+  options: { token?: string; cookie?: string; frame?: boolean; body?: unknown } = {},
 ): Request {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.token) headers[SESSION_HEADER] = options.token;
   if (options.cookie) headers.cookie = options.cookie;
+  if (options.frame) headers['x-fs-frame'] = '1';
   let body: string | undefined;
   if (options.body !== undefined) {
     headers['content-type'] = 'application/json';
@@ -993,6 +994,15 @@ test('F87-A4 routes: every library handler refuses a caller who is not signed in
     if (previousKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = previousKey;
     if (previousSecret !== undefined) process.env.SUPABASE_SECRET_KEY = previousSecret;
   }
+});
+
+test('A1: library routes never read a cookie on a framed request', async () => {
+  const h = harness();
+  const cookie = `${SESSION_COOKIE}=${encodeSessionCookie({ token: TOKEN_A, refresh_token: null })}`;
+  const res = await h.handlers.get(makeRequest('GET', LIBRARY_ROUTE, { cookie, frame: true }));
+  assert.equal(res.status, 401);
+  assert.equal((await readJson(res)).refusal, 'no_session');
+  assert.equal(writes(h.db).length, 0);
 });
 
 test('F87-A4 store failures are plain refusals and hide database text', async () => {
