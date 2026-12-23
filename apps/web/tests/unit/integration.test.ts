@@ -282,7 +282,7 @@ function makeApprovalWorld(
   const publishRecords = new MemoryPublishRecordSource();
   publishRecords.seed(COMPANY, LOCATION, RUN, storedPages());
   let nowMs = T0;
-  const actionRuns: unknown[] = [];
+  const actionRuns: Array<{ approval_id: string }> = [];
   const deps: ApprovalsDeps = {
     verifier,
     authStore,
@@ -290,7 +290,8 @@ function makeApprovalWorld(
     store,
     publishRecords,
     runApprovedAction: (approval) => {
-      actionRuns.push(approval);
+      // Like the real runner: asked again for the same approval, it does nothing more.
+      if (!actionRuns.some((ran) => ran.approval_id === approval.approval_id)) actionRuns.push(approval);
     },
     now: () => new Date(nowMs),
   };

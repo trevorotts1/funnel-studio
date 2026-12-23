@@ -52,7 +52,7 @@ import {
   type Turn,
   type WorkingMode,
 } from '../components/thread/view';
-import { ENGINE_SCHEMA } from './engine-store';
+import { ENGINE_SCHEMA, readAllRows } from './engine-store';
 
 export type { WorkingMode };
 export type JobStateContract = JobState;
@@ -972,25 +972,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 type StoredEngineEvent = { seq: number; event: Record<string, unknown> };
-const EVENT_PAGE = 1000;
 
 // The same stored events read as the events route (components/steps/events-server.ts):
 // one company's rows from the engine's events table, in stored order.
 async function readEngineEvents(client: SupabaseClient, companyId: string): Promise<StoredEngineEvent[]> {
-  // Supabase answers at most 1,000 rows a read, so the newest events need the later pages.
-  const stored: unknown[] = [];
-  for (;;) {
-    const { data, error } = await client
+  const { data: stored, error } = await readAllRows((from, to) =>
+    client
       .schema(ENGINE_SCHEMA).from('events')
       .select('*')
       .eq('client_id', companyId)
       .order('seq', { ascending: true })
-      .range(stored.length, stored.length + EVENT_PAGE - 1);
-    if (error) throw new Error('events could not be read');
-    const page: unknown[] = Array.isArray(data) ? data : [];
-    stored.push(...page);
-    if (page.length < EVENT_PAGE) break;
-  }
+      .range(from, to),
+  );
+  if (error) throw new Error('events could not be read');
   const rows: StoredEngineEvent[] = [];
   for (const raw of stored) {
     if (!isRecord(raw)) throw new Error('event row is malformed');

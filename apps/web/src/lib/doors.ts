@@ -15,7 +15,7 @@ import { appBasePath } from './auth/session-route';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
-import { ENGINE_SCHEMA } from './engine-store';
+import { ENGINE_SCHEMA, readAllRows } from './engine-store';
 
 // F97 — the secure interface (doors), Design 7, C05.
 //
@@ -723,6 +723,7 @@ export class SupabaseDoorStore implements DoorStore {
       .select('payload')
       .eq('company_id', companyId)
       .eq('chat_id', chatId)
+      .eq('kind', 'turn')
       .eq('state', 'waiting')
       .eq('waiting_on', 'owner')
       .order('sort_seq', { ascending: false })
@@ -731,28 +732,40 @@ export class SupabaseDoorStore implements DoorStore {
     if (error) throw new Error('waiting question could not be read');
     if (!data) return null;
     const payload = (data as { payload?: unknown }).payload;
-    if (!isObject(payload)) return null;
-    const questionId = payload.question_id;
-    const choices = payload.choices;
+    // Written by the job runner when a turn stops at a question (lib/job-runner.ts).
+    const question = isObject(payload) ? payload.waiting_question : null;
+    if (!isObject(question)) return null;
+    const questionId = question.question_id;
+    const choices = question.choices;
     if (typeof questionId !== 'string' || !Array.isArray(choices)) return null;
     const lines = choices.filter((choice): choice is string => typeof choice === 'string');
     return { question_id: questionId, choices: lines };
   }
 
-  // shortcut: a waiting question is derived from the waiting job; clearing it
-  // is F100's resume path when it picks the answer up. Nothing is deleted here.
-  async clearWaitingQuestion(_companyId: string, _chatId: string): Promise<void> {
-    return;
+  // The answer is its own turn, so the turn that asked is over. Should this write
+  // fail, the job runner ends it when the answer's turn starts.
+  async clearWaitingQuestion(companyId: string, chatId: string): Promise<void> {
+    await this.client
+      .from('jobs')
+      .update({ state: 'done', waiting_on: null, reason: null, updated_at: new Date().toISOString() })
+      .eq('company_id', companyId)
+      .eq('chat_id', chatId)
+      .eq('kind', 'turn')
+      .eq('state', 'waiting')
+      .eq('waiting_on', 'owner');
   }
 
   async listEvents(companyId: string): Promise<DoorEvent[]> {
-    const { data, error } = await this.client
-      .schema(ENGINE_SCHEMA).from('events')
-      .select('client_id, event_id, run_id, seq, text')
-      .eq('client_id', companyId)
-      .order('seq', { ascending: true });
+    const { data, error } = await readAllRows((from, to) =>
+      this.client
+        .schema(ENGINE_SCHEMA).from('events')
+        .select('client_id, event_id, run_id, seq, text')
+        .eq('client_id', companyId)
+        .order('seq', { ascending: true })
+        .range(from, to),
+    );
     if (error) throw new Error('events could not be read');
-    return ((data ?? []) as Record<string, unknown>[]).map((row) => {
+    return (data as Record<string, unknown>[]).map((row) => {
       if (String(row.client_id) !== companyId) throw new Error('event belongs to another company');
       return {
         event_id: String(row.event_id),

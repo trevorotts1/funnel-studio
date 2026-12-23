@@ -39,6 +39,7 @@ import {
 } from '../../src/lib/steps';
 import { SESSION_COOKIE, SESSION_HEADER, encodeSessionCookie, type SessionClaims } from '../../src/lib/auth/session';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
+import { SupabaseDoorStore } from '../../src/lib/doors';
 import { StoreRefusal, validateSession } from '../../src/lib/store';
 import * as eventsRoute from '../../src/app/api/events/route';
 
@@ -1180,6 +1181,7 @@ class FakeTable {
 class FakeQuery implements PromiseLike<QueryResult> {
   private filters: Array<{ col: string; val: unknown }> = [];
   private orderBy: { col: string; ascending: boolean } | null = null;
+  private window: [number, number] = [0, 1000]; // Supabase answers at most 1,000 rows a read
 
   constructor(private db: FakeSupabase, private table: string, private op: string) {}
 
@@ -1190,6 +1192,11 @@ class FakeQuery implements PromiseLike<QueryResult> {
 
   order(col: string, opts?: { ascending?: boolean }): this {
     this.orderBy = { col, ascending: opts?.ascending !== false };
+    return this;
+  }
+
+  range(from: number, to: number): this {
+    this.window = [from, Math.min(to + 1, from + 1000)];
     return this;
   }
 
@@ -1223,13 +1230,13 @@ class FakeQuery implements PromiseLike<QueryResult> {
     if (this.orderBy) {
       const { col, ascending } = this.orderBy;
       selected.sort((a, b) => {
-        const left = String(a[col]);
-        const right = String(b[col]);
+        const left = a[col] as string | number;
+        const right = b[col] as string | number;
         const cmp = left < right ? -1 : left > right ? 1 : 0;
         return ascending ? cmp : -cmp;
       });
     }
-    if (mode === 'list') return { data: selected, error: null };
+    if (mode === 'list') return { data: selected.slice(...this.window), error: null };
     if (selected.length === 0) return { data: null, error: null };
     if (selected.length > 1) return { data: null, error: { message: 'more than one row' } };
     return { data: selected[0], error: null };
@@ -1238,6 +1245,23 @@ class FakeQuery implements PromiseLike<QueryResult> {
 
 const CHAT_ROW_A = '10000009-1111-4000-8000-000000000001';
 const CHAT_ROW_B = '10000009-2222-4000-8000-000000000002';
+
+test('F76 store and the door read every event of a company with more than 1,000', async () => {
+  for (const count of [1000, 2001]) {
+    const db = new FakeSupabase();
+    for (let seq = 1; seq <= count; seq += 1) {
+      db.seed('events', { client_id: COMPANY_A, event_id: `ev_${seq}`, run_id: RUN_LINKED, seq, text: JSON.stringify(namedEvent(`ev_${seq}`, RUN_LINKED)) });
+      if (seq % 500 === 0) db.seed('events', { client_id: COMPANY_B, event_id: `ev_b_${seq}`, run_id: RUN_B, seq, text: '{}' });
+    }
+    const client = db as unknown as SupabaseClient;
+    const session = validateSession({ userId: USER_A, companyId: COMPANY_A, role: 'owner' });
+    const steps = await makeSupabaseEventsStore(client, session).listEvents();
+    const door = await new SupabaseDoorStore(client).listEvents(COMPANY_A);
+    const wanted = Array.from({ length: count }, (_, index) => index + 1);
+    assert.deepEqual(steps.map((event) => event.seq), wanted);
+    assert.deepEqual(door.map((event) => event.seq), wanted);
+  }
+});
 
 test('F76 store: company from the verified session, filters on every query, rogue rows refused', async () => {
   const db = new FakeSupabase();
