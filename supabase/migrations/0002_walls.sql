@@ -5,8 +5,9 @@
 -- created the app's tables with company_id row rules; this file adds the
 -- rules' other half: how the company and the role reach a session, how the
 -- engine's worker names one company at a time under the same row rules, and
--- the views the app reads. Every statement is safe to apply twice: the second
--- run creates and changes nothing.
+-- the views the app reads. Every migration that creates a table must end
+-- with select public.app_apply_walls();. Every statement is safe to apply
+-- twice: the second run creates and changes nothing.
 
 -- Roles are created only when missing, so Supabase's own roles are untouched.
 do $$
@@ -263,7 +264,12 @@ grant select, insert on public.approvals to worker;
 --    and matches no row when it has named no company.
 -- The five ownership and sign-in tables are read-only to the worker, so an
 -- engine bug cannot change a role, pair a box or switch a company on.
-do $$
+-- Later migrations that create a table call this function at their end
+-- (select public.app_apply_walls();) so the new table gets the same rules.
+create or replace function public.app_apply_walls()
+returns void
+language plpgsql
+as $$
 declare
   t record;
   v_read_only boolean;
@@ -329,6 +335,32 @@ begin
           execute format('grant select, insert, update, delete on public.%I to worker', t.relname);
         end if;
       end if;
+    end if;
+  end loop;
+end
+$$;
+
+revoke execute on function public.app_apply_walls() from public;
+select public.app_apply_walls();
+
+-- The five ownership and sign-in tables are written only by the three server
+-- places that hold the server key, so every signed-in session reads them and
+-- writes nothing. Both the revoke and the rules are needed: on Supabase new
+-- tables in public are granted to authenticated by default privileges, so the
+-- rule is what holds there; on a plain database the revoke holds.
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes'] loop
+    execute format('revoke insert, update, delete, truncate on public.%I from authenticated', t);
+    if not exists (
+      select 1 from pg_policies
+      where schemaname::text = 'public' and tablename::text = t and policyname::text = t || '_server_only_insert'
+    ) then
+      execute format('create policy %I on public.%I as restrictive for insert to authenticated with check (false)', t || '_server_only_insert', t);
+      execute format('create policy %I on public.%I as restrictive for update to authenticated using (false) with check (false)', t || '_server_only_update', t);
+      execute format('create policy %I on public.%I as restrictive for delete to authenticated using (false)', t || '_server_only_delete', t);
     end if;
   end loop;
 end
