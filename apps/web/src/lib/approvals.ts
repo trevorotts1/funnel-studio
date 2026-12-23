@@ -26,6 +26,7 @@ import { SupabaseAuthStore } from './auth/supabase-store';
 import { canonicalJson, httpsUrlSchema, idSchema, lineSchema, timeSchema } from './contract/common';
 import {
   approvalRequestSchema,
+  followUpWords,
   approvalSchema,
   approvalVersionSchema,
   publishDetailSchema,
@@ -665,6 +666,7 @@ export function approvalDisplay(input: unknown): ApprovalDisplay {
     })),
   }));
 
+  const followUp = followUpWords(request);
   const goesLive: string[] = [];
   for (const page of pages) {
     goesLive.push(
@@ -691,6 +693,7 @@ export function approvalDisplay(input: unknown): ApprovalDisplay {
     `Action: ${request.action}`,
     `Object: ${target}`,
     ...(amount !== null ? [`Amount: ${amount}`] : []),
+    ...(followUp !== null ? [`Follow-up: ${followUp}`] : []),
     `Expires: ${request.expires_at}`,
     `Undo: ${request.undo}`,
     ...goesLive,

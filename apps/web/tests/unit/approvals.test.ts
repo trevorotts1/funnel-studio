@@ -765,6 +765,17 @@ test('F107-A4: publish detail and the shown words come from stored records, neve
   assert.equal(plan.res.status, 201);
   assert.equal(plan.json.approval.publish_detail, null);
   const planDisplay = approvalDisplay(plan.json.approval);
+  assert.equal(planDisplay.lines.some((line) => line.startsWith('Follow-up:')), false);
+  const followUp = await askViaRoute(world, {
+    approval_id: 'approval_follow_up',
+    request: planRequest({ action: 'follow_up.draft', plan_answers: { publish: 'DRAFT', reentry: 'ONCE' } }),
+  });
+  assert.equal(followUp.res.status, 201);
+  assert.ok(
+    approvalDisplay(followUp.json.approval).lines.includes(
+      'Follow-up: only drafted, not switched on; one person can go through it once only.',
+    ),
+  );
   assert.deepEqual(planDisplay.pages, []);
   assert.deepEqual(planDisplay.goes_live, []);
 });

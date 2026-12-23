@@ -12,6 +12,7 @@ when it is not (the offline tests).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -299,6 +300,30 @@ class CloudApprovalsModule:
         if not isinstance(client_id, str) or not client_id.strip() or not ID_RE.match(client_id):
             raise _engine_exception("NoClient", "no client is named")
         return self.approvals.read(client_id, approval_id)
+
+    def read_for_write_gate(self, client_id: str, run_id: str, approval_id: str) -> Dict[str, Any]:
+        """The owner's current yes as the engine hands it to Skill 44, from the one Funnel Studio record.
+
+        The box's own adapter would look for this approval in Command Center, where a cloud approval never is.
+        """
+        approval = self.read(client_id, approval_id)
+        if approval is None or approval["run_id"] != run_id:
+            raise _engine_exception("NotAuthorized", "there is no such approval for this client and campaign")
+        request = approval["request"]
+        status = approval["status"]
+        if status == "approved" and request["expires_at"] <= time_text(self.now()):
+            status = "expired"
+        if status != "approved":
+            raise _engine_exception("NotAuthorized", f"the approval is {status}; a write needs the owner's current yes")
+        bound = {"client_id": client_id, "location_id": approval["location_id"], "run_id": run_id, "request": request}
+        answers = request.get("plan_answers")
+        return {
+            "approval_id": approval_id,
+            "action": request["action"],
+            "object_key": request["object"]["id"],
+            "plan_sha256": hashlib.sha256(_json_text(bound).encode("utf-8")).hexdigest(),
+            "scope": [f"publish:{answers['publish']}", f"reentry:{answers['reentry']}"] if answers else [],
+        }
 
     def __getattr__(self, name: str) -> Any:
         inner = self.__dict__.get("inner")

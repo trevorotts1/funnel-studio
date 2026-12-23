@@ -26,7 +26,7 @@ import { z } from 'zod';
 import { SESSION_COOKIE, SESSION_HEADER } from './auth/session-constants';
 import type { SessionVerifier } from './auth/issuer';
 import { ID_PATTERN, idSchema, lineSchema, timeSchema } from './contract/common';
-import { approvalSchema } from './contract/cloud';
+import { approvalSchema, followUpWords } from './contract/cloud';
 import { originTagForChat } from './contract/header';
 import { StoreRefusal, createStore, validateSession, type StoreSession } from './store';
 
@@ -476,6 +476,7 @@ export type ApprovalWords = {
   undo: string;
   expires_at: string;
   amount: string | null;
+  follow_up: string | null;
   pages: Array<{
     page_name: string;
     address: string;
@@ -520,6 +521,7 @@ export function approvalWords(approval: ApprovalRecord): ApprovalWords {
     amount: request.amount
       ? `${request.amount.amount_minor} ${request.amount.currency} (minor units)`
       : null,
+    follow_up: followUpWords(request),
     pages,
   };
 }
