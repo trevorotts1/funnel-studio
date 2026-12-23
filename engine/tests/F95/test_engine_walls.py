@@ -139,6 +139,58 @@ class TestEngineWalls(unittest.TestCase):
                     "AND has_function_privilege(%s, oid, 'EXECUTE') ORDER BY 1", (role,)).fetchall()
                 self.assertEqual([r[0] for r in rows], allowed, role)
 
+    def test_a_page_jobs_token_opens_only_its_own_companys_run_files(self):
+        """0014_job_files.sql, on a stand-in for the two Supabase Storage tables it writes rules for."""
+        import psycopg
+
+        name = "ufa_job_files_test"
+        for role in ("anon", "authenticator"):
+            if not self.admin.execute("SELECT to_regrole(%s)", (role,)).fetchone()[0]:
+                self.admin.execute(f"CREATE ROLE {role} NOLOGIN")
+                self.addCleanup(self.admin.execute, f"DROP ROLE {role}")
+        self.admin.execute(f"DROP DATABASE IF EXISTS {name}")
+        self.admin.execute(f"CREATE DATABASE {name}")
+        self.addCleanup(self.admin.execute, f"DROP DATABASE {name}")
+        with psycopg.connect(ADMIN_DSN, dbname=name, autocommit=True) as db:
+            db.execute(
+                "CREATE SCHEMA auth; CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS "
+                "$$ SELECT coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$; "
+                "CREATE SCHEMA storage; CREATE TABLE storage.buckets (id text PRIMARY KEY, name text, public boolean); "
+                "CREATE TABLE storage.objects (bucket_id text, name text, PRIMARY KEY (bucket_id, name)); "
+                "ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY; GRANT USAGE ON SCHEMA auth, storage TO anon; "
+                "GRANT ALL ON storage.objects TO anon")
+            for _ in range(2):
+                for migration in sorted(MIGRATION.parent.glob("*.sql")):
+                    db.execute(migration.read_text(encoding="utf-8"))
+            self.assertEqual(db.execute("SELECT public FROM storage.buckets WHERE id = 'company-files'").fetchall(), [(False,)])
+            for company in (A, B):
+                db.execute("INSERT INTO public.companies (company_id, company_name) VALUES (%s, 'Example')", (company,))
+                db.execute("INSERT INTO storage.objects VALUES ('company-files', %s), ('funnel-studio-files', %s)",
+                           (f"companies/{company}/runs/run-1/page.html", f"companies/{company}/runs/run-1/page.html"))
+
+            def as_job(company, sql, *params):
+                with db.transaction(force_rollback=True):
+                    db.execute("SELECT set_config('request.jwt.claims', %s, true)", (json.dumps({"role": "job_files", "company_id": company}),))
+                    db.execute("SET LOCAL ROLE job_files")
+                    done = db.execute(sql, params)
+                    return done.fetchall() if done.description else done.rowcount
+
+            for company in (A, B):
+                self.assertEqual(as_job(company, "SELECT bucket_id, name FROM storage.objects"),
+                                 [("company-files", f"companies/{company}/runs/run-1/page.html")])
+            add = "INSERT INTO storage.objects VALUES ('company-files', %s)"
+            self.assertEqual(as_job(A, add, f"companies/{A}/runs/run-1/new.html"), 1)
+            for wrong in (f"companies/{B}/runs/run-1/new.html", "new.html"):
+                with self.assertRaises(self.refused):
+                    as_job(A, add, wrong)
+            with self.assertRaises(self.refused):
+                as_job(A, "UPDATE storage.objects SET name = %s", f"companies/{B}/runs/run-1/moved.html")
+            self.assertEqual(as_job(A, "DELETE FROM storage.objects"), 0)
+            with self.assertRaises(self.refused):
+                as_job(A, "SELECT * FROM public.companies")
+            db.execute("UPDATE public.companies SET frozen_at = now() WHERE company_id = %s", (A,))
+            self.assertEqual(as_job(A, "SELECT * FROM storage.objects"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

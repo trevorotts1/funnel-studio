@@ -7,6 +7,7 @@
 // A key or a Convert & Flow value is read for the one job that needs it, goes
 // in that one call, and never goes in a job row, a log or a reason.
 
+import { createHmac } from 'node:crypto';
 import https from 'node:https';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { agentParagraphsForTurn, eventsForTurns, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
@@ -22,6 +23,7 @@ import { readEngineRecords } from './engine-records';
 import {
   createSupabaseJobStore,
   easternDay,
+  resumeWaitingJob,
   TIMED_ENGINE_PREFIX,
   utcSeconds,
   type JobOutcome,
@@ -63,6 +65,7 @@ const MAX_ENGINE_ATTEMPTS = 3;
 const CONVERSATION_MAX = 40;
 
 const NO_MODEL_LINE = 'No AI model is chosen yet. Choose one in Connections.';
+const NO_MODEL_NAME_LINE = 'Your chosen connection names no model. Choose a model in Connections.';
 
 export type ProductionJobRunnerOptions = {
   client?: SupabaseClient;
@@ -111,9 +114,17 @@ function words(...values: unknown[]): string | null {
   return typeof found === 'string' ? found : null;
 }
 
-async function chosenConnection(rt: Runtime, companyId: string): Promise<ModelConnectionRecord | null> {
-  const rows = await createSupabaseConnectRecordStore(rt.client, rt.client).loadModelConnections(companyId);
+async function chosenConnection(client: SupabaseClient, companyId: string): Promise<ModelConnectionRecord | null> {
+  const rows = await createSupabaseConnectRecordStore(client, client).loadModelConnections(companyId);
   return rows.find((row) => row.chosen) ?? null;
+}
+
+function cafLinkService(client: SupabaseClient, now: () => Date): CafLinkService {
+  return new CafLinkService({
+    store: createSupabaseCafLinkStore(client),
+    boxes: new SupabaseAuthStore(client),
+    now: () => now().getTime(),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -201,8 +212,9 @@ async function runTurn(rt: Runtime, job: JobRow): Promise<JobOutcome> {
   if (!turn || turn.chat_id !== chatId) return { state: 'failed', reason: 'That message is not in this chat.' };
   await closeAnsweredTurns(rt, job);
 
-  const connection = await chosenConnection(rt, companyId);
+  const connection = await chosenConnection(rt.client, companyId);
   if (!connection) return { state: 'waiting', waiting_on: 'model', reason: NO_MODEL_LINE };
+  if (!connection.model) return { state: 'waiting', waiting_on: 'model', reason: NO_MODEL_NAME_LINE };
   const forwarded = await prepareTurnForAgent(rt.thread, { companyId, userId: 'keeper', role: 'owner' }, chatId, turnId);
   const key = await createSupabaseSecretVault(rt.client).read(companyId, connection.key_name);
   const answer = await callEngine(
@@ -223,6 +235,7 @@ async function runTurn(rt: Runtime, job: JobRow): Promise<JobOutcome> {
           connection_name: connection.connection_name,
           kind: connection.kind,
           address: connection.address,
+          model: connection.model,
           key_name: connection.key_name,
           chosen: true,
         },
@@ -302,7 +315,13 @@ async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
 
   const answer = await callEngine('command', { company_id: job.company_id, command }, { fetchImpl: rt.fetchImpl });
   const result = isRecord(answer) ? answer : {};
-  if (tick && result.ok !== false) return { state: 'done' }; // a summary of what ran, or nothing was due
+  if (tick) {
+    // { ok: true, summary }: what ran, or null for a company with no account connected yet.
+    const summary = result.ok === true ? result.summary : undefined;
+    return summary === null || (isRecord(summary) && Array.isArray(summary.ran))
+      ? { state: 'done' }
+      : { state: 'failed', reason: words(result.message, result.error) ?? "The engine did not run today's timed work." };
+  }
   const details = isRecord(result.details) ? result.details : {};
   const reason = words(result.message, result.error);
   if (typeof details.approval_id === 'string' && details.status === 'pending') {
@@ -323,29 +342,60 @@ function modelHeaders(kind: ModelConnectionRecord['kind'], key: string): Record<
   return kind === 'provider_style' ? { 'x-api-key': key } : { authorization: `Bearer ${key}` };
 }
 
+// The sandbox's key to the company files: one company's folder, by the row rules of
+// 0014_job_files.sql, and no longer than the job. The server key never leaves the app.
+function jobFilesToken(secret: string, job: JobRow, now: Date, seconds: number): string {
+  const part = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const at = Math.floor(now.getTime() / 1000);
+  const claims = { role: 'job_files', sub: job.job_id, company_id: job.company_id, iat: at, exp: at + Math.ceil(seconds) };
+  const signed = `${part({ alg: 'HS256', typ: 'JWT' })}.${part(claims)}`;
+  return `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
+}
+
+function databaseHost(address: string): string | null {
+  try {
+    return hostOfAddress(new URL(address).hostname);
+  } catch {
+    return null;
+  }
+}
+
+function notSetUp(setting: string): JobOutcome {
+  return { state: 'failed', reason: `Pages cannot be built yet: the setting ${setting} is missing or not right.` };
+}
+
 async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
-  const caf = new CafLinkService({
-    store: createSupabaseCafLinkStore(rt.client),
-    boxes: new SupabaseAuthStore(rt.client),
-    now: () => rt.now().getTime(),
-  });
+  const caf = cafLinkService(rt.client, rt.now);
   const gate = await caf.browserJobGate(job.company_id);
   if (!gate.allowed) return { state: 'waiting', waiting_on: gate.waiting_on, reason: gate.line };
 
-  const connection = await chosenConnection(rt, job.company_id);
+  const signingSecret = process.env.SUPABASE_JWT_SECRET;
+  if (!signingSecret) return notSetUp('SUPABASE_JWT_SECRET');
+  // Its own setting, never the engine's UFA_WORKER_DB_URL: that login can name any company,
+  // so whether a sandbox may hold it is typed in by a person, not assumed here.
+  const databaseUrl = process.env.UFA_SANDBOX_DB_URL ?? '';
+  const dbHost = databaseHost(databaseUrl);
+  if (!dbHost) return notSetUp('UFA_SANDBOX_DB_URL');
+
+  const connection = await chosenConnection(rt.client, job.company_id);
+  const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
   const startedAt = rt.now().getTime();
   const outcome = await createSandboxJobRunner({
     image: process.env.UFA_SANDBOX_IMAGE || undefined,
     // shortcut: a longer build is carried on from its stored steps by the next keeper;
     // start the sandbox detached if builds often outlive one keeper run.
-    timeLimitSeconds: Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000),
+    timeLimitSeconds,
     addresses: () => ({
       convertAndFlow: CAF_HOSTS,
       signInMint: SIGN_IN_MINT_HOSTS,
       model: connection ? [connection.address] : [],
-      supabase: [rt.supabaseUrl],
+      supabase: [rt.supabaseUrl, dbHost],
     }),
-    readJobSecrets: (row) => caf.handOverForJob(row, 'keeper'),
+    readJobSecrets: async (row) => ({
+      ...(await caf.handOverForJob(row, 'keeper')),
+      UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
+      UFA_WORKER_DB_URL: databaseUrl,
+    }),
     readModelCredential: async (): Promise<ModelCredential | null> => {
       if (!connection) return null;
       const key = await createSupabaseSecretVault(rt.client).read(job.company_id, connection.key_name);
@@ -360,6 +410,46 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
     .bumpDailyUsage(job.company_id, easternDay(rt.now()), { sandbox_seconds: seconds })
     .catch(() => undefined);
   return outcome;
+}
+
+// ---------------------------------------------------------------------------
+// Waiting jobs that can go on
+// ---------------------------------------------------------------------------
+
+const WAKE_STEP_MS = 10 * 60_000;
+const WAKE_MOST_MS = 60 * 60_000;
+
+async function canGoOn(client: SupabaseClient, job: JobRow, now: () => Date): Promise<boolean> {
+  if (job.waiting_on === 'sign-in') return (await cafLinkService(client, now).browserJobGate(job.company_id)).allowed;
+  const connection = await chosenConnection(client, job.company_id);
+  if (!connection?.model) return false;
+  if (job.reason === NO_MODEL_LINE || job.reason === NO_MODEL_NAME_LINE) return true; // what was missing is there now
+  // The provider was down. Every start counts to the daily limit, so the tries get further
+  // apart, unless the connection has passed its test since.
+  const since = Date.parse(job.updated_at);
+  if (connection.last_passed_at && Date.parse(connection.last_passed_at) > since) return true;
+  return now().getTime() - since >= Math.min(WAKE_MOST_MS, WAKE_STEP_MS * job.attempts);
+}
+
+// Before a keeper run: a job that waited for a model or for the Convert & Flow sign-in
+// goes back in line once its own company has it. The owner's answer and an approval
+// start their jobs from their own doors.
+export async function wakeWaitingJobs(
+  options: { client?: SupabaseClient; jobs?: JobStore; now?: () => Date } = {},
+): Promise<void> {
+  const env = readSupabaseAdminEnv();
+  if (!env) return;
+  const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
+  const jobs = options.jobs ?? createSupabaseJobStore({ client });
+  const now = options.now ?? (() => new Date());
+  for (const job of await jobs.listJobs({ states: ['waiting'] })) {
+    if (job.waiting_on !== 'model' && job.waiting_on !== 'sign-in') continue;
+    try {
+      if (await canGoOn(client, job, now)) await resumeWaitingJob(jobs, job.job_id, job.company_id, now());
+    } catch {
+      // One company's row that cannot be read holds up no other company; the next keeper looks again.
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

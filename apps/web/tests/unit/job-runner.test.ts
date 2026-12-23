@@ -2,13 +2,14 @@
 // and the sandbox are stand-ins; the runner, the keeper and the readers are real.
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import http, { createServer } from 'node:http';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import '../setup/safe-assert';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { POST } from '../../src/app/api/keeper/route';
-import { createProductionJobRunner, ENGINE_TICK_ACTION } from '../../src/lib/job-runner';
+import { createProductionJobRunner, ENGINE_TICK_ACTION, wakeWaitingJobs } from '../../src/lib/job-runner';
 import {
   connectJobRunner,
   createInMemoryJobStore,
@@ -34,6 +35,8 @@ const RUN = 'run_a';
 const MODEL_KEY = 'planted-model-key-A';
 const OTHER_KEY = 'planted-model-key-B';
 const ENGINE_SECRET = 'planted-engine-secret';
+const SIGNING_SECRET = 'planted-signing-secret';
+const SANDBOX_DB = 'postgresql://worker.ref:planted-db-password@pooler.supabase.example.test:6543/postgres';
 const T = '2026-12-23T18:00:00Z';
 const NOW = new Date('2026-12-23T18:05:00Z');
 
@@ -107,6 +110,7 @@ function connection(companyId: string, id: string, chosen: boolean, extra: Row =
     connection_name: `Model ${id}`,
     kind: '9router_style',
     address: 'https://models.example.test/v1',
+    model: `model-of-${id}`,
     key_name: companyId === A ? 'MODEL_A' : 'MODEL_B',
     chosen,
     healthy: true,
@@ -186,7 +190,9 @@ function harness(answer: (body: Row) => unknown) {
         } as SandboxLike;
       },
     });
+  // As the keeper route does it: first the waiting jobs that can go on, then the run.
   const keep = async (timedEngine?: false) => {
+    await wakeWaitingJobs({ client: db as unknown as SupabaseClient, jobs, now: () => new Date(clock) });
     const runner = makeRunner();
     assert.ok(runner, 'the settings are there, so there is a runner');
     return keeperRun({ store: jobs, runner, timedEngine, now: () => new Date(clock) });
@@ -212,6 +218,8 @@ const SETTINGS = {
   SUPABASE_SERVICE_ROLE_KEY: 'planted-server-key',
   APP_ADDRESS: 'https://studio.example.test',
   UFA_ENGINE_SECRET: ENGINE_SECRET,
+  SUPABASE_JWT_SECRET: SIGNING_SECRET,
+  UFA_SANDBOX_DB_URL: SANDBOX_DB,
   UFA_SANDBOX_IMAGE: 'registry.example.test/ufa-worker:pin',
   CRON_SECRET: 'planted-cron-secret',
   FUNNEL_STUDIO_PAUSED: undefined,
@@ -258,6 +266,7 @@ test('a queued turn goes to the engine once with its chat, its model and its key
     { role: 'agent', text: 'I can do that.\n\nWhich class?' },
   ]);
   assert.deepEqual(body.model_connections.map((row: Row) => [row.connection_id, row.company_id, row.chosen]), [['conn_a', A, true]]);
+  assert.equal(body.model_connections[0].model, 'model-of-conn_a', 'the engine is told which model');
   assert.deepEqual(body.secrets, { MODEL_A: MODEL_KEY }, 'the chosen connection of this company and no other key');
   assert.equal(h.db.tables.chats[0].state, 'idle');
 
@@ -319,6 +328,67 @@ test('with no chosen model the turn waits in plain words and nothing is sent', a
   assert.equal(h.calls.length, 0);
 });
 
+test('a turn waits while the chosen connection names no model, and goes on at the next keeper once it does', async () => {
+  const h = harness(() => ({ state: 'done' }));
+  const chosen = h.db.tables.model_connections[2];
+  chosen.model = null;
+  const job = await queueTurn(h.jobs);
+  await h.keep(false);
+  await h.keep(false);
+  const waited = await h.jobs.getJob(job.job_id);
+  assert.deepEqual([waited?.state, waited?.waiting_on, waited?.attempts], ['waiting', 'model', 1], 'a keeper with nothing new starts nothing');
+  assert.match(String(waited?.reason), /Choose a model in Connections/);
+  assert.equal(h.calls.length, 0);
+
+  chosen.model = 'model-now-chosen';
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal(h.calls[0].body.model_connections[0].model, 'model-now-chosen');
+});
+
+test('a connection of company B never wakes a job of company A', async () => {
+  const h = harness(() => ({ state: 'done' }));
+  h.db.tables.model_connections = [connection(B, 'conn_b', true)];
+  const job = await queueTurn(h.jobs);
+  for (let run = 0; run < 3; run += 1) {
+    await h.keep(false);
+    h.later(3_600_000);
+  }
+  const waited = await h.jobs.getJob(job.job_id);
+  assert.deepEqual([waited?.state, waited?.waiting_on, waited?.attempts], ['waiting', 'model', 1]);
+});
+
+test('a turn whose provider was down is tried again later and less often, or at once after a passed test', async () => {
+  const h = harness(() => ({ state: 'waiting', waiting_on: 'model', reason: 'The model did not answer.' }));
+  await queueTurn(h.jobs);
+  await h.keep(false);
+  h.later(9 * 60_000);
+  await h.keep(false);
+  assert.equal(h.calls.length, 1, 'not before ten minutes');
+  h.later(60_000);
+  await h.keep(false);
+  assert.equal(h.calls.length, 2);
+  h.later(10 * 60_000);
+  await h.keep(false);
+  assert.equal(h.calls.length, 2, 'the second wait is longer');
+  h.db.tables.model_connections[2].last_passed_at = h.now().toISOString();
+  await h.keep(false);
+  assert.equal(h.calls.length, 3);
+});
+
+test('a waiting job whose own connection cannot be read holds up no other company', async () => {
+  const h = harness(() => ({ state: 'done' }));
+  h.db.tables.model_connections[0].kind = 'broken';
+  h.db.tables.model_connections[2].model = null;
+  const other = (await createJob(h.jobs, { company_id: B, kind: 'turn', request_key: 'b', payload: {}, waiting_on: 'model', reason: 'x' }, NOW)).job;
+  const job = await queueTurn(h.jobs);
+  await h.keep(false);
+  h.db.tables.model_connections[2].model = 'model-now-chosen';
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal((await h.jobs.getJob(other.job_id))?.state, 'waiting');
+});
+
 test('a turn never reads a message of another company', async () => {
   const h = harness(() => ({ state: 'done' }));
   h.db.tables.turns[1].company_id = B;
@@ -358,13 +428,34 @@ test('a stop asked for during a turn ends the job as stopped', async () => {
 });
 
 test('due timed work goes to the engine as its own tick for that company', async () => {
-  const h = harness(() => ({ ran: [], missed: [], next_due_at: null }));
+  const h = harness(() => ({ ok: true, summary: { ran: [], missed: [], next_due_at: null } })); // as engine/api/command.py answers
   await h.keep();
   const [job] = await h.jobs.listJobs();
   assert.equal(job.state, 'done');
   assert.deepEqual(h.calls.map((call) => [call.body.op, call.body.company_id, call.body.command]), [
     ['command', A, { client_id: A, action: ENGINE_TICK_ACTION, inputs: { period_key: easternDay(NOW) } }],
   ]);
+});
+
+test('a company with no account connected yet has no timed work, and that is no failure', async () => {
+  const h = harness(() => ({ ok: true, summary: null }));
+  await h.keep();
+  assert.equal((await h.jobs.listJobs())[0].state, 'done');
+});
+
+test('timed work the engine did not do is never recorded as done', async () => {
+  for (const answer of [{ state: 'done' }, { ok: true }, { ok: true, summary: {} }, { ok: false, summary: null }, {}]) {
+    const h = harness(() => answer);
+    await h.keep();
+    assert.equal((await h.jobs.listJobs())[0].state, 'failed');
+  }
+  const refused = harness(() => Response.json({ ok: false, error: 'no timed work yet' }, { status: 400 }));
+  for (let run = 0; run < 3; run += 1) {
+    await refused.keep();
+    assert.notEqual((await refused.jobs.listJobs())[0].state, 'done');
+    refused.later(100_000);
+  }
+  assert.equal((await refused.jobs.listJobs())[0].state, 'failed');
 });
 
 test('a light job runs its one command, and a command of another company is refused unsent', async () => {
@@ -414,23 +505,64 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.deepEqual(allow['models.example.test'], [{ transform: [{ headers: { authorization: `Bearer ${MODEL_KEY}` } }] }]);
   const env = JSON.stringify(params.env);
   for (const value of ['planted-location', 'planted-private-token', 'planted-signin-token']) assert.ok(env.includes(value));
-  for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key']) assert.ok(!env.includes(value));
+  for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key', SIGNING_SECRET]) assert.ok(!env.includes(value));
+  assert.equal(params.env?.UFA_WORKER_DB_URL, SANDBOX_DB);
+  assert.ok('pooler.supabase.example.test' in allow, 'the database can be reached');
+
+  const [head, body, signature] = String(params.env?.UFA_JOB_FILES_TOKEN).split('.');
+  assert.equal(signature, createHmac('sha256', SIGNING_SECRET).update(`${head}.${body}`).digest('base64url'));
+  const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  const issued = NOW.getTime() / 1000;
+  assert.deepEqual(claims, { role: 'job_files', sub: job.job_id, company_id: A, iat: issued, exp: issued + 760 });
 
   const handed = h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret');
   assert.equal(handed.length, 3);
   assert.ok(handed.every(({ args }) => args.p_company_id === A && args.p_job_id === job.job_id), 'under this job only');
   const stored = JSON.stringify([await h.jobs.listJobs(), h.files]);
-  for (const value of [MODEL_KEY, 'planted-private-token', 'planted-signin-token']) assert.ok(!stored.includes(value));
+  for (const value of [MODEL_KEY, 'planted-private-token', 'planted-signin-token', 'planted-db-password', String(params.env?.UFA_JOB_FILES_TOKEN)]) {
+    assert.ok(!stored.includes(value));
+  }
   assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).sandbox_seconds, 30, 'its time counts to the daily limit');
 });
 
-test('a heavy job with no Convert & Flow link waits for the sign-in and starts nothing', async () => {
+test('without the files or database setting a heavy job fails in plain words before a sandbox starts', async () => {
+  for (const [name, value] of [
+    ['SUPABASE_JWT_SECRET', undefined],
+    ['UFA_SANDBOX_DB_URL', undefined],
+    ['UFA_SANDBOX_DB_URL', 'planted-not-an-address'],
+    ['UFA_SANDBOX_DB_URL', 'postgresql://worker:planted-db-password@10.0.0.1:6543/postgres'],
+  ] as const) {
+    const right = process.env[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+    process.env.UFA_WORKER_DB_URL = SANDBOX_DB; // the engine's own login is never taken in its place
+    const h = harness(() => ({}));
+    const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
+    await h.keep(false);
+    delete process.env.UFA_WORKER_DB_URL;
+    process.env[name] = right;
+    const failed = await h.jobs.getJob(job.job_id);
+    assert.equal(failed?.state, 'failed');
+    assert.match(String(failed?.reason), new RegExp(`^Pages cannot be built yet.*${name}`));
+    assert.ok(!String(failed?.reason).includes('planted'));
+    assert.equal(h.sandboxes.length, 0);
+  }
+});
+
+test('a heavy job with no Convert & Flow link waits for the sign-in, and starts one sandbox once it is linked', async () => {
   const h = harness(() => ({}));
   h.db.tables.caf_connections = [];
   const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
   await h.keep(false);
-  assert.equal((await h.jobs.getJob(job.job_id))?.waiting_on, 'sign-in');
+  h.db.tables.caf_connections = [{ company_id: B, state: 'linked', note: null, last_worked_at: T, linked_at: T, created_at: T, updated_at: T }];
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.waiting_on, 'sign-in', "another company's link wakes nothing");
   assert.equal(h.sandboxes.length, 0);
+
+  h.db.tables.caf_connections.push({ ...h.db.tables.caf_connections[0], company_id: A });
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal(h.sandboxes.length, 1);
 });
 
 test('a job that would start too late in a keeper call is left for the next one', async () => {
@@ -469,6 +601,7 @@ test('the keeper route starts work with the production runner and keeps the dail
   };
   let used = 0;
   let engineCalls = 0;
+  let linked = false;
   const engine = createServer((request, response) => {
     let body = '';
     request.on('data', (part) => (body += part));
@@ -496,6 +629,9 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.notEqual(url.pathname, '/api/engine');
     if (url.pathname.endsWith('/daily_usage')) return Response.json([{ company_id: A, jobs_started: used, sandbox_seconds: 0, pictures: 0 }]);
     if (url.pathname.includes('/rpc/')) return Response.json(null);
+    if (linked && url.pathname.endsWith('/caf_connections')) {
+      return Response.json([{ company_id: A, state: 'linked', note: null, last_worked_at: T, linked_at: T, updated_at: T }]);
+    }
     if (!url.pathname.endsWith('/jobs')) return Response.json([]);
     if (init?.method === 'PATCH') Object.assign(row, JSON.parse(String(init.body)));
     else if (url.searchParams.get('state') && !url.searchParams.get('state')!.includes(row.state)) return Response.json([]);
@@ -511,6 +647,16 @@ test('the keeper route starts work with the production runner and keeps the dail
     used = 0;
     assert.equal((await runRoute()).started.length, 1);
     assert.equal(engineCalls, 1);
+    assert.equal(row.state, 'done');
+
+    Object.assign(row, { state: 'waiting', waiting_on: 'sign-in', reason: 'Sign in.' });
+    assert.equal((await runRoute()).started.length, 0, 'not linked yet');
+    linked = true;
+    process.env.FUNNEL_STUDIO_PAUSED = '1';
+    await runRoute();
+    assert.equal(row.state, 'waiting', 'a paused keeper wakes nothing');
+    delete process.env.FUNNEL_STUDIO_PAUSED;
+    assert.equal((await runRoute()).started.length, 1, 'the route itself wakes what can go on');
     assert.equal(row.state, 'done');
   } finally {
     globalThis.fetch = realFetch;
