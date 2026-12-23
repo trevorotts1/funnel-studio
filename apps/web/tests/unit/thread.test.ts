@@ -417,6 +417,13 @@ test('F75-A2: a chat of another company is refused on every handler, and no sess
   assert.equal(listB.status, 200);
   assert.deepEqual(listB.json.view.chats, []);
   assert.equal(listB.json.view.chat, null);
+
+  // Storage not configured yet: the session check still comes first, so the
+  // route refuses with 401 and never answers before checking the caller.
+  const unconfigured = makeMessageRoute(() => null);
+  assert.equal((await get(unconfigured, null, { chat_id: chatId })).status, 401);
+  assert.equal((await post(unconfigured, null, { action: 'stop', chat_id: chatId })).status, 401);
+  assert.equal((await get(unconfigured, TOKEN_OWNER_A, { chat_id: chatId })).status, 401);
 });
 
 // ---------------------------------------------------------------------------
@@ -944,7 +951,11 @@ test('F75-A6: no model name, model key or provider call appears in this piece', 
   assert.ok(libText.includes("from './contract'"), 'the shapes come from F64');
   assert.ok(libText.includes('.eq(\'company_id\', companyId)'), 'the database store scopes every query by company');
   assert.ok(libText.includes('data.company_id !== companyId'), 'the database store checks every row against the company');
-  assert.ok(!libText.includes('createClient('), 'the data layer does not create a client of its own');
+  const wiringAt = libText.indexOf('export function createSessionThreadDeps');
+  assert.ok(wiringAt > 0 && libText.indexOf('createClient(') > wiringAt, 'only the production wiring helper builds the session-bound client');
+  assert.equal((libText.match(/createClient\(/g) ?? []).length, 1, 'one client factory, nothing else');
+  const routeSource = sources.find((entry) => entry.file.endsWith('api/message/route.ts'))?.text ?? '';
+  assert.ok(!routeSource.includes('@supabase/'), 'the route imports no library outside the scaffold');
 
   // F100 through F99 stays the only runner: the forward call hands back the
   // message for the agent, and nothing in this piece answers it.

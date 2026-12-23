@@ -11,7 +11,7 @@
 // belongs in a chat, turn, queued message or job here.
 
 import { createHash, randomUUID } from 'node:crypto';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   appCommandSchema,
   chatSchema,
@@ -26,6 +26,7 @@ import {
 } from './contract';
 import {
   createJob,
+  createSupabaseJobStore,
   requestJobStop,
   toJobState,
   utcSeconds,
@@ -960,6 +961,28 @@ export class SupabaseThreadStore implements ThreadStore {
 
 export function createSupabaseThreadStore(client: SupabaseClient): SupabaseThreadStore {
   return new SupabaseThreadStore(client);
+}
+
+// Production wiring for the message route: one client bound to the signed-in
+// session, so the company's row rules stay in force for turns and jobs alike.
+export function createSessionThreadDeps(input: {
+  url: string;
+  publicKey: string;
+  token: string;
+  now?: () => Date;
+}): ThreadDeps {
+  const client = createClient(input.url, input.publicKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { headers: { Authorization: `Bearer ${input.token}` } },
+  });
+  return {
+    store: createSupabaseThreadStore(client),
+    jobs: createSupabaseJobStore({ client }),
+    now: input.now ?? (() => new Date()),
+    events: undefined,
+    revisions: undefined,
+    campaigns: undefined,
+  };
 }
 
 // ---------------------------------------------------------------------------

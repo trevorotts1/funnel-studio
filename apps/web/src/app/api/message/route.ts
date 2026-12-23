@@ -1,15 +1,13 @@
-import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { jsonResponse, requireSession } from '../../../lib/auth/http';
 import type { SessionVerifier } from '../../../lib/auth/issuer';
 import type { SessionClaims } from '../../../lib/auth/session';
 import { getAuthDeps } from '../../../lib/auth/server';
 import { idSchema, textSchema } from '../../../lib/contract';
-import { SupabaseJobStore } from '../../../lib/jobs';
 import {
   ThreadRefusal,
   confirmUndoAfter,
-  createSupabaseThreadStore,
+  createSessionThreadDeps,
   loadThreadView,
   newChatFromHere,
   previewUndoAfter,
@@ -133,14 +131,22 @@ function errorResponse(error: unknown): Response {
   );
 }
 
+const anonymousVerifier: SessionVerifier = {
+  async verify() {
+    return { ok: false as const };
+  },
+};
+
 export function makeMessageRoute(getDeps: () => MessageRouteDeps | null): MessageRoute {
   async function authenticate(
     request: Request,
   ): Promise<{ ok: true; deps: ThreadDeps; ctx: ThreadContext } | { ok: false; response: Response }> {
     const config = getDeps();
-    if (!config) return { ok: false, response: unavailable() };
-    const auth = await requireSession(request, config.verifier, { allowCookie: true });
+    // The session is always checked first: an anonymous caller gets 401 even
+    // before the route knows whether chat storage is configured.
+    const auth = await requireSession(request, config?.verifier ?? anonymousVerifier, { allowCookie: true });
     if (!auth.ok) return { ok: false, response: auth.response };
+    if (!config) return { ok: false, response: unavailable() };
     let built: ThreadDeps | null = null;
     try {
       built = config.build({ token: auth.token, claims: auth.claims });
@@ -242,18 +248,7 @@ function productionMessageDeps(): MessageRouteDeps | null {
       const publicKey =
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
       if (!url || !publicKey) return null;
-      const client = createClient(url, publicKey, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-        global: { headers: { Authorization: `Bearer ${token}` } },
-      });
-      return {
-        store: createSupabaseThreadStore(client),
-        jobs: new SupabaseJobStore({ client }),
-        now: () => new Date(),
-        events: undefined,
-        revisions: undefined,
-        campaigns: undefined,
-      };
+      return createSessionThreadDeps({ url, publicKey, token });
     },
   };
 }
