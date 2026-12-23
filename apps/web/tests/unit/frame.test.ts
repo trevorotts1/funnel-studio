@@ -208,8 +208,12 @@ test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1
     assert.ok(html.includes('fs-account'), `${name}: account chip`);
   }
 
-  // Before the integrator adds a line, every screen entry is greyed and cannot be opened.
-  assert.deepEqual([...foldedSlots()].sort(), ['frame', 'menu']);
+  // While no menu entry's screen is folded in, every screen entry is greyed and cannot be opened.
+  const slots = foldedSlots();
+  assert.ok(slots.has('frame') && slots.has('menu'), 'the frame and menu are folded');
+  for (const entry of NAV_ENTRIES) {
+    assert.equal(isEntryFolded(entry, slots), false, `${entry.label} is greyed until its screen is folded`);
+  }
   assert.ok(rail.includes(COMING_IN_BUILD));
   assert.ok(wide.includes(COMING_IN_BUILD));
   assert.equal((wide.match(/fs-nav-entry-disabled/g) ?? []).length, 13);
@@ -539,6 +543,7 @@ test('F65-A6: no library is added and every import is already in the scaffold', 
     '@playwright/test',
     'node:test',
     'node:assert/strict',
+    'node:crypto',
     'node:fs',
     'node:path',
     'node:url',
