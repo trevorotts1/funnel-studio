@@ -220,12 +220,81 @@ test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1
     assert.ok(html.includes('fs-account'), `${name}: account chip`);
   }
 
-  // Before the integrator adds a line, every screen entry is greyed and cannot be opened.
-  assert.deepEqual([...foldedSlots()].sort(), ['chat-list', 'frame', 'menu', 'screen:home']);
+  // Folded slots and greyed entries are computed from PARTS, never a frozen list or count.
+  const foldedNow = foldedSlots(PARTS);
+  assert.deepEqual(
+    [...foldedNow].sort(),
+    PARTS.filter(isPartAvailable).map((part) => part.slot).sort(),
+  );
+  const foldedEntries = NAV_ENTRIES.filter((entry) => isEntryFolded(entry, foldedNow));
+  const greyedEntries = NAV_ENTRIES.filter((entry) => !isEntryFolded(entry, foldedNow));
+
+  function entryOpening(html: string, label: string): string {
+    const at = html.indexOf(`fs-nav-entry-label">${label}<`);
+    assert.ok(at >= 0, `entry ${label} is drawn`);
+    const start = Math.max(
+      html.lastIndexOf('class="fs-nav-entry ', at),
+      html.lastIndexOf('class="fs-nav-entry"', at),
+    );
+    return html.slice(Math.max(0, start), at);
+  }
+
+  function assertMatchesParts(html: string) {
+    assert.equal(
+      (html.match(/fs-nav-entry-disabled/g) ?? []).length,
+      greyedEntries.length,
+      'the number of greyed entries equals the entries PARTS does not fold',
+    );
+    for (const entry of greyedEntries) {
+      const opening = entryOpening(html, entry.label);
+      assert.ok(opening.includes('fs-nav-entry-disabled'), `${entry.label} is greyed`);
+      assert.ok(opening.includes(`title="${COMING_IN_BUILD}"`), `${entry.label} names the reason in its title`);
+      assert.ok(
+        opening.includes(`aria-description="${COMING_IN_BUILD}"`),
+        `${entry.label} names the reason for screen readers`,
+      );
+      assert.ok(!opening.includes('href='), `${entry.label} greyed entry is not a link`);
+    }
+    for (const entry of foldedEntries) {
+      const opening = entryOpening(html, entry.label);
+      assert.ok(!opening.includes('fs-nav-entry-disabled'), `${entry.label} folded entry is not greyed`);
+      assert.ok(opening.includes(`href="${entry.href}"`), `${entry.label} folded entry is a link`);
+    }
+    assert.ok(!html.includes('fs-coming'), 'coming in this build is not a second visible line');
+  }
+
   assert.ok(rail.includes(COMING_IN_BUILD));
   assert.ok(wide.includes(COMING_IN_BUILD));
-  assert.equal((wide.match(/fs-nav-entry-disabled/g) ?? []).length, 13);
+  assertMatchesParts(rail);
+  assertMatchesParts(wide);
   assert.ok(!wide.includes('href="/team"'));
+
+  // A mixed parts list proves every folded entry links and every other entry is greyed.
+  const mixedParts: ScreenPart[] = [
+    ...PARTS,
+    ...NAV_ENTRIES.slice(0, 3).map((entry) => ({
+      piece: 'Fxx',
+      screen: 'Sx',
+      slot: entry.slot,
+      path: entry.href,
+      label: entry.label,
+    })),
+  ];
+  const mixedHtml = renderFrame({ session: { company: ON_COMPANY }, parts: mixedParts });
+  const mixedFolded = foldedSlots(mixedParts);
+  const mixedOpen = NAV_ENTRIES.filter((entry) => isEntryFolded(entry, mixedFolded));
+  const mixedGreyed = NAV_ENTRIES.filter((entry) => !isEntryFolded(entry, mixedFolded));
+  assert.deepEqual(
+    mixedOpen.map((entry) => entry.label),
+    NAV_ENTRIES.slice(0, 3).map((entry) => entry.label),
+  );
+  assert.equal((mixedHtml.match(/fs-nav-entry-disabled/g) ?? []).length, mixedGreyed.length);
+  for (const entry of mixedOpen) {
+    assert.ok(entryOpening(mixedHtml, entry.label).includes(`href="${entry.href}"`), `${entry.label} folded in a mixed list links`);
+  }
+  for (const entry of mixedGreyed) {
+    assert.ok(entryOpening(mixedHtml, entry.label).includes('fs-nav-entry-disabled'), `${entry.label} stays greyed in a mixed list`);
+  }
 
   // With every slot folded in, each entry is a link in the same order.
   const foldedParts: ScreenPart[] = [
@@ -273,6 +342,59 @@ test('F65-A2: the menu-width choice is remembered per person and survives a relo
   assert.deepEqual(parseQueryPrefs('?look=light&menu=wide'), { look: 'light', menu_width: 'wide' });
   assert.deepEqual(parseQueryPrefs('?look=blue&menu=x'), {});
   assert.deepEqual(cookiePrefs(`other=1; ${PREFS_COOKIE}=${encodeURIComponent(value)}`), { look: 'light', menu_width: 'wide' });
+});
+
+test('F65-A2: the account chip is a button that opens the menu holding LookChoice', () => {
+  const html = renderFrame({ session: { company: ON_COMPANY, prefs: { look: 'light', menu_width: 'wide' } } });
+  const chipTag = html.match(/<button[^>]*class="fs-account-chip"[^>]*>/)?.[0] ?? '';
+  assert.ok(chipTag.length > 0, 'the account chip is a button');
+  assert.ok(chipTag.includes('type="button"'));
+  assert.ok(chipTag.includes('aria-haspopup="dialog"'));
+  assert.ok(chipTag.includes('aria-expanded="false"'));
+  assert.ok(chipTag.includes('aria-controls="fs-menu-account"'));
+  const panelTag = html.match(/<section[^>]*id="fs-menu-account"[^>]*>/)?.[0] ?? '';
+  assert.ok(panelTag.length > 0, 'the account chip opens its own account menu');
+  assert.ok(panelTag.includes('role="dialog"'));
+  assert.match(html, /class="fs-window-overlay"[^>]*hidden=""/);
+  const panel = html.slice(html.indexOf('id="fs-menu-account"'));
+  assert.ok(panel.includes('fs-look-choice'), 'LookChoice is mounted in the account menu');
+  assert.ok(panel.includes('value="dark"') && panel.includes('value="light"'));
+  assert.match(panel, /value="light"[^>]*checked|checked=""[^>]*value="light"/);
+});
+
+test('F65-A2: the setup pill links to the setup screen only when its part is folded', () => {
+  const hasPillLink = (html: string, href: string) =>
+    [...html.matchAll(/<a[^>]*>/g)].some(
+      (match) => match[0].includes('class="fs-pill"') && match[0].includes(`href="${href}"`),
+    );
+  const unfolded = renderFrame({ session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'wide' } } });
+  const pillTag = unfolded.match(/<span[^>]*class="fs-pill"[^>]*>/)?.[0] ?? '';
+  assert.ok(pillTag.length > 0, 'unfolded setup pill is a plain label');
+  assert.ok(pillTag.includes('style="cursor:default"'), 'plain label has no pointer cursor');
+  assert.ok(!unfolded.includes('href="/settings"'));
+
+  const setupPart: ScreenPart = { piece: 'F91', screen: 'S1', slot: 'setup-pill', path: '/settings', label: 'Setup' };
+  const foldedParts: ScreenPart[] = [...PARTS, setupPart];
+  const folded = renderFrame({
+    session: { company: ON_COMPANY, prefs: { look: 'dark', menu_width: 'wide' }, setup_done: 3 },
+    parts: foldedParts,
+  });
+  assert.ok(hasPillLink(folded, '/settings'), 'a folded setup part makes the pill a link');
+  assert.ok(folded.includes('Setup 3 of 8'));
+
+  const framed = renderFrame({ session: { company: ON_COMPANY, setup_done: 3 }, pathname: '/embed/team', parts: foldedParts });
+  assert.ok(hasPillLink(framed, '/embed/settings'), 'the folded setup link keeps the /embed prefix');
+
+  const slotted = renderFrame({
+    session: { company: ON_COMPANY },
+    parts: foldedParts,
+    slots: {
+      'screen:home': createElement('p', null, 'Home stand-in'),
+      'setup-pill': createElement('button', { type: 'button', className: 'fs-pill fs-setup-pill' }, 'Setup 3 of 8'),
+    },
+  });
+  assert.ok(slotted.includes('fs-setup-pill'), 'the folded part through its slot still wins');
+  assert.ok(!slotted.includes('href="/settings"'));
 });
 
 // ---------------------------------------------------------------------------
@@ -369,6 +491,20 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     for (const hit of findColours(text)) hits.push(`${relative(repoRoot, file)}: ${hit}`);
   }
   assert.deepEqual(hits, [], `colours written outside the token file: ${hits.join('; ')}`);
+});
+
+test('F65-A3: the address look applies with no stored cookie and is saved after it', () => {
+  const appSource = readFileSync(join(srcDir, 'components/frame/AppFrame.tsx'), 'utf8');
+  assert.ok(
+    appSource.includes('setPrefs((current) => mergePrefs(fromCookie ?? current, queryPrefs))'),
+    'the address choice is applied even when no cookie exists',
+  );
+  assert.ok(!appSource.includes('if (fromCookie) setPrefs('), 'the old cookie-only guard is gone');
+  assert.ok(appSource.includes('writePrefs(document, false, next)'), 'the cookie is written after it');
+  assert.deepEqual(mergePrefs(DEFAULT_PREFS, { look: 'light' }), { look: 'light', menu_width: 'rail' });
+  assert.deepEqual(mergePrefs({ look: 'light', menu_width: 'wide' }, {}), { look: 'light', menu_width: 'wide' });
+  const html = renderFrame({ session: { company: ON_COMPANY }, queryPrefs: { look: 'light' } });
+  assert.ok(html.includes('data-look="light"'), 'the frame draws with the address look');
 });
 
 // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeft,
@@ -33,8 +33,8 @@ import {
 } from '../../lib/nav';
 import { frameHref } from './access';
 import { hasPairedCommandCenter, type FrameCompany } from './session';
-import { BrandMark } from '../ui/primitives';
-import { SETUP_STEP_COUNT } from '../ui/tokens';
+import { BrandMark, LookChoice } from '../ui/primitives';
+import { SETUP_STEP_COUNT, type Look } from '../ui/tokens';
 
 const ICONS: Record<NavIcon, LucideIcon> = {
   agent: MessageSquare,
@@ -67,6 +67,9 @@ export type MenuProps = {
   alertsDot?: boolean;
   setupDone?: number;
   setupSlot?: ReactNode;
+  setupHref?: string;
+  look?: Look;
+  onLookChange?: (look: Look) => void;
   drawer?: boolean;
   drawerOpen?: boolean;
   onCloseDrawer?: () => void;
@@ -91,10 +94,14 @@ function Entry({
   const Icon = ICONS[entry.icon];
   if (!folded) {
     return (
-      <span className="fs-nav-entry fs-nav-entry-disabled" aria-disabled="true">
+      <span
+        className="fs-nav-entry fs-nav-entry-disabled"
+        aria-disabled="true"
+        title={COMING_IN_BUILD}
+        aria-description={COMING_IN_BUILD}
+      >
         <Icon size={16} aria-hidden="true" className="fs-nav-icon" />
         <span className="fs-nav-entry-label">{entry.label}</span>
-        <span className="fs-coming">{COMING_IN_BUILD}</span>
       </span>
     );
   }
@@ -125,6 +132,9 @@ export function Menu({
   alertsDot = false,
   setupDone = 0,
   setupSlot,
+  setupHref,
+  look = 'dark',
+  onLookChange,
   drawer = false,
   drawerOpen = false,
   onCloseDrawer,
@@ -137,8 +147,12 @@ export function Menu({
   const paired = hasPairedCommandCenter(company);
   const companyName = company?.company_name ?? '';
   const ownerLabel = company?.owner_label?.trim() || companyName;
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountPanelId = `${menuId}-account`;
+  const accountTitleId = `${accountPanelId}-title`;
 
   return (
+    <>
     <nav
       id={menuId}
       className={wide ? 'fs-menu fs-menu-wide' : 'fs-menu fs-menu-rail'}
@@ -196,8 +210,25 @@ export function Menu({
       </div>
 
       <div className="fs-menu-footer">
-        {setupSlot ?? (
-          <span className="fs-pill" aria-label={`Setup ${safeSetup} of ${SETUP_STEP_COUNT}`}>
+        {setupSlot ?? (setupHref ? (
+          <Link
+            className="fs-pill"
+            href={frameHref(setupHref, embed)}
+            aria-label={`Setup ${safeSetup} of ${SETUP_STEP_COUNT}`}
+          >
+            <span className="fs-pill-compact" aria-hidden="true">
+              {safeSetup}/{SETUP_STEP_COUNT}
+            </span>
+            <span className="fs-pill-text" aria-hidden="true">
+              Setup {safeSetup} of {SETUP_STEP_COUNT}
+            </span>
+          </Link>
+        ) : (
+          <span
+            className="fs-pill"
+            style={{ cursor: 'default' }}
+            aria-label={`Setup ${safeSetup} of ${SETUP_STEP_COUNT}`}
+          >
             <span className="fs-pill-compact" aria-hidden="true">
               {safeSetup}/{SETUP_STEP_COUNT}
             </span>
@@ -205,15 +236,35 @@ export function Menu({
               Setup {safeSetup} of {SETUP_STEP_COUNT}
             </span>
           </span>
-        )}
+        ))}
         <div className="fs-account">
-          <span className="fs-avatar" aria-hidden="true">
-            {initialFor(company)}
-          </span>
-          <span className="fs-account-text">
-            <span className="fs-account-name">{ownerLabel}</span>
-            <span className="fs-account-company">{companyName}</span>
-          </span>
+          <button
+            type="button"
+            className="fs-account-chip"
+            aria-haspopup="dialog"
+            aria-expanded={accountOpen}
+            aria-controls={accountPanelId}
+            onClick={() => setAccountOpen((open) => !open)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: wide ? 'flex-start' : 'center',
+              gap: 'var(--fs-space-sm)',
+              flex: '1 1 auto',
+              minWidth: 0,
+              width: '100%',
+              textAlign: 'left',
+              color: 'inherit',
+            }}
+          >
+            <span className="fs-avatar" aria-hidden="true">
+              {initialFor(company)}
+            </span>
+            <span className="fs-account-text">
+              <span className="fs-account-name">{ownerLabel}</span>
+              <span className="fs-account-company">{companyName}</span>
+            </span>
+          </button>
           {paired && company?.paired_command_center_url ? (
             <a
               className="fs-back-cc"
@@ -237,5 +288,44 @@ export function Menu({
         </span>
       ) : null}
     </nav>
+    <div
+      className="fs-window-overlay"
+      hidden={!accountOpen}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) setAccountOpen(false);
+      }}
+    >
+      <section
+        id={accountPanelId}
+        className="fs-window fs-account-menu"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={accountTitleId}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            setAccountOpen(false);
+          }
+        }}
+      >
+        <header className="fs-window-head">
+          <h2 id={accountTitleId} className="fs-window-title">
+            Account
+          </h2>
+          <button
+            type="button"
+            className="fs-icon-btn"
+            aria-label="Close account menu"
+            onClick={() => setAccountOpen(false)}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </header>
+        <div className="fs-window-body">
+          <LookChoice value={look} onChange={(next) => onLookChange?.(next)} />
+        </div>
+      </section>
+    </div>
+    </>
   );
 }

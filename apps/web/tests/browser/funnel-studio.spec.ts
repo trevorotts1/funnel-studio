@@ -402,3 +402,95 @@ test('F65-A1: a company whose app is off sees the one screen; other addresses an
   await expect(page.locator('.fs-off-message')).toHaveCount(0);
   await expect(page.locator('nav[aria-label="Main menu"]')).toHaveCount(0);
 });
+
+test('F65-A3: light can be chosen from the address in a fresh browser', async ({ browser, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  try {
+    await installStandIn(page);
+    // A fresh browser has no stored look choice; the session cookie only lets
+    // middleware serve the top page (F65B).
+    await seedTopSession(page, base);
+    expect(
+      (await context.cookies()).some((cookie) => cookie.name === 'fs_prefs'),
+      'no stored look choice in the fresh browser',
+    ).toBe(false);
+    await page.goto(`${base}/?look=light`, { waitUntil: 'domcontentloaded' });
+    await waitReady(page.mainFrame(), 1280, 'light', 'top');
+    expect(await page.locator('html').getAttribute('data-look')).toBe('light');
+    expect(
+      (await context.cookies()).some((cookie) => cookie.name === 'fs_prefs'),
+      'the address choice is written to the cookie after it is applied',
+    ).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+test('F65-A2: the wide menu fits a laptop', async ({ page, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installStandIn(page);
+  await seedTopSession(page, base);
+  await page.goto(`${base}/?look=dark`, { waitUntil: 'domcontentloaded' });
+  await waitReady(page.mainFrame(), 1280, 'dark', 'top');
+  await page.getByRole('button', { name: 'Widen menu' }).click();
+  await page.waitForFunction(() => document.querySelector('.fs-app')?.getAttribute('data-menu-width') === 'wide');
+  const fit = await page.evaluate(() => {
+    const menu = document.querySelector<HTMLElement>('nav[aria-label="Main menu"]');
+    const chip = document.querySelector<HTMLElement>('.fs-account');
+    if (!menu || !chip) return null;
+    const menuRect = menu.getBoundingClientRect();
+    const chipRect = chip.getBoundingClientRect();
+    return {
+      viewportHeight: window.innerHeight,
+      chipBottom: chipRect.bottom,
+      menuBottom: menuRect.bottom,
+      menuScrollHeight: menu.scrollHeight,
+      menuClientHeight: menu.clientHeight,
+    };
+  });
+  expect(fit).not.toBeNull();
+  expect(fit!.chipBottom, 'the account chip bottom edge is inside the viewport').toBeLessThanOrEqual(fit!.viewportHeight);
+  expect(fit!.chipBottom, 'the account chip is inside the open menu').toBeLessThanOrEqual(fit!.menuBottom + 1);
+  expect(fit!.menuScrollHeight, 'the wide menu needs no scrolling at 800 pixels').toBeLessThanOrEqual(fit!.menuClientHeight + 1);
+});
+
+test('F65-A4: the phone drawer shows the account chip whole', async ({ page, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installStandIn(page);
+  await seedTopSession(page, base);
+  await page.goto(`${base}/?look=dark`, { waitUntil: 'domcontentloaded' });
+  const frame = page.mainFrame();
+  await waitReady(frame, 390, 'dark', 'top');
+  const drawerButton = frame.locator('.fs-drawer-button');
+  await drawerButton.focus();
+  await page.keyboard.press('Enter');
+  await frame.waitForSelector('.fs-app[data-drawer="open"]');
+  const fit = await frame.evaluate(() => {
+    const menu = document.querySelector<HTMLElement>('nav[aria-label="Main menu"]');
+    const chip = document.querySelector<HTMLElement>('.fs-account');
+    if (!menu || !chip) return null;
+    const menuRect = menu.getBoundingClientRect();
+    const chipRect = chip.getBoundingClientRect();
+    return {
+      viewportHeight: window.innerHeight,
+      chipTop: chipRect.top,
+      chipBottom: chipRect.bottom,
+      menuBottom: menuRect.bottom,
+      menuScrollHeight: menu.scrollHeight,
+      menuClientHeight: menu.clientHeight,
+    };
+  });
+  expect(fit).not.toBeNull();
+  expect(fit!.chipTop, 'the account chip is inside the phone drawer').toBeGreaterThanOrEqual(0);
+  expect(fit!.chipBottom, 'the account chip bottom edge is inside the phone viewport').toBeLessThanOrEqual(
+    fit!.viewportHeight,
+  );
+  expect(fit!.chipBottom, 'the account chip is not cut by the drawer edge').toBeLessThanOrEqual(fit!.menuBottom + 1);
+  expect(fit!.menuScrollHeight, 'the phone drawer needs no scrolling to show the chip').toBeLessThanOrEqual(
+    fit!.menuClientHeight + 1,
+  );
+});
