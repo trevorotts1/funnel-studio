@@ -56,7 +56,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
-const migrationSql = readFileSync(join(repoRoot, 'supabase/migrations/0004_vault.sql'), 'utf8');
+const migrationSql = readFileSync(join(repoRoot, 'supabase/migrations/0008_vault.sql'), 'utf8');
 const componentSource = readFileSync(join(repoRoot, 'apps/web/src/components/caf-signin/CafSignInWindow.tsx'), 'utf8');
 const keysRouteSource = readFileSync(join(repoRoot, 'apps/web/src/app/api/caf-link/window/keys/route.ts'), 'utf8');
 const routeFactorySource = readFileSync(join(repoRoot, 'apps/web/src/app/api/caf-link/route-factory.ts'), 'utf8');
@@ -386,7 +386,7 @@ test('F104-A1: planted fake values are found only in Vault, never in a table, lo
   assert.equal(got.json?.link.company_id, COMPANY_A);
 
   // The public tables have no value column; values are written and read only
-  // through Vault functions in 0004_vault.sql.
+  // through Vault functions in 0008_vault.sql.
   const connectionTable = migrationSql.slice(
     migrationSql.indexOf('create table if not exists public.caf_connections'),
     migrationSql.indexOf('alter table public.caf_connections'),

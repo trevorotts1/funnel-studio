@@ -191,14 +191,14 @@ export function createSupabaseConnectRecordStore(
   };
 }
 
-// F104 owns the Vault schema (0004_vault.sql). One company and one Vault name
+// F104 owns the Vault schema (0008_vault.sql). One company and one Vault name
 // per call; a value is never put in an error message or a return of the record
 // paths. The server key is the caller (F104's functions are service_role only).
 // shortcut: model key put/remove/read need three Vault bridge functions
 // (app_connection_secret_put(p_company_id, p_name, p_value),
 // app_connection_secret_remove(p_company_id, p_name),
 // app_connection_secret_read(p_company_id, p_name)) beside F104's Vault helpers;
-// F104's 0004_vault.sql creates caf_* helpers only and F112 owns no migration.
+// F104's 0008_vault.sql creates caf_* helpers only and F112 owns no migration.
 export function createSupabaseSecretVault(client: SupabaseClient): SecretVault {
   return {
     async put(companyId, keyName, value) {

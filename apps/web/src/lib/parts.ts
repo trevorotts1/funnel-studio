@@ -26,6 +26,8 @@ export const PARTS: ScreenPart[] = [
   { piece: 'F80', screen: 'S6', slot: 'screen:editor', path: '/p/campaign/page', label: 'Page editor' },
   { piece: 'F84', screen: 'S9', slot: 'screen:quiz', path: '/q/quiz', label: 'Quiz view' },
   { piece: 'F86', screen: 'S7', slot: 'screen:brain', path: '/brain', label: 'Brain' },
+  { piece: 'F88', screen: 'S8', slot: 'screen:results', path: '/results', label: 'Results' },
+  { piece: 'F112', screen: 'S7', slot: 'connect-window', path: '/brain', label: 'Convert & Flow' },
   { piece: 'F90', screen: 'S11', slot: 'screen:pages', path: '/pages', label: 'Pages' },
   { piece: 'F90', screen: 'S11', slot: 'screen:quizzes', path: '/quizzes', label: 'Quizzes' },
   { piece: 'F90', screen: 'S11', slot: 'screen:tests', path: '/tests', label: 'Tests' },

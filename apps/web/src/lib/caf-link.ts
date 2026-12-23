@@ -400,7 +400,7 @@ export function createMemoryCafLinkStore(
 
 // The production store: every value write and read is one database function,
 // so the server key stays in three small server places and the rules are
-// enforced in the database itself (0004_vault.sql).
+// enforced in the database itself (0008_vault.sql).
 function mapConnectionRow(raw: unknown): CafLinkRecord {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new CafRefusal('caf_link_unavailable', 'The Convert & Flow link row is malformed.', 503);
