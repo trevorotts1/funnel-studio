@@ -28,6 +28,6 @@ fi
 
 for file in "${migrations[@]}"; do
   echo "Applying $file"
-  psql "$url" -v ON_ERROR_STOP=1 --no-psqlrc -f "$file"
+  psql "$url" -v ON_ERROR_STOP=1 --no-psqlrc --single-transaction -f "$file"
 done
 echo "Applied ${#migrations[@]} migration file(s)."

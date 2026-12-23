@@ -141,6 +141,11 @@ def commit(repo: Path, path: str, text: str, message: str) -> str:
     return git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
+def database_url(user: str, password: str, host: str, scheme: str = "postgres") -> str:
+    """Built from pieces at run time, so this source holds no address with a password."""
+    return scheme + "://" + user + ":" + password + "@" + host
+
+
 # --- F110-A1: a change that adds anything shaped like a key fails ----------
 
 
@@ -247,6 +252,78 @@ def test_a1_secret_search_workflow_runs_the_scanner_on_pull_requests():
     assert "github.event.pull_request.head.sha" in text
     checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout"))
     assert checkout.get("with", {}).get("fetch-depth") == 0
+
+
+def test_secret_search_catches_a_database_address_with_its_password():
+    lines = [
+        "DATABASE_URL="
+        + database_url(
+            "postgres",
+            "Sup3rExamplePassw0rd99",
+            "db.abcdefghijklmnopqrst.supabase.co:5432/postgres",
+            scheme="postgresql",
+        ),
+        "TEST_SUPABASE_DB_URL: '"
+        + database_url(
+            "postgres.abcd",
+            "An0therExamplePw123456",
+            "aws-0-us-east-1.pooler.supabase.com:6543/postgres",
+        )
+        + "'",
+    ]
+    for line in lines:
+        diff = (
+            "diff --git a/notes.txt b/notes.txt\n"
+            "--- a/notes.txt\n"
+            "+++ b/notes.txt\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+clean line\n"
+            f"+{line}\n"
+        )
+        findings = secret_search.scan_added_lines(diff)
+        assert findings == [("notes.txt", 2, "database-address-with-password")], findings
+
+    localhost = database_url("postgres", "postgres", "localhost:5432/postgres")
+    diff = (
+        "diff --git a/notes.txt b/notes.txt\n"
+        "--- a/notes.txt\n"
+        "+++ b/notes.txt\n"
+        "@@ -0,0 +1,1 @@\n"
+        f"+{localhost}\n"
+    )
+    assert secret_search.scan_added_lines(diff) == []
+
+
+def test_a1_scanner_ignores_localhost_loopback_and_placeholder_database_passwords():
+    reported = database_url("user", "realpassword", "host")
+    diff = (
+        "diff --git a/notes.txt b/notes.txt\n"
+        "--- a/notes.txt\n"
+        "+++ b/notes.txt\n"
+        "@@ -0,0 +1,1 @@\n"
+        f"+{reported}\n"
+    )
+    assert secret_search.scan_added_lines(diff) == [("notes.txt", 1, "database-address-with-password")]
+
+    ignored = [
+        database_url("user", "realpassword", "localhost:5432/postgres"),
+        f"'{database_url('user', 'realpassword', 'localhost')}'",
+        database_url("user", "realpassword", "127.0.0.1:5432/postgres"),
+        database_url("user", "realpassword", "127.0.0.1"),
+        database_url("user", "password", "db.example.com:5432/postgres"),
+        database_url("user", "postgres", "db.example.com:5432/postgres"),
+        database_url("user", "${DB_PASSWORD}", "db.example.com:5432/postgres"),
+        database_url("user", "<password>", "db.example.com:5432/postgres"),
+    ]
+    for line in ignored:
+        diff = (
+            "diff --git a/notes.txt b/notes.txt\n"
+            "--- a/notes.txt\n"
+            "+++ b/notes.txt\n"
+            "@@ -0,0 +1,1 @@\n"
+            f"+{line}\n"
+        )
+        assert secret_search.scan_added_lines(diff) == [], line
 
 
 # --- F110-A2: a preview build holds no Live value ---------------------------
@@ -408,6 +485,14 @@ def test_a3_migration_runner_needs_a_postgres_address_and_never_prints_it():
     wrong = subprocess.run(["bash", str(script_path)], capture_output=True, text=True, env=wrong_env, timeout=30)
     assert wrong.returncode == 2
     assert "not-a-postgres-address" not in wrong.stderr and "not-a-postgres-address" not in wrong.stdout
+
+
+def test_a3_migration_runner_applies_each_file_in_one_transaction():
+    script = (CONFIG_DIR / "apply-migrations.sh").read_text(encoding="utf-8")
+    calls = [line.strip() for line in script.splitlines() if 'psql "$url"' in line]
+    assert len(calls) == 1, calls
+    assert "--single-transaction" in calls[0], calls[0]
+    assert '-f "$file"' in calls[0], calls[0]
 
 
 def test_a3_releasing_doc_names_the_approval_step_and_the_limits():

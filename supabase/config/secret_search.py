@@ -24,6 +24,18 @@ def _looks_like_a_value(match: re.Match[str]) -> bool:
     return len(set(value)) >= 6
 
 
+def _valid_database_address(match: re.Match[str]) -> bool:
+    password, host = match.group(1), match.group(2)
+    host = host.lower().strip("'\"")
+    if host in ("localhost", "127.0.0.1"):
+        return False
+    if re.fullmatch(r"(?:password|postgres)+", password, re.IGNORECASE):
+        return False
+    if re.fullmatch(r"\$\{[^}]*\}|<[^>]*>", password):
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class Rule:
     name: str
@@ -120,6 +132,14 @@ RULES: tuple[Rule, ...] = (
             r"[A-Za-z0-9_.-]*\s*[:=]\s*[\"']?([A-Za-z0-9+/=_-]{32,})[\"']?"
         ),
         _looks_like_a_value,
+    ),
+    Rule(
+        "database-address-with-password",
+        re.compile(
+            r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://"
+            r"[^\s:/@]+:([^\s@/]{6,})@([^\s:/]+)"
+        ),
+        _valid_database_address,
     ),
 )
 
