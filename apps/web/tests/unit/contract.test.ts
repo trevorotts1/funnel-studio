@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import * as contract from '../../src/lib/contract/index';
 import { moveFileDigest } from '../../src/lib/contract/digest';
+import { sessionAnswerSchema } from '../../src/lib/auth/session-answer';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -67,9 +68,12 @@ test('F64-A1: every shape in docs/CONTRACT.md is a zod schema with one sample fi
     schema.parse(sample);
   }
 
+  // F65/F96's frame session answer fixture sits beside the contract samples; it
+  // belongs to src/lib/auth/session-answer.ts, not to a contract shape.
+  assert.equal(sessionAnswerSchema.safeParse(readFixture('session-answer')).success, true);
   const fixtureFiles = readdirSync(fixturesDir).filter((f) => f.endsWith('.json')).sort();
-  const expectedFiles = rows.map((row) => row.sample).sort();
-  assert.deepEqual(fixtureFiles, expectedFiles, 'exactly one sample file per shape and nothing else');
+  const expectedFiles = [...rows.map((row) => row.sample), 'session-answer.json'].sort();
+  assert.deepEqual(fixtureFiles, expectedFiles, 'exactly one sample file per shape plus the frame session answer fixture');
 });
 
 // ---------------------------------------------------------------------------

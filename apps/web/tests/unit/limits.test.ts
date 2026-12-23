@@ -399,7 +399,8 @@ test('F111-A2: the health snapshot counts jobs, stuck jobs, sandboxes and today\
     { company_id: A, state: 'queued', attempts: 0 },
     { state: 'failed', reason: 'failed in a test', updated_at: utcSeconds(at(10)) },
   );
-  const waiting = await seedQueued(store, A, 'heavy', 'req_h_wait', 0);
+  // F98 holds one heavy job per company, so the waiting job is light while q2 holds the heavy slot.
+  const waiting = await seedQueued(store, A, 'light', 'req_h_wait', 0);
   await store.claimQueued(waiting.job_id, A, 0, utcSeconds(at(0)), utcSeconds(at(90)), null);
   await store.transition(
     waiting.job_id,

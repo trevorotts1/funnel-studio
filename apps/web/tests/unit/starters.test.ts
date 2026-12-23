@@ -16,7 +16,6 @@ import {
   FIRST_CAMPAIGN_LINE,
   HOME_HEADING,
   LINK_IT_FIRST,
-  LINK_TOOLS_LABEL,
   LINK_TOOLS_STRIP,
   MESSAGE_ROUTE,
   MODE_COMMAND,
@@ -459,15 +458,15 @@ test('F74-A3: a tool that is not linked says so and is greyed until Brain is fol
 
   const startersHtml = renderHome({ linked_tools: {} });
   assert.ok(startersHtml.includes(LINK_IT_FIRST));
-  assert.ok(startersHtml.includes(COMING_IN_BUILD));
-  assert.ok(!startersHtml.includes(`href="${CONNECTIONS_HREF}"`), 'the connection control is greyed while Brain is not folded');
+  assert.equal(startersHtml.includes(COMING_IN_BUILD), false, 'Brain is folded, so the connection controls are no longer greyed');
+  assert.ok(startersHtml.includes(`href="${CONNECTIONS_HREF}"`), 'the connection control links to Connections now that Brain is folded');
   assert.ok(startersHtml.includes('>See what worked<'));
 
   const selected = homeReducer(initialHomeState(), { type: 'select_starter', id: 'make_page' });
   const waysHtml = renderHome({ initial_state: selected, linked_tools: {} });
   assert.ok(waysHtml.includes(LINK_IT_FIRST));
-  assert.ok(waysHtml.includes(COMING_IN_BUILD));
-  assert.ok(!waysHtml.includes(`href="${CONNECTIONS_HREF}"`), 'the link-it-first ways are greyed while Brain is not folded');
+  assert.equal(waysHtml.includes(COMING_IN_BUILD), false, 'Brain is folded, so the link-it-first ways are no longer greyed');
+  assert.ok(waysHtml.includes(`href="${CONNECTIONS_HREF}"`), 'the link-it-first ways point at Connections now that Brain is folded');
   assert.ok(waysHtml.includes(FIGMA_ATTACH_NOTE));
   assert.ok(waysHtml.includes('>From a short brief<'), 'an unlinked-tool way is not the only card');
 
@@ -744,7 +743,9 @@ test('F74G-D1 (2): the home glow fades to transparent before the block edge', ()
 });
 
 test('F74G-D1 (3): link tools and link-it-first controls are greyed while the Brain part is not folded', () => {
-  assert.equal(brainFolded(), false, 'the parts list does not fold in the Brain yet');
+  const withoutBrain = PARTS.filter((part) => part.slot !== 'screen:brain');
+  assert.equal(brainFolded(withoutBrain), false, 'without a Brain parts line the connection controls are greyed');
+  assert.equal(brainFolded(), true, 'the parts list folds in the Brain now');
   assert.equal(
     brainFolded([
       ...PARTS,
@@ -756,24 +757,21 @@ test('F74G-D1 (3): link tools and link-it-first controls are greyed while the Br
 
   const startersHtml = renderHome({ linked_tools: {} });
   assert.ok(
-    startersHtml.includes(
-      `<span class="fs-chip fs-composer-link-tools" aria-disabled="true">${LINK_TOOLS_LABEL}<span class="fs-coming">${COMING_IN_BUILD}</span></span>`,
-    ),
-    'Link tools is greyed as the menu draws an unfolded part',
+    startersHtml.includes(`<a class="fs-chip fs-composer-link-tools" href="${CONNECTIONS_HREF}"`),
+    'Link tools opens Connections now that Brain is folded',
   );
-  assert.ok(startersHtml.includes('<span class="fs-starter-card fs-card-blocked fs-card-disabled" aria-disabled="true">'));
+  assert.equal(startersHtml.includes(COMING_IN_BUILD), false, 'no control is greyed while Brain is folded');
+  assert.ok(startersHtml.includes(`class="fs-starter-card fs-card-blocked" href="${CONNECTIONS_HREF}"`));
   assert.ok(startersHtml.includes('>See what worked<'));
-  assert.ok(!startersHtml.includes(`href="${CONNECTIONS_HREF}"`), 'no link to the unfolded Brain');
-  assert.ok(!startersHtml.includes('<a '), 'home draws no dead connection links');
 
   const ways = homeReducer(initialHomeState(), { type: 'select_starter', id: 'make_page' });
   const waysHtml = renderHome({ initial_state: ways, linked_tools: {} });
   for (const title of ['From one of my ads', 'From a design in Figma', 'From a page I already have']) {
     assert.ok(waysHtml.includes(title), `way ${title} is shown`);
   }
-  assert.equal((waysHtml.match(/fs-card-blocked fs-card-disabled/g) ?? []).length, 3, 'the three link-it-first ways are greyed');
-  assert.ok(!waysHtml.includes(`href="${CONNECTIONS_HREF}"`));
-  assert.ok(!waysHtml.includes('<a '), 'ways draw no dead connection links');
+  assert.equal((waysHtml.match(/class="fs-starter-card fs-card-blocked"/g) ?? []).length, 3, 'the three link-it-first ways are live links');
+  assert.equal((waysHtml.match(/class="fs-starter-card fs-card-blocked fs-card-disabled"/g) ?? []).length, 0, 'no way is greyed while Brain is folded');
+  assert.ok(waysHtml.includes(`href="${CONNECTIONS_HREF}"`));
   assert.ok(waysHtml.includes(FIGMA_ATTACH_NOTE));
 });
 
