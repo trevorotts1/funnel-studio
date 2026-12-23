@@ -11,6 +11,12 @@ import {
   turnSchema,
   workingModeSchema,
 } from '../../lib/contract';
+import type {
+  ApprovalDecider,
+  ApprovalViewer,
+  MessageSender,
+  StoredCardEvent,
+} from '../../lib/cards';
 
 export type Chat = z.infer<typeof chatSchema>;
 export type Turn = z.infer<typeof turnSchema>;
@@ -31,6 +37,8 @@ export type ThreadEvent = {
   text: string | null;
   card_kind: string | null;
   card: unknown;
+  state?: string | null;
+  updated_at?: string | null;
   created_at: string | null;
   seq?: number | null;
 };
@@ -89,7 +97,15 @@ export type ComposerSlotProps = {
   working_mode: WorkingMode;
 };
 export type StepsSlotProps = { chat_id: string; origin_tag: string; turn_id: string };
-export type CardsSlotProps = { chat_id: string; turn_id: string; open_page_ref: string | null };
+export type CardsSlotProps = {
+  chat_id: string;
+  turn_id: string;
+  open_page_ref: string | null;
+  events: StoredCardEvent[];
+  viewer: ApprovalViewer | null;
+  on_decide: ApprovalDecider;
+  on_send_message: MessageSender;
+};
 export type QuestionCardSlotProps = { chat_id: string; question_id: string };
 export type ChangesBarSlotProps = { chat_id: string; page_ref: string | null };
 export type PageChipSlotProps = { page_ref: string };
@@ -215,7 +231,12 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
   let cardKind = optionalText(raw.card_kind, 64);
   let card: unknown = raw.card ?? raw.payload ?? null;
   let text = typeof raw.text === 'string' ? raw.text : null;
-  const rawKind = typeof raw.kind === 'string' ? raw.kind : '';
+  const rawKind =
+    typeof raw.kind === 'string'
+      ? raw.kind
+      : typeof raw.event_type === 'string'
+        ? raw.event_type
+        : '';
   let kind: ThreadEvent['kind'];
 
   if (rawKind === 'message') {
@@ -228,7 +249,10 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
     kind = 'card';
     if (text === null && typeof raw.content === 'string') text = raw.content;
     if (card === null && isRecord(raw.content)) card = raw.content;
+    if (card === null && isRecord(raw.record)) card = raw.record;
+    if (card === null && isRecord(raw.body) && isRecord(raw.body.approval)) card = raw.body.approval;
     if (rawKind === 'question' && !cardKind) cardKind = cardKind ?? 'question';
+    if (rawKind === 'approval' && !cardKind) cardKind = cardKind ?? 'approval';
   } else if (cardKind || card !== null) {
     kind = 'card';
   } else if (text !== null || typeof raw.content === 'string') {
@@ -262,9 +286,28 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
     text,
     card_kind: cardKind,
     card,
+    state: optionalText(raw.state, 64),
+    updated_at: optionalText(raw.updated_at, 64),
     created_at: typeof raw.created_at === 'string' ? raw.created_at : null,
     seq: typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : null,
   };
+}
+
+// The cards slot draws only the stored card events of the turn, in the shape
+// the cards piece reads; messages and steps stay with the thread.
+export function toStoredCardEvents(events: readonly ThreadEvent[]): StoredCardEvent[] {
+  const out: StoredCardEvent[] = [];
+  for (const event of events) {
+    if (event.kind !== 'card') continue;
+    out.push({
+      event_id: event.event_id,
+      card_kind: event.card_kind ?? '',
+      state: event.state ? (event.state as StoredCardEvent['state']) : undefined,
+      payload: event.card,
+      updated_at: event.updated_at || undefined,
+    });
+  }
+  return out;
 }
 
 // A reload and a live line may both deliver the same event. Keep each event id

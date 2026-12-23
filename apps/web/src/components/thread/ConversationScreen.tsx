@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LoadingCard } from '../ui/primitives';
+import type { ApprovalDecider, ApprovalViewer, MessageSender } from '../../lib/cards';
 import { ThreadPanel } from './ThreadPanel';
 import {
   buildFetchTransport,
@@ -30,6 +31,9 @@ export type ConversationScreenProps = {
   initialView?: ThreadView;
   pollMs?: number;
   onNavigate?: (path: string) => void;
+  viewer?: ApprovalViewer | null;
+  on_decide?: ApprovalDecider;
+  on_send_message?: MessageSender;
 };
 
 export function ConversationScreen({
@@ -41,6 +45,9 @@ export function ConversationScreen({
   initialView,
   pollMs = 3000,
   onNavigate,
+  viewer = null,
+  on_decide,
+  on_send_message,
 }: ConversationScreenProps) {
   const [view, setView] = useState<ThreadView | null>(initialView ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -148,6 +155,9 @@ export function ConversationScreen({
       pageRef={pageRef}
       transport={transportForPanel}
       onNavigate={onNavigate}
+      viewer={viewer}
+      on_decide={on_decide}
+      on_send_message={on_send_message}
       onEditSubmit={async (turn, text) => {
         if (!chatId) return;
         await transportForPanel.send({
@@ -169,6 +179,9 @@ export type DockedAgentProps = {
   transport?: ThreadTransport;
   initialView?: ThreadView;
   onNavigate?: (path: string) => void;
+  viewer?: ApprovalViewer | null;
+  on_decide?: ApprovalDecider;
+  on_send_message?: MessageSender;
 };
 
 // The docked column (S6 to S11): the same conversation at about a quarter of
