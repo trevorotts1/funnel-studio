@@ -9,6 +9,7 @@ import {
   type AdsSource,
   type AdView,
 } from '../../../lib/ads';
+import { engineAdsSource } from '../../../lib/ads-engine';
 
 // F78 — GET /api/ads: this company's stored ads for the ad picker.
 //
@@ -41,7 +42,11 @@ export function makeAdsRoute(getDeps: () => AdsRouteDeps | null) {
       return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
     }
     try {
-      const stored = await deps.source.listCompanyAds(found.claims.company_id);
+      const stored = await deps.source.listCompanyAds(found.claims.company_id, {
+        userId: found.claims.owner_id,
+        companyId: found.claims.company_id,
+        role: found.claims.role,
+      });
       const parsed = storedAdsSchema.safeParse(stored);
       if (!parsed.success) {
         return jsonResponse(
@@ -66,8 +71,7 @@ export function makeAdsRoute(getDeps: () => AdsRouteDeps | null) {
 }
 
 export function getAdsRouteDeps(): AdsRouteDeps | null {
-  const source = currentAdsSource();
-  if (!source) return null;
+  const source = currentAdsSource() ?? engineAdsSource;
   const auth = getAuthDeps();
   if (!auth) return null;
   return { verifier: auth.verifier, source };
