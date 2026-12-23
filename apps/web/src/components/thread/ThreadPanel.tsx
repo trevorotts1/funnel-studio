@@ -10,6 +10,7 @@ import {
   newRequestKey,
   splitUrls,
   stoppedCardsForEvents,
+  toStoredCardEvents,
   type SlotRender,
   type ThreadEvent,
   type ThreadSlots,
@@ -18,6 +19,7 @@ import {
   type Turn,
   type UndoRevisionView,
 } from './view';
+import type { ApprovalDecider, ApprovalViewer, MessageSender } from '../../lib/cards';
 
 // F75 — the conversation, drawn once for both places: full width in the
 // middle (S4) and as the docked column on S6 to S11. Every turn comes from the
@@ -308,6 +310,13 @@ export type ThreadPanelProps = {
   transport?: ThreadTransport | null;
   onNavigate?: (path: string) => void;
   onEditSubmit?: (turn: Turn, text: string) => Promise<void> | void;
+  viewer?: ApprovalViewer | null;
+  on_decide?: ApprovalDecider;
+  on_send_message?: MessageSender;
+};
+
+const noApprovalDecider: ApprovalDecider = async () => {
+  throw new Error('No approval decision path is connected.');
 };
 
 export function ThreadPanel({
@@ -319,6 +328,9 @@ export function ThreadPanel({
   transport = null,
   onNavigate,
   onEditSubmit,
+  viewer = null,
+  on_decide,
+  on_send_message,
 }: ThreadPanelProps) {
   const [folded, setFolded] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -334,6 +346,17 @@ export function ThreadPanel({
   const displayTurns = buildDisplayTurns(view);
   const lastOwner = [...view.turns].reverse().find((turn) => turn.role === 'owner') ?? null;
   const marksByTurn = new Map(view.marks.map((mark) => [mark.turn_id, mark.mark]));
+  const sendMessage: MessageSender =
+    on_send_message ??
+    (async (message) => {
+      if (!transport || !chatId) throw new Error('The message could not be sent.');
+      await transport.send({
+        chat_id: chatId,
+        text: message.text,
+        request_key: message.request_key,
+        page_ref: openPageRef,
+      });
+    });
 
   async function submitEdit(turn: Turn) {
     const text = editText.trim().length > 0 ? editText : turn.text;
@@ -531,7 +554,17 @@ export function ThreadPanel({
                   <ReactMarkdown>{entry.text}</ReactMarkdown>
                 </div>
                 {slots.steps ? renderSlot(slots.steps, { chat_id: chatId ?? '', origin_tag: `studio:${chatId ?? ''}`, turn_id: entry.slot_turn_id }) : null}
-                {slots.cards ? renderSlot(slots.cards, { chat_id: chatId ?? '', turn_id: entry.slot_turn_id, open_page_ref: openPageRef }) : null}
+                {slots.cards
+                  ? renderSlot(slots.cards, {
+                      chat_id: chatId ?? '',
+                      turn_id: entry.slot_turn_id,
+                      open_page_ref: openPageRef,
+                      events: toStoredCardEvents(entry.events),
+                      viewer,
+                      on_decide: on_decide ?? noApprovalDecider,
+                      on_send_message: sendMessage,
+                    })
+                  : null}
                 <div className="fs-thread-meta">
                   <button
                     type="button"
