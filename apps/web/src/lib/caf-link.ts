@@ -729,10 +729,9 @@ export type SignInWindowStart = {
 
 const SIGNIN_STARTER_SLOT = Symbol.for('funnel-studio.caf-signin.sandbox-starter');
 
-// F101's startSignInSandbox is the one starter every sandbox goes through. It
-// is connected here at fold-in, so this piece compiles and is tested against a
-// stand-in that reads the start call's settings (saved copies off).
-// ponytail: registered slot stands in for F101's sandbox.ts until it is folded in; connect F101's startSignInSandbox here then.
+// F101's startSignInSandbox is the one starter every sandbox goes through.
+// The production starter (route-factory -> sandbox-starter.ts) registers it
+// here before the first CafLinkDeps is built; tests may register a stand-in.
 export function registerSignInWindowStarter(starter: SignInWindowStarter | null): void {
   (globalThis as Record<PropertyKey, unknown>)[SIGNIN_STARTER_SLOT] = starter;
 }

@@ -4,9 +4,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import signal
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -18,9 +21,11 @@ from engine.host.signin_window import (  # noqa: E402
     IDLE_LIMIT_SECONDS,
     PLAIN_LINE,
     InvalidWindowInput,
+    PlaywrightSignInBrowser,
     SignInWindow,
     WindowClosed,
 )
+from engine.host.signin_window import browser as signin_browser  # noqa: E402
 
 COMPANY_A = "11111111-1111-4111-8111-111111111111"
 COMPANY_B = "22222222-2222-4222-8222-222222222222"
@@ -212,6 +217,228 @@ class SignInWindowTests(unittest.TestCase):
             make_window(browser, window_id="not a valid id")
         with self.assertRaises(InvalidWindowInput):
             make_window(browser, idle_limit_seconds=0)  # type: ignore[arg-type]
+
+
+class FakeLocator:
+    def __init__(self, count: int) -> None:
+        self._count = count
+
+    def count(self) -> int:
+        return self._count
+
+
+class FakeKeyboard:
+    def __init__(self) -> None:
+        self.typed: list[str] = []
+        self.pressed: list[str] = []
+
+    def type(self, text: str) -> None:
+        self.typed.append(text)
+
+    def press(self, key: str) -> None:
+        self.pressed.append(key)
+
+
+class FakeMouse:
+    def __init__(self) -> None:
+        self.clicks: list[tuple[int, int]] = []
+
+    def click(self, x: int, y: int) -> None:
+        self.clicks.append((x, y))
+
+
+class FakePlaywrightPage:
+    """A stand-in Playwright page with the few calls the driver makes."""
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        token: Any = None,
+        password_fields: int = 1,
+        screen: bytes = b"\x89PNG-production-browser-screen",
+    ) -> None:
+        self.url = url
+        self.token = token
+        self.password_fields = password_fields
+        self.screen = screen
+        self.keyboard = FakeKeyboard()
+        self.mouse = FakeMouse()
+        self.navigated: list[str] = []
+        self.screenshot_calls = 0
+
+    def locator(self, selector: str) -> FakeLocator:
+        return FakeLocator(self.password_fields if "password" in selector else 0)
+
+    def evaluate(self, _script: str) -> Any:
+        return self.token
+
+    def screenshot(self, *, type: str = "png") -> bytes:
+        self.screenshot_calls += 1
+        return self.screen
+
+    def goto(self, url: str, **_kwargs: Any) -> None:
+        self.navigated.append(url)
+
+
+class FakeCdpOpener:
+    def __init__(self, browser: PlaywrightSignInBrowser) -> None:
+        self.browser = browser
+        self.urls: list[str] = []
+
+    def __call__(self, url: str) -> Any:
+        self.urls.append(url)
+        return contextlib.nullcontext(self.browser)
+
+
+class ProductionBrowserTests(unittest.TestCase):
+    def test_browser_production_forwards_keys_clicks_and_reads_done(self) -> None:
+        for name in ("send_key", "send_click", "screenshot_png", "signed_in", "sign_in_token", "close"):
+            self.assertTrue(callable(getattr(PlaywrightSignInBrowser, name, None)), f"production SignInBrowser has {name}")
+        initial = "https://caf-signin.example.test/sign-in"
+        page = FakePlaywrightPage(url=initial + "#step", token=None, password_fields=1)
+        closed: list[str] = []
+        browser = PlaywrightSignInBrowser(page, initial_url=initial, closer=lambda: closed.append("closed"))
+
+        browser.send_key("a")
+        browser.send_key("B")
+        browser.send_key("Enter")
+        self.assertEqual(page.keyboard.typed, ["a", "B"])
+        self.assertEqual(page.keyboard.pressed, ["Enter"])
+        browser.send_click(120, 240)
+        self.assertEqual(page.mouse.clicks, [(120, 240)])
+        self.assertEqual(browser.screenshot_png(), page.screen)
+        for bad in ("", "x" * 65, "a\x00b"):
+            with self.assertRaises(ValueError):
+                browser.send_key(bad)
+
+        # Same page with the sign-in form: not done yet.
+        self.assertFalse(browser.signed_in())
+        self.assertIsNone(browser.sign_in_token())
+
+        # A stored refresh token means the owner is signed in and the token is ready.
+        planted = "planted-browser-token-0123456789"
+        page.token = planted
+        self.assertTrue(browser.signed_in())
+        self.assertEqual(browser.sign_in_token(), planted)
+        page.token = "bad\ntoken"
+        self.assertIsNone(browser.sign_in_token())
+
+        # Leaving the sign-in page without a password field also means signed in.
+        page.token = None
+        page.url = "https://caf-signin.example.test/dashboard"
+        page.password_fields = 0
+        self.assertTrue(browser.signed_in())
+
+        browser.navigate(initial)
+        self.assertEqual(page.navigated, [initial])
+        browser.close()
+        browser.close()
+        self.assertEqual(closed, ["closed"])
+
+    def test_browser_driver_commands_keep_the_key_off_output_and_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            initial = "https://caf-signin.example.test/sign-in"
+            (base / "window.json").write_text(json.dumps({"url": initial}), encoding="utf-8")
+            page = FakePlaywrightPage(url=initial, token=None, password_fields=1)
+            browser = PlaywrightSignInBrowser(page, initial_url=initial)
+            opener = FakeCdpOpener(browser)
+            planted = "planted-password-hunter2-0123456789"
+
+            outputs: list[str] = []
+            for ch in planted:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(signin_browser.main(["key", ch], opener=opener, base_dir=base), 0)
+                outputs.append(out.getvalue())
+            self.assertEqual("".join(page.keyboard.typed), planted)
+            self.assertEqual("".join(outputs), '{"ok":true}\n' * len(planted))
+            self.assertNotIn(planted, "".join(outputs))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(signin_browser.main(["key", "Enter"], opener=opener, base_dir=base), 0)
+            self.assertEqual(page.keyboard.pressed, ["Enter"])
+            self.assertNotIn("Enter", out.getvalue())
+            self.assertEqual(opener.urls, [initial] * (len(planted) + 1))
+
+            for bad in ("", "x" * 65, "a\x00b"):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(signin_browser.main(["key", bad], opener=opener, base_dir=base), 1)
+                self.assertEqual(json.loads(out.getvalue()), {"ok": False, "error": "a typed key is one short string"})
+
+    def test_browser_driver_state_token_click_close_and_launch_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            initial = "https://caf-signin.example.test/sign-in"
+            (base / "window.json").write_text(json.dumps({"url": initial}), encoding="utf-8")
+            page = FakePlaywrightPage(url=initial, token=None, password_fields=1)
+            browser = PlaywrightSignInBrowser(page, initial_url=initial)
+            opener = FakeCdpOpener(browser)
+
+            def run(argv: list[str], **kwargs: Any) -> tuple[int, dict[str, Any]]:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = signin_browser.main(argv, opener=opener, base_dir=base, **kwargs)
+                return code, json.loads(out.getvalue())
+
+            code, payload = run(["state"])
+            self.assertEqual((code, payload), (0, {"ok": True, "signed_in": False}))
+            self.assertEqual((base / "screen.png").read_bytes(), page.screen)
+
+            page.url = "https://caf-signin.example.test/dashboard"
+            page.password_fields = 0
+            (base / "screen.png").unlink()
+            code, payload = run(["state"])
+            self.assertEqual((code, payload), (0, {"ok": True, "signed_in": True}))
+            self.assertFalse((base / "screen.png").exists(), "no screen picture is kept once signed in")
+
+            code, payload = run(["click", "120", "240"])
+            self.assertEqual((code, payload), (0, {"ok": True}))
+            self.assertEqual(page.mouse.clicks, [(120, 240)])
+            code, payload = run(["click", "-1", "2"])
+            self.assertEqual(code, 1)
+            self.assertFalse(payload["ok"])
+
+            planted = "planted-window-sign-in-token-0007"
+            page.token = planted
+            code, payload = run(["token"])
+            self.assertEqual((code, payload), (0, {"ok": True, "token": planted}))
+
+            (base / "screen.png").write_bytes(b"x")
+            (base / "chrome.pid").write_text("4242", encoding="utf-8")
+            killed: list[tuple[int, int]] = []
+            code, payload = run(["close"], terminate=lambda pid, sig: killed.append((pid, sig)))
+            self.assertEqual((code, payload), (0, {"ok": True}))
+            self.assertEqual(killed, [(4242, signal.SIGTERM)])
+            self.assertFalse((base / "chrome.pid").exists())
+            self.assertFalse((base / "screen.png").exists())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = signin_browser.main(["launch", "http://not-https.example/sign-in"], base_dir=base)
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out.getvalue()), {"ok": False, "error": "the sign-in url must be an https address"})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = signin_browser.main(["unknown"], base_dir=base)
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out.getvalue()), {"ok": False, "error": "an unknown command"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(signin_browser.main(["key", "a"], base_dir=empty), 1)
+            self.assertEqual(json.loads(out.getvalue()), {"ok": False, "error": "no sign-in window is open"})
+
+    def test_browser_driver_has_no_logger_and_writes_no_key_file(self) -> None:
+        source = (REPO_ROOT / "engine" / "host" / "signin_window" / "browser.py").read_text(encoding="utf-8")
+        for forbidden in ("import logging", "logging.", "logger"):
+            self.assertNotIn(forbidden, source)
+        self.assertEqual(source.count("self._page.keyboard.type(key)"), 1)
+        self.assertEqual(source.count("self._page.keyboard.press(key)"), 1)
 
 
 if __name__ == "__main__":

@@ -10,10 +10,12 @@ import {
   CafWaiting,
   SupabaseCafLinkStore,
   currentSignInWindowStarter,
+  registerSignInWindowStarter,
   type CafLinkStore,
 } from '../../../lib/caf-link';
 import { idSchema } from '../../../lib/contract/common';
 import { validateSession, type StoreSession } from '../../../lib/store';
+import { createSandboxSignInStarter } from './sandbox-starter';
 
 // F104 — /api/caf-link routes (C12).
 //
@@ -40,10 +42,21 @@ function buildCafLinkDeps(): CafLinkDeps | null {
   const boxes = new SupabaseAuthStore(client);
   const store = new SupabaseCafLinkStore(client);
   const service = new CafLinkService({ store, boxes });
+  const signInUrl = process.env.CAF_SIGNIN_URL ?? null;
+  // Register the production starter before the first manager is built: the
+  // deps are cached for the life of the server process (CF-7).
+  if (currentSignInWindowStarter() === null) {
+    registerSignInWindowStarter(
+      createSandboxSignInStarter({
+        signInUrl,
+        supabaseUrl: admin.url,
+      }),
+    );
+  }
   const signIn = new CafSignInManager({
     store,
     starter: currentSignInWindowStarter(),
-    signInUrl: process.env.CAF_SIGNIN_URL ?? null,
+    signInUrl,
   });
   return { verifier, store, service, signIn };
 }
