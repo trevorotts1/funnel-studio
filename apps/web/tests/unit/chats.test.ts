@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { createRequire } from 'node:module';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { AppFrame } from '../../src/components/frame/AppFrame';
+import { AppFrameRouter } from '../../src/components/frame/AppFrameRouter';
 import type { FrameCompany } from '../../src/components/frame/session';
 import { ChatList } from '../../src/components/chats/ChatList';
 import { chatSchema } from '../../src/lib/contract/cloud';
@@ -31,8 +35,11 @@ import {
   type ChatRecord,
 } from '../../src/lib/chats';
 import { SESSION_COOKIE, SESSION_HEADER, encodeSessionCookie, type SessionClaims } from '../../src/lib/auth/session';
+import { setMemorySession } from '../../src/lib/auth/client';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
+import type { SupabaseClientFactory } from '../../src/lib/auth/supabase';
 import {
+  getChatsDeps,
   makeChatsHandlers,
   makeSupabaseChatsStore,
   type ChatRouteContext,
@@ -1289,6 +1296,195 @@ test('F73 client calls: list, new, rename and hide send the right request and re
   } finally {
     globalThis.fetch = savedFetch;
   }
+});
+
+test('F73 session client: the chat store gets a publishable-key client with the caller token; the server key is only for the verifier', async () => {
+  const URL = 'https://standin.supabase.test';
+  const SERVICE_KEY = 'standin-service-role-key';
+  const ANON_KEY = 'standin-anon-key';
+  const PUBLISHABLE_KEY = 'standin-publishable-key';
+  const saved = {
+    url: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    service: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    secret: process.env.SUPABASE_SECRET_KEY,
+    anon: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    publishable: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+  };
+  const created: Array<{ url: string; key: string; options: Record<string, unknown> | undefined }> = [];
+  const claimedTokens: string[] = [];
+  const makeClient = ((url: string, key: string, options?: Record<string, unknown>) => {
+    created.push({ url, key, options });
+    return {
+      from: () => {
+        throw new Error('stand-in: no table access in this test');
+      },
+      auth: {
+        getClaims: async (token: string) => {
+          claimedTokens.push(token);
+          return {
+            data: {
+              claims: {
+                sub: USER_A,
+                exp: Math.floor(Date.now() / 1000) + 3600,
+                app_metadata: { company_id: COMPANY_A, company_role: 'owner', role: 'owner' },
+              },
+            },
+            error: null,
+          };
+        },
+      },
+    };
+  }) as unknown as SupabaseClientFactory;
+
+  try {
+    delete process.env.SUPABASE_SECRET_KEY;
+    delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = URL;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = SERVICE_KEY;
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = ANON_KEY;
+
+    const deps = getChatsDeps(makeClient);
+    assert.ok(deps, 'production deps build from stand-in settings');
+    assert.equal(created.length, 1, 'only the verifier client exists before a caller is known');
+    assert.equal(created[0].url, URL);
+    assert.equal(created[0].key, SERVICE_KEY, 'the verifier uses the server key');
+    assert.equal(
+      (created[0].options as { global?: { headers?: Record<string, string> } } | undefined)?.global?.headers?.Authorization,
+      undefined,
+      'the server-key client carries no caller header',
+    );
+
+    const verified = await deps.verifier.verify(TOKEN_A);
+    assert.equal(verified.ok, true);
+    assert.deepEqual(claimedTokens, [TOKEN_A], 'the verifier checked the token on the server-key client');
+
+    const session = { userId: USER_A, companyId: COMPANY_A, role: 'owner' as const };
+    const store = deps.storeFor(session, TOKEN_A);
+    assert.equal(typeof store.list, 'function');
+    assert.equal(created.length, 2, 'the chat store got its own client, not the server-key one');
+    assert.equal(created[1].url, URL);
+    assert.equal(created[1].key, ANON_KEY, 'the chat store client uses the publishable key');
+    const options = created[1].options as {
+      global: { headers: Record<string, string> };
+      auth: { persistSession: boolean; autoRefreshToken: boolean; detectSessionInUrl: boolean };
+    };
+    assert.equal(options.global.headers.Authorization, `Bearer ${TOKEN_A}`);
+    assert.equal(options.auth.persistSession, false);
+    assert.equal(options.auth.autoRefreshToken, false);
+    assert.equal(options.auth.detectSessionInUrl, false);
+    assert.equal(created.filter((one) => one.key === SERVICE_KEY).length, 1, 'the server key was used for the verifier only');
+    assert.deepEqual(claimedTokens, [TOKEN_A], 'the chat store client was not used to verify');
+
+    // The publishable name is accepted when that is the name set.
+    delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = PUBLISHABLE_KEY;
+    const fallbackDeps = getChatsDeps(makeClient);
+    assert.ok(fallbackDeps);
+    fallbackDeps.storeFor(session, TOKEN_B);
+    assert.equal(created[3].key, PUBLISHABLE_KEY);
+    assert.equal(
+      (created[3].options as { global: { headers: Record<string, string> } }).global.headers.Authorization,
+      `Bearer ${TOKEN_B}`,
+    );
+
+    // Missing either setting answers 503 by returning null.
+    delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    assert.equal(getChatsDeps(makeClient), null, 'missing publishable key disables the data route');
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    assert.equal(getChatsDeps(makeClient), null, 'missing server key disables the verifier');
+  } finally {
+    if (saved.url === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = saved.url;
+    if (saved.service === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = saved.service;
+    if (saved.secret === undefined) delete process.env.SUPABASE_SECRET_KEY;
+    else process.env.SUPABASE_SECRET_KEY = saved.secret;
+    if (saved.anon === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = saved.anon;
+    if (saved.publishable === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = saved.publishable;
+  }
+});
+
+test('F73 client calls: a memory session sends x-ufa-session and omits credentials', async () => {
+  const savedFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init: init ?? {} });
+    return new Response(JSON.stringify({ ok: true, chats: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  try {
+    setMemorySession({ token: TOKEN_A });
+    await fetchChats();
+    assert.equal(calls.length, 1);
+    const headers = calls[0].init.headers as Record<string, string>;
+    assert.equal(headers[SESSION_HEADER], TOKEN_A);
+    assert.equal(headers['x-fs-frame'], '1');
+    assert.equal(calls[0].init.credentials, 'omit');
+
+    setMemorySession(null);
+    await fetchChats();
+    assert.equal((calls[1].init.headers as Record<string, string>)[SESSION_HEADER], undefined);
+    assert.equal((calls[1].init.headers as Record<string, string>)['x-fs-frame'], '0');
+    assert.equal(calls[1].init.credentials, 'same-origin');
+  } finally {
+    setMemorySession(null);
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test('F73 fold-in: the layout passes a chat-list part and ChatList opens the chat named in the path', async () => {
+  // Node cannot load the layout's stylesheet; a no-op CSS hook lets the element tree be inspected.
+  const requireFromHere = createRequire(import.meta.url);
+  const extensions = (requireFromHere as unknown as { extensions: Record<string, (module: unknown, filename: string) => void> })
+    .extensions;
+  if (!extensions['.css']) extensions['.css'] = () => {};
+  const layout = (await import('../../src/app/layout')) as {
+    default: (props: { children?: ReactNode }) => ReactElement;
+  };
+
+  function findElement(node: ReactNode, type: unknown): ReactElement | null {
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = findElement(child, type);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (!node || typeof node !== 'object' || !('props' in node)) return null;
+    const element = node as ReactElement<{ children?: ReactNode }>;
+    if (element.type === type) return element;
+    return element.props?.children === undefined ? null : findElement(element.props.children, type);
+  }
+
+  const tree = layout.default({ children: createElement('p', null, 'Screen stand-in') });
+  const router = findElement(tree, AppFrameRouter);
+  assert.ok(router, 'the root layout renders AppFrameRouter');
+  const slots = (router.props as { slots?: Record<string, ReactNode> }).slots;
+  assert.ok(slots, 'the root layout passes slots to the frame');
+  const part = slots['chat-list'] as ReactElement | undefined;
+  assert.ok(part, 'the root layout passes a chat-list part');
+  assert.equal(part.type, ChatList, 'the chat-list part is the real ChatList');
+
+  for (const path of [`/c/${CHAT_TODAY_NEW}`, `/embed/c/${CHAT_TODAY_NEW}`]) {
+    const html = renderToStaticMarkup(
+      createElement(PathnameContext.Provider, { value: path }, createElement(ChatList, { chats: companyAChats(), now_ms: NOW })),
+    );
+    assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1, `${path}: exactly one open chat`);
+    assert.equal((html.match(/data-open="true"/g) ?? []).length, 1, `${path}: one data-open row`);
+    const openRow = html.slice(html.indexOf(`data-chat-id="${CHAT_TODAY_NEW}"`), html.indexOf(`data-chat-id="${CHAT_TODAY_OLD}"`));
+    assert.ok(openRow.includes('aria-current="page"'), `${path}: the chat in the path is marked open`);
+    assert.ok(openRow.includes('data-open="true"'), `${path}: the chat in the path is the open row`);
+  }
+
+  const explicit = renderToStaticMarkup(
+    createElement(PathnameContext.Provider, { value: `/c/${CHAT_TODAY_NEW}` }, createElement(ChatList, { active_chat_id: null, chats: companyAChats(), now_ms: NOW })),
+  );
+  assert.equal((explicit.match(/aria-current="page"/g) ?? []).length, 0, 'an explicit null means no chat is open');
 });
 
 test('F73 contract mapping: stored rows become the frozen chat shape', () => {

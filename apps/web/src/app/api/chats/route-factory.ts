@@ -9,7 +9,13 @@
 import { jsonResponse, requireSession } from '../../../lib/auth/http';
 import type { SessionVerifier } from '../../../lib/auth/issuer';
 import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
-import { createSupabaseAdminClient, readSupabaseAdminEnv } from '../../../lib/auth/supabase';
+import {
+  createSupabaseAdminClient,
+  createSupabaseSessionClient,
+  readSupabaseAdminEnv,
+  readSupabaseSessionEnv,
+  type SupabaseClientFactory,
+} from '../../../lib/auth/supabase';
 import { SupabaseSessionVerifier } from '../../../lib/auth/supabase-store';
 import { ID_PATTERN } from '../../../lib/contract/common';
 import {
@@ -30,7 +36,7 @@ export type ChatsStore = {
 
 export type ChatsDeps = {
   verifier: SessionVerifier;
-  storeFor: (session: StoreSession) => ChatsStore;
+  storeFor: (session: StoreSession, accessToken: string) => ChatsStore;
 };
 
 export type ChatRouteContext = { params: Promise<{ chatId?: string | string[] }> };
@@ -42,15 +48,20 @@ export type ChatsHandlers = {
   patch: (request: Request, context: ChatRouteContext) => Promise<Response>;
 };
 
-// Production wiring for the chats route: the same server Supabase client and
-// verified session as F96's auth routes. Missing settings answer 503.
-export function getChatsDeps(): ChatsDeps | null {
+// Production wiring for the chats route: the server-key client checks the
+// session and nothing else; the chat store gets the caller's own token so the
+// database row rules apply to every read and write. Missing settings answer 503.
+export function getChatsDeps(makeClient?: SupabaseClientFactory): ChatsDeps | null {
   const admin = readSupabaseAdminEnv();
-  if (!admin) return null;
-  const client = createSupabaseAdminClient(admin.url, admin.key);
+  if (!admin || !readSupabaseSessionEnv()) return null;
+  const client = createSupabaseAdminClient(admin.url, admin.key, makeClient);
   return {
     verifier: new SupabaseSessionVerifier(client),
-    storeFor: (session) => makeSupabaseChatsStore(client, session),
+    storeFor: (session, accessToken) => {
+      const dataClient = createSupabaseSessionClient(accessToken, makeClient);
+      if (!dataClient) throw new StoreRefusal('a database client is needed');
+      return makeSupabaseChatsStore(dataClient, session);
+    },
   };
 }
 
@@ -161,7 +172,7 @@ function refusalResponse(error: unknown): Response {
 }
 
 type Authorised =
-  | { ok: true; deps: ChatsDeps; session: StoreSession }
+  | { ok: true; deps: ChatsDeps; session: StoreSession; accessToken: string }
   | { ok: false; response: Response };
 
 // The session is checked first. With no session at all this answers 401
@@ -192,7 +203,7 @@ async function authorise(request: Request, getDeps: () => ChatsDeps | null): Pro
       companyId: verified.claims.company_id,
       role: verified.claims.role,
     });
-    return { ok: true, deps, session };
+    return { ok: true, deps, session, accessToken: verified.token };
   } catch {
     return {
       ok: false,
@@ -234,7 +245,7 @@ export function makeChatsHandlers(getDeps: () => ChatsDeps | null): ChatsHandler
     const auth = await authorise(request, getDeps);
     if (!auth.ok) return auth.response;
     try {
-      const store = auth.deps.storeFor(auth.session);
+      const store = auth.deps.storeFor(auth.session, auth.accessToken);
       const all = sortChatsNewestFirst((await store.list()).map((chat) => assertOwn(auth.session, chat)));
       const hiddenWanted = wantsHiddenList(request.url);
       const chats = all.filter((chat) => chat.hidden === hiddenWanted);
@@ -268,7 +279,7 @@ export function makeChatsHandlers(getDeps: () => ChatsDeps | null): ChatsHandler
       title = titleFromFirstMessage('');
     }
     try {
-      const store = auth.deps.storeFor(auth.session);
+      const store = auth.deps.storeFor(auth.session, auth.accessToken);
       const chat = assertOwn(auth.session, await store.create(title));
       return jsonResponse({ ok: true, chat }, 201);
     } catch (error) {
@@ -282,7 +293,7 @@ export function makeChatsHandlers(getDeps: () => ChatsDeps | null): ChatsHandler
     const chatId = await chatIdFrom(context);
     if (!chatId) return chatNotFound();
     try {
-      const store = auth.deps.storeFor(auth.session);
+      const store = auth.deps.storeFor(auth.session, auth.accessToken);
       const chat = assertOwn(auth.session, await store.get(chatId));
       return jsonResponse({ ok: true, chat });
     } catch (error) {
@@ -317,7 +328,7 @@ export function makeChatsHandlers(getDeps: () => ChatsDeps | null): ChatsHandler
       return badRequest('Send a title or hidden.');
     }
     try {
-      const store = auth.deps.storeFor(auth.session);
+      const store = auth.deps.storeFor(auth.session, auth.accessToken);
       const chat = assertOwn(auth.session, await store.update(chatId, changes));
       return jsonResponse({ ok: true, chat });
     } catch (error) {

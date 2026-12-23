@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { MoreHorizontal, Plus, Search } from 'lucide-react';
 import {
   DEFAULT_CHAT_TITLE,
@@ -24,8 +25,20 @@ import { cx, EmptyState, LoadingCard } from '../ui/primitives';
 // A chat id of another company is never in the list: the chats route answers
 // with the signed-in company's chats only.
 
+// The open chat from the address: the part after /c/ or /embed/c/.
+function chatIdFromPath(pathname: string | null): string | null {
+  if (!pathname) return null;
+  const match = /^(?:\/embed)?\/c\/([^/?#]+)/.exec(pathname);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
 export type ChatListProps = {
-  active_chat_id: string | null;
+  active_chat_id?: string | null;
   // Stand-in records for rendering without a network call; when omitted the
   // list loads GET /api/chats for the signed-in company.
   chats?: ChatRecord[];
@@ -55,6 +68,7 @@ export function ChatList({
   on_hide,
   on_open_campaign,
 }: ChatListProps) {
+  const pathname = usePathname();
   const [items, setItems] = useState<ChatRecord[] | null>(chats ?? null);
   const [loading, setLoading] = useState(chats === undefined);
   const [loadError, setLoadError] = useState('');
@@ -86,6 +100,7 @@ export function ChatList({
   }, []);
 
   const nowMs = now_ms ?? Date.now();
+  const openChatId = active_chat_id === undefined ? chatIdFromPath(pathname) : active_chat_id;
   const all = items ?? [];
   const searched = filterChatsByTitle(all, query);
   const groups = groupChats(searched, nowMs);
@@ -190,7 +205,7 @@ export function ChatList({
               </h3>
               <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
                 {group.chats.map((chat) => {
-                  const open = chat.chat_id === active_chat_id;
+                  const open = chat.chat_id === openChatId;
                   const working = chat.state === 'working';
                   const renaming = renamingId === chat.chat_id;
                   const title = chat.title || DEFAULT_CHAT_TITLE;

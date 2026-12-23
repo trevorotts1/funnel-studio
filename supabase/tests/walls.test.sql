@@ -975,6 +975,13 @@ begin
   insert into public.approvals (id, company_id, approval_id, location_id, run_id, request, status)
   values ('1000000e-1111-4000-8000-000000000001'::uuid, '11111111-1111-4111-8111-111111111111'::uuid, 'approval-member-ask', 'location-a', 'run-a',
     '{"kind":"plan_build","action":"plan.build","object":{"kind":"campaign","id":"run-a"},"plan":"Asked by a member","audience":"Owners","amount":null,"expires_at":"2026-12-23T14:30:00Z","undo":"Nothing goes live."}'::jsonb, 'pending');
+
+  update public.chats set title = 'Renamed by member' where id = '10000004-1111-4000-8000-000000000001'::uuid;
+  get diagnostics v_rows = row_count;
+  perform wall_test.require(v_rows = 1, format('F73 member renames a chat (rows=%s)', v_rows));
+  update public.chats set title = 'Company A chat' where id = '10000004-1111-4000-8000-000000000001'::uuid;
+  get diagnostics v_rows = row_count;
+  perform wall_test.require(v_rows = 1, format('F73 member renames the chat back (rows=%s)', v_rows));
   perform wall_test.ok('F94-A5 member may ask (a pending approval only), and cannot decide');
 end
 $$;
@@ -1014,6 +1021,14 @@ begin
   perform wall_test.expect_refused(
     $q$delete from public.approvals where id = '1000000d-1111-4000-8000-000000000003'::uuid$q$,
     'F94-A5 support deletes an approval'
+  );
+
+  update public.chats set title = 'Renamed by support' where id = '10000004-1111-4000-8000-000000000001'::uuid;
+  get diagnostics v_rows = row_count;
+  perform wall_test.require(v_rows = 0, format('F73 support renames %s chat(s)', v_rows));
+  perform wall_test.require(
+    (select title from public.chats where id = '10000004-1111-4000-8000-000000000001'::uuid) = 'Company A chat',
+    'F73 support leaves the chat title unchanged'
   );
   perform wall_test.ok('F94-A5 support reads with the open window and writes nothing');
 end
