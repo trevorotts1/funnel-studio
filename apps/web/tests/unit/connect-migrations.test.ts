@@ -258,3 +258,11 @@ test('0009 migration uses only idempotent statement forms', () => {
   assert.equal(policyBlocks, 5, 'three model_connections rules, two caf_connections rules');
   assert.equal((migrationSql.match(/drop\s+(?:table|function|policy)/gi) ?? []).length, 0, 'nothing is dropped');
 });
+
+test('WALL-0008: the wall function leaves the connection tables to their own read-only worker rules', () => {
+  const walls = readFileSync(join(migrationsDir, '0002_walls.sql'), 'utf8');
+  const skipped = /if t\.relname::text in \(([^)]*)\) then\s+continue;/.exec(walls)?.[1] ?? '';
+  for (const table of ['caf_connections', 'model_connections']) {
+    assert.ok(skipped.includes(`'${table}'`), `${table} is skipped by app_apply_walls()`);
+  }
+});

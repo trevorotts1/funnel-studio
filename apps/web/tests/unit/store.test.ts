@@ -816,16 +816,17 @@ test('F94-A1/A2/A3 wall test: both companies, every table, every side, audit pro
 
   const fixturesBlock = /insert into wall_test\.fixtures[\s\S]*?;/i.exec(wallTest)?.[0] ?? '';
   const fixtureNames = [...fixturesBlock.matchAll(/^\s*\('([a-z_]+)'/gm)].map((match) => match[1]);
-  // 22 tables since WALLR added the F108 files table and the F109 oversight
-  // tables (support_windows, access_log, secret_reads) to the wall fixtures.
-  assert.equal(fixtureNames.length, 22, 'one fixture row per app table');
+  // 24 tables: WALLR added the F108 files table and the F109 oversight
+  // tables (support_windows, access_log, secret_reads) to the wall fixtures,
+  // and WALL-0008 the two connection tables of 0008 and 0009.
+  assert.equal(fixtureNames.length, 24, 'one fixture row per app table');
   assert.deepEqual(new Set(fixtureNames), new Set([
     'companies', 'memberships', 'paired_boxes', 'pairing_codes', 'used_passes', 'chats', 'turns',
     'chat_campaign_links', 'dashboards', 'notes', 'screen_prefs', 'answer_marks', 'knowledge_files',
     'queued_messages', 'approvals', 'jobs', 'job_heartbeats', 'daily_usage',
-    'support_windows', 'access_log', 'secret_reads', 'files',
+    'support_windows', 'access_log', 'secret_reads', 'files', 'caf_connections', 'model_connections',
   ]));
-  assert.ok(wallTest.includes('F94-A1 %s session: 22 tables and 2 views'));
+  assert.ok(wallTest.includes('F94-A1 %s session: 24 tables and 2 views'));
 });
 
 test('F94 workflow: runs on pull requests, applies every migration to a throwaway database, no Docker, no failing allowed', () => {

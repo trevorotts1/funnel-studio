@@ -3,14 +3,14 @@
   "version": "0.0.0",
   "private": true,
   "engines": {
-    "node": "^20.19.0 || ^22.13.0 || >=24"
+    "node": "^22.19.0 || >=24"
   },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test:unit": "node --import tsx --test tests/unit/*.test.ts"
+    "test:unit": "node --import tsx --import ./tests/setup/safe-assert.ts --test --test-timeout=120000 tests/unit/*.test.ts"
   },
   "postcss": {
     "plugins": {

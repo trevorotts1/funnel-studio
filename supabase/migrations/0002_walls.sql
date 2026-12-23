@@ -293,8 +293,9 @@ begin
     ) then
       -- 0007's oversight tables are append only: 0007 gives them their own
       -- read-only rules for authenticated and worker, so a later run of this
-      -- function must not add write rules or worker write access to them.
-      if t.relname::text in ('support_windows', 'access_log', 'secret_reads') then
+      -- function must not add write rules or worker write access to them. The
+      -- same holds for the connection tables of 0008 and 0009: worker reads only.
+      if t.relname::text in ('support_windows', 'access_log', 'secret_reads', 'caf_connections', 'model_connections') then
         continue;
       end if;
 
