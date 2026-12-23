@@ -60,14 +60,14 @@ const pageRevision = (company: string, run: string, revision = 1) =>
     look_receipt: null,
     needs_look: true,
   });
-const note = (revision: number, at: string, by: string, description: string) =>
-  stored(A, 'run-a', 'page_history', `${PAGE}:r${revision}`, 1, {
-    page_key: 'solo',
+const note = (revision: number, at: string, by: string, description: string, change_kind = 'change', page_key = 'solo') =>
+  stored(A, 'run-a', 'page_history', `run-a:${page_key}:A:r${revision}`, 1, {
+    page_key,
     version: 'A',
     revision,
     at,
     by,
-    change_kind: 'change',
+    change_kind,
     description,
   });
 
@@ -195,6 +195,7 @@ class FakeDb {
     screen_prefs: [],
     approvals: [],
     events: [],
+    jobs: [],
     caf_connections: [{ company_id: A, state: 'linked' }],
     paired_boxes: [{ company_id: A, revoked_at: null }],
   };
@@ -215,6 +216,14 @@ class FakeDb {
         if (found) Object.assign(found, value);
         else this.tables[table].push({ ...value });
         return { error: null };
+      },
+      update: (value: Row) => {
+        const found = rows;
+        query.maybeSingle = async () => {
+          const row = found()[0];
+          return { data: row ? Object.assign(row, value) : null, error: null };
+        };
+        return query;
       },
       then: (done: (answer: Row) => unknown) => done({ data: rows(), error: null }),
     };
@@ -376,7 +385,7 @@ function changesWorld() {
   result = (command) => {
     const revision = command.inputs.revision + 1;
     engine[A].page_revision = [pageRevision(A, 'run-a', revision)];
-    engine[A].page_history.push(note(revision, '2026-12-23T12:00:00Z', 'owner_app', `Revision ${command.inputs.undo_point} was put back`));
+    engine[A].page_history.push(note(revision, '2026-12-23T12:00:00Z', 'owner_app', `Revision ${command.inputs.undo_point} was put back`, 'restore'));
     return { state: 'done', message: 'Put back.', details: { revision } };
   };
   const call = async (body?: Row, token = 'token-a') => {
@@ -484,4 +493,108 @@ test('discard puts the page back and leaves an empty bar; refusals change nothin
   const support = { ...SESSION_A, role: 'support' } as StoreSession;
   const marker = db.tables.screen_prefs[0].change_marks[CHAT_A].marker;
   await assert.rejects(feed.saveMarker(support, marker), /read-only/);
+});
+
+// In the cloud Skill 71 is not there, so every page.undo answers 'running' and a heavy job does it later.
+function queuedUndoWorld() {
+  const world = changesWorld();
+  const { jobs, events } = world.db.tables;
+  result = () => {
+    const id = `30000000-0000-4000-8000-00000000000${jobs.length + 1}`;
+    jobs.push({ id, company_id: A, state: 'queued' });
+    return { state: 'running', message: 'This takes a while, so it is being worked on now.', details: { job_id: id } };
+  };
+  const card = (revision: number) =>
+    events.push({
+      ...events[0],
+      seq: events.length + 1,
+      text: JSON.stringify({ ...JSON.parse(events[0].text), event_id: `card-r${revision}`, record: { kind: 'page', id: PAGE, revision } }),
+    });
+  const undo = (revision: number) =>
+    world.call({ action: 'undo_line', chat_id: CHAT_A, change_id: `${PAGE}:r${revision}`, confirmed: true });
+  const revisions = async () => words(await world.call()).map((line: unknown[]) => line[0]);
+  return { ...world, jobs, card, undo, revisions };
+}
+
+test('a queued undo is accepted, holds the page until its job is over, and its restore is not a new change', async () => {
+  const { db, jobs, card, undo, revisions } = queuedUndoWorld();
+  const first = await undo(3);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(commands.length, 1);
+  assert.deepEqual(db.tables.screen_prefs[0].change_marks[CHAT_A].undone, [`${PAGE}:r4`]);
+  assert.deepEqual(await revisions(), [1, 2]);
+
+  for (const state of ['queued', 'running', 'waiting']) {
+    jobs[0].state = state;
+    const early = await undo(2);
+    assert.equal(early.status, 409, state);
+    assert.match(early.body.message, /earlier undo of this page is still being done/);
+  }
+  assert.equal(commands.length, 1, 'nothing is sent while the first undo is open');
+
+  // The job writes the revision, its restore note and its page card.
+  engine[A].page_revision = [pageRevision(A, 'run-a', 4)];
+  engine[A].page_history.push(note(4, '2026-12-23T12:05:00Z', 'owner_app', 'Revision 2 was put back', 'restore'));
+  card(4);
+  jobs[0].state = 'done';
+  assert.deepEqual(await revisions(), [1, 2]);
+  assert.equal((await undo(2)).status, 200);
+  assert.deepEqual(commands[1].command.inputs, { page_key: 'solo', version: 'A', revision: 4, undo_point: 1 });
+});
+
+test('a failed undo job does not block its page', async () => {
+  const { jobs, undo } = queuedUndoWorld();
+  assert.equal((await undo(3)).status, 200);
+  jobs[0].state = 'failed';
+  const again = await undo(2);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(commands[1].command.expected_revision, 3);
+  assert.deepEqual(commands[1].command.inputs, { page_key: 'solo', version: 'A', revision: 3, undo_point: 1 });
+  assert.equal((await undo(1)).status, 400, 'the first revision has nothing before it');
+});
+
+test('another change that took the number of a refused undo is listed and is not taken for the undo', async () => {
+  const { jobs, undo, revisions } = queuedUndoWorld();
+  assert.equal((await undo(3)).status, 200);
+  const before = await revisions();
+  engine[A].page_revision = [pageRevision(A, 'run-a', 4)];
+  jobs[0].state = 'failed';
+  assert.equal((await undo(2)).status, 409, 'a revision that is not the undo is a newer change');
+  engine[A].page_history.push(note(4, '2026-12-23T12:05:00Z', 'agent', 'Changed the button'));
+  assert.deepEqual(await revisions(), [...before, 4]);
+});
+
+test('a discard over two pages queues one undo per page, keeps the mark and answers the open approval', async () => {
+  const { db, call, revisions } = queuedUndoWorld();
+  const second = pageRevision(A, 'run-a', 2);
+  engine[A].page_revision.push({ ...second, record_id: 'run-a:thanks:A', body: { ...second.body, page_key: 'thanks' } });
+  engine[A].page_history.push(note(2, T2, 'agent', 'Shortened the thanks', 'change', 'thanks'));
+  db.tables.approvals.push({
+    company_id: A,
+    approval_id: 'approval-1',
+    location_id: 'location-1',
+    run_id: 'run-a',
+    status: 'pending',
+    request: {
+      kind: 'publish',
+      action: 'page.publish',
+      object: { kind: 'page', id: PAGE, revision: 3 },
+      plan: 'Publish page solo',
+      audience: 'Solo owners',
+      amount: null,
+      expires_at: '2026-12-30T12:00:00Z',
+      undo: 'The earlier page goes back in.',
+    },
+    publish_detail: { pages: [] },
+  });
+
+  const done = await call({ action: 'discard', chat_id: CHAT_A });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual(commands.map(({ command }) => command.target.id).sort(), [PAGE, 'run-a:thanks:A']);
+  assert.deepEqual(done.body.result.request_changes, ['approval-1']);
+  assert.equal(db.tables.approvals[0].status, 'changes_requested');
+  const mark = db.tables.screen_prefs[0].change_marks[CHAT_A];
+  assert.equal(mark.marker.action, 'discard');
+  assert.deepEqual([...mark.undone].sort(), [`${PAGE}:r4`, 'run-a:thanks:A:r3']);
+  assert.deepEqual(await revisions(), []);
 });

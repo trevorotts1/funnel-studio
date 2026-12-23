@@ -34,6 +34,7 @@ const noteSchema = z.object({
     revision: revisionSchema,
     at: timeSchema,
     by: changeMakerSchema,
+    change_kind: z.string(),
     description: lineSchema,
   }),
 });
@@ -60,16 +61,37 @@ const approvalRowSchema = z.object({
   request: z.object({ kind: z.string(), object: objectRefSchema }),
 });
 
-// By chat: the mark, and the revisions this bar's own undos made. An undo
-// writes a new page revision, which must not come back as a new change.
+// By chat: the mark, the revisions this bar's own undos make, and the heavy job
+// that makes each one the engine could not make at once. An undo writes a new
+// page revision, which must not come back as a new change.
 const marksSchema = z.record(
   z.string(),
-  z.object({ marker: changeMarkerSchema.nullable(), undone: z.array(idSchema) }),
+  z.object({
+    marker: changeMarkerSchema.nullable(),
+    undone: z.array(idSchema),
+    jobs: z.record(z.string(), idSchema).default({}),
+  }),
 );
 type Marks = z.infer<typeof marksSchema>;
-const NO_MARK: Marks[string] = { marker: null, undone: [] };
+const NO_MARK: Marks[string] = { marker: null, undone: [], jobs: {} };
+
+const jobRowSchema = z.object({ state: z.string() }).nullable();
+const JOB_OVER = ['done', 'failed', 'stopped'];
 
 const changeId = (page: string, revision: number): string => `${page}:r${revision}`;
+
+// The remembered revisions an undo really wrote. A queued undo can be refused
+// later, and then another change takes the number it was going to have.
+function ownUndos(mark: Marks[string], notes: readonly unknown[]): Set<string> {
+  const remembered = new Set(mark.undone);
+  return new Set(
+    notes.flatMap((raw) => {
+      const { run_id, body } = noteSchema.parse(raw);
+      const id = changeId(`${run_id}:${body.page_key}:${body.version}`, body.revision);
+      return body.change_kind === 'restore' && remembered.has(id) ? [id] : [];
+    }),
+  );
+}
 
 export function engineChangesFeed(client: SupabaseClient, thread: Pick<ThreadDeps, 'store' | 'events'>): ChangesFeed {
   async function readMarks(session: StoreSession): Promise<Marks> {
@@ -95,6 +117,18 @@ export function engineChangesFeed(client: SupabaseClient, thread: Pick<ThreadDep
       { onConflict: 'company_id,user_id' },
     );
     if (error) throw new Error('the change mark could not be saved');
+  }
+
+  async function jobIsOpen(session: StoreSession, jobId: string): Promise<boolean> {
+    const { data, error } = await client
+      .from('jobs')
+      .select('state')
+      .eq('company_id', session.companyId)
+      .eq('id', jobId)
+      .maybeSingle();
+    if (error) throw new Error('the undo job could not be read');
+    const job = jobRowSchema.parse(data);
+    return job !== null && !JOB_OVER.includes(job.state);
   }
 
   function refuseSupport(session: StoreSession): void {
@@ -124,7 +158,7 @@ export function engineChangesFeed(client: SupabaseClient, thread: Pick<ThreadDep
         .filter(({ request }) => request.kind === 'publish' && request.object.kind === 'page');
 
       const changes = new Map<string, ChangeRecord>();
-      const undone = new Set((marks[chatId] ?? NO_MARK).undone);
+      const undone = ownUndos(marks[chatId] ?? NO_MARK, notes);
       function add(page: string, revision: number, at: string, by: ChangeRecord['by'], what: string) {
         const id = changeId(page, revision);
         const parts = splitPageId(page);
@@ -178,17 +212,28 @@ export function engineChangesFeed(client: SupabaseClient, thread: Pick<ThreadDep
       refuseSupport(session);
       const page = command.target.id;
       const chatId = command.origin.ref.replace(/^studio:/, '');
-      const [pages, bindings, marks] = await Promise.all([
+      const mark = (await readMarks(session))[chatId] ?? NO_MARK;
+      // Jobs are read before the page: a job seen as over has already written its revision.
+      const openUndos: string[] = [];
+      for (const [id, jobId] of Object.entries(mark.jobs)) {
+        if (id.startsWith(`${page}:r`) && (await jobIsOpen(session, jobId))) openUndos.push(id);
+      }
+      const [pages, bindings, notes] = await Promise.all([
         readEngineRecords(session, ['page_revision']),
         readEngineRecords(session, ['binding']),
-        readMarks(session),
+        readEngineRecords(session, ['page_history']),
       ]);
       const stored = pages.find((record) => record.record_id === page);
       if (!stored) throw new ChangesError('change_not_found', 404, 'That page is not stored any more.');
       const current = pageRecordSchema.parse(stored);
-      // A newer revision is refused, unless it is this bar's own earlier undo.
-      const ownUndo = (marks[chatId] ?? NO_MARK).undone.includes(changeId(page, current.revision));
-      if (current.revision !== command.inputs.revision && !ownUndo) {
+      if (openUndos.includes(changeId(page, current.revision + 1))) {
+        throw new ChangesError('decision_conflict', 409, 'The earlier undo of this page is still being done. Try again when it is finished.');
+      }
+      // A newer revision is refused, unless it is this bar's own earlier undo or
+      // a line the person already undid here, whose job then failed.
+      const currentId = changeId(page, current.revision);
+      const known = ownUndos(mark, notes).has(currentId) || mark.marker?.cleared_change_ids.includes(currentId);
+      if (current.revision !== command.inputs.revision && !known) {
         throw new ChangesError('decision_conflict', 409, 'The page has changed since you last saw it. Look at it again first.');
       }
       const accounts = bindings.filter((binding) => binding.location_id === current.location_id);
@@ -212,13 +257,21 @@ export function engineChangesFeed(client: SupabaseClient, thread: Pick<ThreadDep
           approval_refs: [],
           origin: command.origin,
         },
-      })) as { state?: unknown; message?: unknown; details?: { revision?: unknown } } | null;
-      if (result?.state !== 'done') {
+      })) as { state?: unknown; message?: unknown; details?: { revision?: unknown; job_id?: unknown } } | null;
+      // In the cloud the page check runs in a heavy job, so the usual answer is 'running'.
+      if (result?.state !== 'done' && result?.state !== 'running') {
         const why = typeof result?.message === 'string' ? result.message : 'The page could not be put back right now.';
         throw new ChangesError('changes_unavailable', 409, why);
       }
-      const made = changeId(page, revisionSchema.parse(result.details?.revision));
-      await saveMark(session, chatId, (mark) => ({ ...mark, undone: [...mark.undone, made] }));
+      // A queued undo names no revision yet: it writes exactly the next one or is refused as stale.
+      const running = result.state === 'running';
+      const made = changeId(page, running ? current.revision + 1 : revisionSchema.parse(result.details?.revision));
+      const jobId = running ? idSchema.parse(result.details?.job_id) : null;
+      await saveMark(session, chatId, (kept) => ({
+        ...kept,
+        undone: [...new Set([...kept.undone, made])],
+        jobs: jobId ? { ...kept.jobs, [made]: jobId } : kept.jobs,
+      }));
     },
   };
 }
