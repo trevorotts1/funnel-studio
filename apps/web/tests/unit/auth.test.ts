@@ -36,6 +36,7 @@ import { parseFrameSession } from '../../src/components/frame/session';
 import { makeChatsHandlers } from '../../src/app/api/chats/route-factory';
 import EmbedPage from '../../src/app/embed/[[...path]]/page';
 import { EmbedFrame } from '../../src/app/embed/embed-frame';
+import { SignInForm } from '../../src/app/sign-in/sign-in-form';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -165,9 +166,9 @@ class StandInIssuer implements SessionIssuer {
     return null;
   }
 
-  async issueForOwner(ownerId: string, companyId: string): Promise<IssueOwnerResult> {
+  async issueForOwner(ownerId: string, companyId?: string): Promise<IssueOwnerResult> {
     if (!this.accounts.has(ownerId)) return { ok: false, reason: 'unknown_owner' };
-    await this.setChosenCompany(ownerId, companyId);
+    if (companyId) await this.setChosenCompany(ownerId, companyId);
     const stamp = this.stamped(ownerId);
     return { ok: true, raw: rawSession(ownerId, stamp?.companyId ?? null, stamp?.role ?? 'owner', this.nowSec()) };
   }
@@ -1479,6 +1480,63 @@ test('F96-FIX-4b public embed page leaks no box or company and draws children on
   const pageSource = readFileSync(join(appDir, 'embed/[[...path]]/page.tsx'), 'utf8');
   assert.equal(pageSource.includes('fetchPairedFrameBoxes'), false);
   assert.equal(pageSource.includes('boxes'), false);
+});
+
+test('F96H-D1 sign-in page draws in the shared Card with BrandMark, a title heading, token fields and shared Buttons', () => {
+  const html = renderToStaticMarkup(createElement(SignInForm));
+  assert.match(html, /class="fs-card fs-signin-card"/, 'the form sits inside the shared Card');
+  assert.match(html, /class="fs-brand-mark"/, 'BrandMark is drawn');
+  assert.ok(html.indexOf('fs-brand-mark') < html.indexOf('<h1'), 'BrandMark is above the heading');
+  assert.match(html, /<h1 style="[^"]*font-size:var\(--fs-text-title\)/, 'the heading has the title size');
+  assert.match(html, /<form[^>]*style="[^"]*display:flex;[^"]*flex-direction:column;[^"]*gap:var\(--fs-space-sm\)/, 'label, field and button stack with the small gap');
+  assert.match(html, /background-color:var\(--fs-panel-raised\)/);
+  assert.match(html, /color:var\(--fs-ink\)/);
+  assert.match(html, /border:1px solid var\(--fs-line\)/);
+  assert.match(html, /border-radius:var\(--fs-radius-small\)/);
+  assert.match(html, /padding:var\(--fs-space-sm\)/);
+  assert.match(html, /<button[^>]*class="fs-btn fs-btn-primary"[^>]*>Send my code<\/button>/, 'Send my code uses the shared Button');
+  assert.match(html, /<label[^>]*class="fs-label"[^>]*>Email address<\/label>/);
+
+  const source = readFileSync(join(appDir, 'sign-in/sign-in-form.tsx'), 'utf8');
+  assert.equal((source.match(/<Button\b/g) ?? []).length, 2, 'Send my code and Sign in both use the shared Button');
+  assert.equal(/<button\b/.test(source), false, 'no raw button markup');
+  assert.match(source, />\s*Sign in\s*</);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/.test(source), false, 'no colour is written in the page');
+});
+
+test('F96H-D1 embed page draws its top-page status in the shared Card with BrandMark and a title-size heading', () => {
+  const html = renderToStaticMarkup(createElement(EmbedFrame));
+  assert.match(html, /class="fs-card fs-signin-card"/, 'the status sits inside the shared Card');
+  assert.match(html, /class="fs-brand-mark"/, 'BrandMark is drawn');
+  assert.ok(html.indexOf('fs-brand-mark') < html.indexOf('<h1'), 'BrandMark is above the heading');
+  assert.match(html, /<h1 style="[^"]*font-size:var\(--fs-text-title\)/, 'the heading has the title size');
+  assert.match(html, /Waiting for Command Center to send the sign-in pass\./);
+  const source = readFileSync(join(appDir, 'embed/embed-frame.tsx'), 'utf8');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/.test(source), false, 'no colour is written in the frame');
+});
+
+test('F96H-D1 after the email code step the top page cookie opens GET /api/session with the company record', async () => {
+  const h = makeHarness();
+  seedBoxes(h);
+  h.issuer.addAccount('owner_a', 'owner@example.test', 'company_a', 'owner');
+  h.store.addUser('owner@example.test', 'owner_a');
+  let r = await postJson(h.sessionRoute.POST, '/api/session', { email: 'owner@example.test' });
+  assert.equal(r.res.status, 200);
+  r = await postJson(h.sessionRoute.POST, '/api/session', { email: 'owner@example.test', code: '246810' });
+  assert.equal(r.res.status, 200);
+  const session = sessionSchema.parse(r.json?.session);
+  h.verifier.register(session);
+  const g = await h.sessionRoute.GET(
+    new Request(`${APP}/api/session`, {
+      method: 'GET',
+      headers: { cookie: `${SESSION_COOKIE}=${encodeSessionCookie(session)}` },
+    }),
+  );
+  assert.equal(g.status, 200, 'top page reads its first-party cookie after sign-in');
+  assertNoSetCookie(g, 'top-page session read');
+  const parsed = parseFrameSession(await g.json());
+  assert.equal(parsed?.company?.company_id, 'company_a');
+  assert.equal(parsed?.company?.app_on, true);
 });
 
 test('F96-FIX-4b a pass from an unpaired origin is refused wrong_origin and makes no session', async () => {

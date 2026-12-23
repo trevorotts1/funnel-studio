@@ -1,10 +1,34 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import * as React from 'react';
+import { useState, type CSSProperties, type FormEvent } from 'react';
+import { BrandMark, Button, Card } from '../../components/ui/primitives';
 
 // The direct sign-in top page (F96-A6): email, then a one-time code. On a right
 // code the server sets one first-party cookie and returns the same session
 // shape as the pass; the page then opens the app at /.
+
+const formStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 'var(--fs-space-sm)',
+  width: '100%',
+  textAlign: 'left',
+};
+
+const fieldStyle: CSSProperties = {
+  backgroundColor: 'var(--fs-panel-raised)',
+  color: 'var(--fs-ink)',
+  border: '1px solid var(--fs-line)',
+  borderRadius: 'var(--fs-radius-small)',
+  padding: 'var(--fs-space-sm)',
+  width: '100%',
+};
+
+const titleStyle: CSSProperties = {
+  margin: 0,
+  fontSize: 'var(--fs-text-title)',
+};
 
 export function SignInForm() {
   const [email, setEmail] = useState('');
@@ -66,41 +90,52 @@ export function SignInForm() {
 
   return (
     <main data-sign-in="funnel-studio">
-      <h1>Sign in to Funnel Studio</h1>
-      {step === 'email' ? (
-        <form onSubmit={sendCode} method="post" action="/api/session">
-          <label htmlFor="sign-in-email">Email address</label>
-          <input
-            id="sign-in-email"
-            name="email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-          />
-          <button type="submit" disabled={busy}>
-            Send my code
-          </button>
-        </form>
-      ) : (
-        <form onSubmit={signIn} method="post" action="/api/session">
-          <label htmlFor="sign-in-code">Sign-in code</label>
-          <input
-            id="sign-in-code"
-            name="code"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            required
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-          />
-          <button type="submit" disabled={busy}>
-            Sign in
-          </button>
-        </form>
-      )}
-      <p role="status">{message}</p>
+      <Card className="fs-signin-card" style={{ width: '100%', padding: 'var(--fs-space-xl)' }}>
+        <BrandMark size={28} />
+        <h1 style={titleStyle}>Sign in to Funnel Studio</h1>
+        {step === 'email' ? (
+          <form onSubmit={sendCode} method="post" action="/api/session" style={formStyle}>
+            <label htmlFor="sign-in-email" className="fs-label">
+              Email address
+            </label>
+            <input
+              id="sign-in-email"
+              name="email"
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              style={fieldStyle}
+            />
+            <Button type="submit" variant="primary" disabled={busy}>
+              Send my code
+            </Button>
+          </form>
+        ) : (
+          <form onSubmit={signIn} method="post" action="/api/session" style={formStyle}>
+            <label htmlFor="sign-in-code" className="fs-label">
+              Sign-in code
+            </label>
+            <input
+              id="sign-in-code"
+              name="code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              required
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              style={fieldStyle}
+            />
+            <Button type="submit" variant="primary" disabled={busy}>
+              Sign in
+            </Button>
+          </form>
+        )}
+        <p role="status" className="fs-muted" style={{ margin: 0 }}>
+          {message}
+        </p>
+      </Card>
     </main>
   );
 }
