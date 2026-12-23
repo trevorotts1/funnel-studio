@@ -12,7 +12,8 @@ import {
   type ThreadContext,
   type ThreadDeps,
 } from '../../src/lib/thread';
-import { stoppedCardsForEvents } from '../../src/components/thread/view';
+import { stoppedCardsForEvents, toStoredCardEvents } from '../../src/components/thread/view';
+import { classifyCard } from '../../src/lib/cards';
 
 const COMPANY_A = '11111111-1111-4111-8111-111111111111';
 const COMPANY_B = '22222222-2222-4222-8222-222222222222';
@@ -73,6 +74,7 @@ class FakeQuery implements PromiseLike<QueryResult> {
   private filters: Filter[] = [];
   private orders: Array<{ col: string; ascending: boolean }> = [];
   private limitCount: number | null = null;
+  private rangeOf: [number, number] | null = null;
 
   constructor(private db: FakeDb, private table: string, private op: string) {}
 
@@ -98,6 +100,11 @@ class FakeQuery implements PromiseLike<QueryResult> {
 
   limit(count: number): this {
     this.limitCount = count;
+    return this;
+  }
+
+  range(from: number, to: number): this {
+    this.rangeOf = [from, to];
     return this;
   }
 
@@ -140,7 +147,9 @@ class FakeQuery implements PromiseLike<QueryResult> {
       });
     }
     if (this.limitCount !== null) selected = selected.slice(0, this.limitCount);
-    if (mode === 'list') return { data: selected, error: null };
+    if (this.rangeOf !== null) selected = selected.slice(this.rangeOf[0], this.rangeOf[1] + 1);
+    // Supabase answers at most 1,000 rows, however many match.
+    if (mode === 'list') return { data: selected.slice(0, 1000), error: null };
     if (selected.length === 0) return { data: null, error: mode === 'single' ? { message: 'no row' } : null };
     if (mode === 'single' && selected.length !== 1) return { data: null, error: { message: 'not one row' } };
     if (mode === 'maybeSingle' && selected.length > 1) return { data: null, error: { message: 'more than one row' } };
@@ -649,4 +658,148 @@ test('ICC-1: the production revision source lists the revisions made after a tur
       },
     ],
   );
+});
+
+// ---------------------------------------------------------------------------
+// The engine's own shapes: its card contract allows no chat_id, turn_id, payload
+// or created_at, and its page cards may carry no origin either.
+// ---------------------------------------------------------------------------
+
+const ENGINE_SCOPE = { schema_version: '1.0', client_id: COMPANY_A, workspace_id: 'ws_1', location_id: 'loc_1', run_id: RUN_A };
+
+function enginePageCard(revision: number, occurred_at: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    ...ENGINE_SCOPE,
+    event_id: `card:page:${revision}`,
+    occurred_at,
+    event_type: 'card',
+    card_kind: 'page',
+    record: { kind: 'page', id: RUN_PAGE, revision },
+    title: `Evening class page ${revision}`,
+    state: 'draft',
+    html_file: `runs/r${revision}.html`,
+    pictures: [],
+    content: { lines: [`Revision ${revision} is ready.`] },
+    next_actions: [],
+    ...extra,
+  };
+}
+
+function engineRecord(kind: string, record_id: string, revision: number, body: Record<string, unknown>): Row {
+  return {
+    client_id: COMPANY_A,
+    kind,
+    record_id,
+    revision,
+    seq: revision,
+    run_id: RUN_A,
+    text: JSON.stringify({ ...ENGINE_SCOPE, kind, record_id, revision, body }),
+  };
+}
+
+function seedEngineChat(db: FakeDb): void {
+  db.seed('chats', {
+    id: CHAT_A,
+    company_id: COMPANY_A,
+    title: 'Evening class chat',
+    state: 'idle',
+    last_activity_at: T2,
+    hidden: false,
+    created_at: T0,
+    updated_at: T2,
+  });
+  // The first turn is stored within the second the engine stamps on its card.
+  const turns: Array<[string, 'owner' | 'agent', string]> = [
+    ['turn_one', 'owner', '2026-12-23T08:00:00.900Z'],
+    ['turn_one_answer', 'agent', '2026-12-23T08:00:05Z'],
+    ['turn_two', 'owner', T1],
+  ];
+  turns.forEach(([id, role, created_at], index) =>
+    db.seed('turns', {
+      id,
+      company_id: COMPANY_A,
+      chat_id: CHAT_A,
+      seq: index + 1,
+      role,
+      text: `Words of ${id}.`,
+      page_ref: null,
+      request_key: `req_${id}`,
+      edited_from_id: null,
+      origin_tag: ORIGIN_A,
+      created_at,
+    }),
+  );
+  db.seed('chat_campaign_links', { company_id: COMPANY_A, chat_id: CHAT_A, run_id: RUN_A, linked_at: T0 });
+  db.seed(
+    'records',
+    engineRecord('page_revision', RUN_PAGE, 1, {
+      design_record: { layout: 'Split hero', direction: 'Warm evening' },
+      look_receipt: { status: 'passed', round: 1, average: 9, failing_lines: [] },
+    }),
+    engineRecord('page_revision', RUN_PAGE, 2, {
+      design_record: null,
+      look_receipt: { status: 'failed', round: 2, average: 7, failing_lines: ['The heading is too small.'] },
+    }),
+    engineRecord('page_revision', RUN_PAGE, 3, {}),
+    engineRecord('page_history', `${RUN_PAGE}:r2`, 1, { revision: 2, at: T2, description: 'Changed the heading' }),
+  );
+  db.seed(
+    'events',
+    eventRow(1, enginePageCard(1, T0), COMPANY_A, 'card_event'),
+    eventRow(2, enginePageCard(2, T2, { origin: origin(ORIGIN_A) }), COMPANY_A, 'card_event'),
+    eventRow(3, enginePageCard(3, T2, { origin: origin(ORIGIN_B) }), COMPANY_A, 'card_event'),
+  );
+}
+
+test('CHATJOIN: the engine\'s own page cards land in the turn they were made in, with name, layout and look', async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  const view = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  assert.deepEqual(
+    view.events.map((event) => [event.event_id, event.turn_id, event.created_at]),
+    [
+      ['card:page:1', 'turn_one', T0],
+      ['card:page:2', 'turn_two', T2],
+    ],
+    'another chat\'s card on the same campaign stays out',
+  );
+  const [first, second] = toStoredCardEvents(view.events).map((event) => classifyCard(event));
+  assert.equal(first.invalidPayload, false);
+  assert.deepEqual(first.payload, {
+    page_id: RUN_PAGE,
+    page_name: 'Evening class page 1',
+    campaign_run_id: RUN_A,
+    state: 'draft',
+    layout_name: 'Split hero',
+    art_direction: 'Warm evening',
+    look: { look: 'passed' },
+  });
+  assert.equal(second.invalidPayload, false);
+  assert.deepEqual((second.payload as { look: unknown }).look, {
+    look: 'round 2 of 3',
+    look_lines: ['The heading is too small.'],
+  });
+});
+
+test('CHATJOIN: undo after a turn lists the engine\'s own revisions of this chat only', async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  const deps = prodDeps(db);
+  const after = await previewUndoAfter(deps, OWNER_A, CHAT_A, 'turn_one');
+  assert.deepEqual(
+    after.revisions.map(({ revision, turn_id, description, created_at }) => ({ revision, turn_id, description, created_at })),
+    [{ revision: 2, turn_id: 'turn_two', description: 'Changed the heading', created_at: T2 }],
+  );
+  assert.deepEqual((await previewUndoAfter(deps, OWNER_A, CHAT_A, 'turn_two')).revisions, []);
+});
+
+test('CHATJOIN: a company with more than 1,000 stored events still sees its newest one', async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  for (let seq = 10; seq < 1015; seq += 1) {
+    db.seed('events', eventRow(seq, { event_id: `mode_${seq}`, event_type: 'mode', run_id: RUN_B, body: {} }));
+  }
+  db.seed('events', eventRow(2000, enginePageCard(9, T2, { origin: origin(ORIGIN_A) }), COMPANY_A, 'card_event'));
+  const view = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  assert.equal(view.events.at(-1)?.event_id, 'card:page:9');
 });
