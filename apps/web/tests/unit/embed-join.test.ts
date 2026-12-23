@@ -283,6 +283,33 @@ test('JOINS1: a fresh pass never takes the open screen away, and an old timer ne
     await deliver();
     assert.equal(container.textContent, 'open screen');
 
+    // A menu click mounts the frame again; one failed trade leaves the screen and asks again.
+    const menuClick = (key: string) =>
+      act(async () => root.render(createElement(EmbedFrame, { key }, createElement('p', null, 'open screen'))));
+    const failures: Array<[string, () => Promise<Response>]> = [
+      ['app failure', async () => Response.json({ ok: false, message: 'Not available.' }, { status: 503 })],
+      ['network failure', () => Promise.reject(new TypeError('fetch failed'))],
+    ];
+    for (const [name, failure] of failures) {
+      await menuClick(name);
+      answer = failure;
+      await deliver();
+      assert.equal(container.textContent, 'open screen', name);
+      assert.equal(getMemorySession()?.token, 'first', name);
+      assert.equal(sent.at(-1), 'ufa:ready', name);
+      await pass_time(30_000);
+      assert.equal(sent.at(-1), 'ufa:request-pass', `${name}: a fresh pass is asked for again`);
+    }
+    // Trades that keep failing do not hold the screen past the session's own end.
+    await pass_time(9 * 60_000);
+    await deliver();
+    assert.equal(getMemorySession(), null);
+    assert.match(container.textContent, /cannot be reached right now/);
+
+    answer = session('second', 10);
+    await deliver();
+    assert.equal(container.textContent, 'open screen');
+
     await pass_time(9 * 60_000 + 100);
     assert.equal(sent.at(-1), 'ufa:request-pass', 'a fresh pass is asked for a minute before the end');
 

@@ -35,9 +35,13 @@ test('JOINS1: screens open and stay signed in inside the Command Center frame', 
 <script>addEventListener('message', (e) => { if (e.origin === '${APP}') e.source.postMessage({ type: 'ufa:pass', pass: ${JSON.stringify(pass)} }, '${APP}'); });</script>`,
     }),
   );
+  let failNext = false;
   await page.route(`${APP}/api/session`, async (route) => {
     const request = route.request();
-    if (request.method() === 'POST') {
+    if (request.method() === 'POST' && failNext) {
+      failNext = false;
+      await route.fulfill({ status: 503, json: { ok: false, message: 'Not available.' } });
+    } else if (request.method() === 'POST') {
       const now = Math.floor(Date.now() / 1000) * 1000;
       await route.fulfill({
         json: { ok: true, session: { token: 'stand-in-frame', issued_at: iso(now), expires_at: iso(now + 3_600_000) } },
@@ -67,6 +71,15 @@ test('JOINS1: screens open and stay signed in inside the Command Center frame', 
     await expect(frame.getByRole('heading', { level: 1, name, exact: true })).toBeVisible({ timeout: 90_000 });
     await expect(frame.locator('[data-status="signed_in"]')).toBeVisible();
   }
+
+  // One failed trade after a menu click leaves the screen open.
+  failNext = true;
+  const failed = page.waitForResponse((response) => response.url().endsWith('/api/session') && response.status() === 503);
+  await menu.locator('a[href="/embed/brain"]').click();
+  await failed;
+  await page.waitForTimeout(1_000); // time for the frame to act on the answer
+  await expect(frame.getByRole('heading', { level: 1, name: 'Brain', exact: true })).toBeVisible();
+  await expect(frame.locator('[data-status="signed_in"]')).toBeVisible();
 
   // A plain app link, the way cards, lists and the chat list write them.
   await frame.evaluate(() => {
