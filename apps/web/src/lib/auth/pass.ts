@@ -4,7 +4,7 @@ import { httpsOrigin, sameAppAddress } from './address';
 import type { SessionIssuer } from './issuer';
 import { parseEd25519PublicKey, verifyEd25519Signature } from './keys';
 import { buildSession, type Session } from './session';
-import type { AuthStore, PairedBoxRow } from './store';
+import type { AuthStore, MembershipRow, PairedBoxRow } from './store';
 
 // F96-A1 and F96-A2: check the signature, the 60 seconds, the audience and the
 // one use; give a session for that owner in that company. A pass from box A
@@ -113,6 +113,37 @@ export async function verifyPass(
 
 export type TradeResult = { ok: true; session: Session } | PassRefusal;
 
+// JOINCCMEM F5 OWNER-MEMBERSHIP: Command Center signs passes with its own
+// registered owner id, which the app may not have a membership row for yet.
+// The pass is already verified when this runs; seed the owner seat once in the
+// same store the pass check reads.
+type OwnerSeedStore = {
+  insertMembership?(row: MembershipRow): Promise<unknown>;
+  addMembership?(companyId: string, userId: string, role: 'owner' | 'member'): unknown;
+  client?: {
+    from(table: string): {
+      insert(row: Record<string, unknown>): PromiseLike<{ error: { code?: string; message?: string } | null }>;
+    };
+  };
+};
+
+async function seedOwnerMembership(store: AuthStore, companyId: string, userId: string): Promise<MembershipRow | null> {
+  const writer = store as unknown as OwnerSeedStore;
+  if (typeof writer.insertMembership === 'function') {
+    await writer.insertMembership({ company_id: companyId, user_id: userId, role: 'owner' });
+  } else if (typeof writer.addMembership === 'function') {
+    writer.addMembership(companyId, userId, 'owner');
+  } else if (writer.client) {
+    const { error } = await writer.client.from('memberships').insert({ company_id: companyId, user_id: userId, role: 'owner' });
+    if (error && error.code !== '23505' && !/duplicate key/i.test(error.message ?? '')) {
+      throw new Error('owner membership could not be stored');
+    }
+  } else {
+    return null;
+  }
+  return store.getMembership(companyId, userId);
+}
+
 export async function tradePass(
   store: AuthStore,
   issuer: SessionIssuer,
@@ -141,7 +172,12 @@ export async function tradePass(
   }
 
   // The owner must belong to the box's company. For a pass, that seat is the owner's.
-  const membership = await store.getMembership(box.company_id, pass.owner_id);
+  // A brand-new CC owner id gets that seat seeded; a person already seated in
+  // another company is still refused rather than widened.
+  let membership = await store.getMembership(box.company_id, pass.owner_id);
+  if (!membership && (await store.getMembershipsForUser(pass.owner_id)).length === 0) {
+    membership = await seedOwnerMembership(store, box.company_id, pass.owner_id);
+  }
   if (!membership) {
     return refusal('pass_owner_not_member', 'The pass names a person who is not a member of that company.', 403);
   }
