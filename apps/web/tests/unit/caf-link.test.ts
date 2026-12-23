@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
 import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
+import { text } from 'node:stream/consumers';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ import {
   CAF_NEEDS_SIGN_IN_LINE,
   CAF_NOT_LINKED_LINE,
   CAF_SECRET_NAMES,
+  CAF_SIGNIN_HARD_LIMIT_MS,
   CAF_SKILL6_ENV_NAMES,
   CAF_SIGNIN_IDLE_MS,
   CAF_SIGNIN_IDLE_SECONDS,
@@ -42,6 +44,7 @@ import {
 import {
   SIGNIN_SANDBOX_DRIVER_PATH,
   SIGNIN_SCREENSHOT_PATH,
+  SIGNIN_TOKEN_PATH,
   createSandboxSignInStarter,
 } from '../../src/app/api/caf-link/sandbox-starter';
 import type {
@@ -500,8 +503,8 @@ test('F104-A3: typed keys go only to the sandbox browser, and the window starts 
   const startRequest = h.starts[0];
   assert.equal(startRequest.purpose, 'sign_in');
   assert.equal(startRequest.persistent, false, 'saved copies off on the start call');
-  assert.equal(startRequest.timeout_ms, CAF_SIGNIN_IDLE_MS);
-  assert.equal(startRequest.timeout_ms, 600_000);
+  assert.equal(startRequest.timeout_ms, CAF_SIGNIN_HARD_LIMIT_MS);
+  assert.ok(CAF_SIGNIN_HARD_LIMIT_MS > CAF_SIGNIN_IDLE_MS, 'the idle rule closes the window, not the sandbox limit');
   assert.deepEqual(startRequest.allowed_hosts, ['caf-signin.example.test']);
   assert.deepEqual(startRequest.env, {}, 'no stored value enters the sign-in sandbox');
   assert.equal(startRequest.company_id, COMPANY_A);
@@ -1060,6 +1063,7 @@ class SignInStandInSandbox implements SandboxLike {
   readonly files = new Map<string, Buffer>();
   readonly dirs: string[] = [];
   readonly commands: SandboxRunCommandParams[] = [];
+  readonly outputs: string[] = [];
   stopCalls = 0;
 
   constructor(private readonly answer: DriverBehaviour) {}
@@ -1078,6 +1082,7 @@ class SignInStandInSandbox implements SandboxLike {
     this.commands.push(params);
     const args = params.args ?? [];
     const out = this.answer(args[1] ?? '', args, this);
+    this.outputs.push(out.stdout);
     return { exitCode: out.exitCode, stdout: async () => out.stdout, stderr: async () => '' };
   }
 
@@ -1170,7 +1175,10 @@ test('CF-7: the production starter starts one F101 sign-in sandbox and drives th
       sandbox.files.set(SIGNIN_SCREENSHOT_PATH, screen);
       return { exitCode: 0, stdout: '{"ok":true,"signed_in":false}\n' };
     }
-    if (command === 'token') return { exitCode: 0, stdout: `${JSON.stringify({ ok: true, token: plantedToken })}\n` };
+    if (command === 'token') {
+      sandbox.files.set(SIGNIN_TOKEN_PATH, Buffer.from(plantedToken));
+      return { exitCode: 0, stdout: '{"ok":true}\n' };
+    }
     if (command === 'launch' || command === 'key' || command === 'click' || command === 'close') {
       return { exitCode: 0, stdout: '{"ok":true}\n' };
     }
@@ -1197,10 +1205,12 @@ test('CF-7: the production starter starts one F101 sign-in sandbox and drives th
     assert.equal(sandbox.commands[0].cmd, 'python3');
     assert.deepEqual(sandbox.commands[0].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'launch', signInUrl]);
 
-    // Typed keys and clicks cross only the driver command; no key is written to a file.
+    // Vercel records a command's arguments, so a typed key crosses on stdin; no key is written to a file.
     await handle.sendKey(PLANTED_KEY);
     await handle.sendClick(120, 240);
-    assert.deepEqual(sandbox.commands[1].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'key', PLANTED_KEY]);
+    assert.deepEqual(sandbox.commands[1].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'key']);
+    assert.ok(sandbox.commands[1].stdin);
+    assert.equal(await text(sandbox.commands[1].stdin), PLANTED_KEY);
     assert.deepEqual(sandbox.commands[2].args, [SIGNIN_SANDBOX_DRIVER_PATH, 'click', '120', '240']);
     assert.equal([...sandbox.files.values()].some((value) => value.toString('utf8').includes(PLANTED_KEY)), false);
 
@@ -1216,6 +1226,12 @@ test('CF-7: the production starter starts one F101 sign-in sandbox and drives th
     assert.equal(done.screenshot, null, 'no screen picture is kept once signed in');
     assert.equal(await handle.takeToken(), plantedToken);
     assert.equal(await handle.takeToken(), null, 'the token is taken once');
+    const recorded = JSON.stringify([
+      sandbox.commands.map(({ cmd, args, cwd, env }) => ({ cmd, args, cwd, env })),
+      sandbox.outputs,
+    ]);
+    assert.equal(recorded.includes(PLANTED_KEY), false, 'no command record holds a typed key');
+    assert.equal(recorded.includes(plantedToken), false, 'no command record holds the token');
 
     await handle.close('done');
     await handle.close('done');

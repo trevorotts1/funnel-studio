@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import {
   CAF_SIGNIN_START_UNAVAILABLE,
   CafRefusal,
@@ -22,11 +23,14 @@ import {
 // allowed-address list, empty env). Each owner action is one short command of
 // engine/host/signin_window/browser.py, which the worker image carries; typed
 // keys go straight to the browser's keyboard, never to a table, log, file or
-// response. The window id carries the sandbox's name and the sandbox is tagged
-// with its company, so any server process can find the window again.
+// response. Vercel records every command's arguments and output, so a key
+// travels on stdin and the token comes back through a file. The window id
+// carries the sandbox's name and the sandbox is tagged with its company, so any
+// server process can find the window again.
 
 export const SIGNIN_SANDBOX_DRIVER_PATH = '/opt/ufa/engine/host/signin_window/browser.py';
 export const SIGNIN_SCREENSHOT_PATH = '/vercel/sandbox/ufa/signin/screen.png';
+export const SIGNIN_TOKEN_PATH = '/vercel/sandbox/ufa/signin/token';
 const DRIVER_TIMEOUT_MS = 30_000;
 
 // What Convert & Flow's own sign-in page calls besides its own host: its
@@ -42,19 +46,21 @@ function sandboxNameOf(windowId: string): string | null {
 
 type DriverInfo = Record<string, unknown>;
 
+const unavailable = (): CafRefusal => new CafRefusal('signin_unavailable', CAF_SIGNIN_START_UNAVAILABLE, 503);
+
 async function runSignInDriver(
   sandbox: SandboxLike,
   command: string,
   args: string[] = [],
+  stdin?: string,
 ): Promise<DriverInfo> {
-  const unavailable = (): CafRefusal =>
-    new CafRefusal('signin_unavailable', CAF_SIGNIN_START_UNAVAILABLE, 503);
   let exitCode: number;
   let stdout: string;
   try {
     const result = await sandbox.runCommand({
       cmd: 'python3',
       args: [SIGNIN_SANDBOX_DRIVER_PATH, command, ...args],
+      ...(stdin === undefined ? {} : { stdin: Readable.from([stdin]) }),
       timeoutMs: DRIVER_TIMEOUT_MS,
     });
     exitCode = result.exitCode;
@@ -90,7 +96,7 @@ function signInHandle(sandbox: SandboxLike, destroy: (reason: string) => Promise
   return {
     async sendKey(key: string): Promise<void> {
       if (closed) throw new CafRefusal('window_not_found', 'That sign-in window is not open for this company.', 404);
-      await runSignInDriver(sandbox, 'key', [key]);
+      await runSignInDriver(sandbox, 'key', [], key);
     },
 
     async sendClick(x: number, y: number): Promise<void> {
@@ -103,9 +109,12 @@ function signInHandle(sandbox: SandboxLike, destroy: (reason: string) => Promise
       if (closed) return { state: 'closed', done: false, closed: true, screenshot: null, message: null };
       const state = await runSignInDriver(sandbox, 'state');
       if (state.signed_in === true) {
-        const got = await runSignInDriver(sandbox, 'token');
-        if (typeof got.token === 'string' && got.token.length > 0) {
-          token = got.token;
+        await runSignInDriver(sandbox, 'token');
+        const file = await sandbox.readFileToBuffer({ path: SIGNIN_TOKEN_PATH }).catch(() => {
+          throw unavailable();
+        });
+        if (file && file.length > 0) {
+          token = file.toString('utf8');
           done = true;
           return { state: 'done', done: true, closed: false, screenshot: null, message: null };
         }
@@ -117,7 +126,8 @@ function signInHandle(sandbox: SandboxLike, destroy: (reason: string) => Promise
       } catch {
         screenshot = null;
       }
-      return { state: 'open', done: false, closed: false, screenshot, message: null };
+      const idle_seconds = typeof state.idle_seconds === 'number' ? state.idle_seconds : undefined;
+      return { state: 'open', done: false, closed: false, screenshot, message: null, idle_seconds };
     },
 
     async takeToken(): Promise<string | null> {

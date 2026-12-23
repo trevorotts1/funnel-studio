@@ -6,14 +6,16 @@ Playwright and one headless Chromium) and is also a small CLI the TypeScript
 starter calls through the sandbox, one command per call:
 
   python3 browser.py launch <https-url>   start Chromium with CDP on loopback
-  python3 browser.py key <key>            send one key straight to the page
+  python3 browser.py key                  send the one key on stdin to the page
   python3 browser.py click <x> <y>        send one click to the page
-  python3 browser.py state                screenshot + signed-in check
-  python3 browser.py token                read the resulting refresh token
+  python3 browser.py state                screenshot + signed-in check + idle seconds
+  python3 browser.py token                put the refresh token in a private file
   python3 browser.py close                stop Chromium and remove the screen
 
 The key value is never logged, stored or written to a file; it goes straight
-to Playwright's keyboard and the answer carries no key.  Playwright is
+to Playwright's keyboard and the answer carries no key.  Vercel records every
+command's arguments and output, so no key and no token may be in either: the
+key comes on stdin and the token leaves through a file.  Playwright is
 imported only when a real browser command runs, so tests use a stand-in page
 with no browser installed.
 """
@@ -35,6 +37,8 @@ WORK_DIR = Path("/vercel/sandbox/ufa/signin")
 SCREENSHOT_NAME = "screen.png"
 PID_NAME = "chrome.pid"
 CONFIG_NAME = "window.json"
+TOKEN_NAME = "token"
+ACTIVITY_NAME = "activity"
 MAX_KEY_LENGTH = 64
 MAX_COORDINATE = 100000
 LAUNCH_WAIT_SECONDS = 30.0
@@ -173,6 +177,15 @@ def _read_url(base_dir: Path) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _mark_activity(base_dir: Path) -> None:
+    """The file's time is the owner's last key or click, for every server process to see."""
+    (base_dir / ACTIVITY_NAME).touch()
+
+
+def _idle_seconds(base_dir: Path) -> float:
+    return max(0.0, time.time() - (base_dir / ACTIVITY_NAME).stat().st_mtime)
+
+
 def launch_chromium(
     url: str,
     *,
@@ -235,6 +248,7 @@ def launch_chromium(
             browser.navigate(url)
     except Exception:
         return {"ok": False, "error": "the sign-in page did not load"}
+    _mark_activity(base_dir)
     return {"ok": True}
 
 
@@ -265,7 +279,13 @@ def _with_browser(
 def _send_key(base_dir: Path, opener: Opener, key: str) -> Dict[str, Any]:
     if not isinstance(key, str) or not key or len(key) > MAX_KEY_LENGTH or "\x00" in key:
         return {"ok": False, "error": "a typed key is one short string"}
-    return _with_browser(base_dir, opener, lambda browser: (browser.send_key(key), {})[1], "the sign-in window did not take the key")
+
+    def action(browser: PlaywrightSignInBrowser) -> Dict[str, Any]:
+        _mark_activity(base_dir)
+        browser.send_key(key)
+        return {}
+
+    return _with_browser(base_dir, opener, action, "the sign-in window did not take the key")
 
 
 def _send_click(base_dir: Path, opener: Opener, raw_x: str, raw_y: str) -> Dict[str, Any]:
@@ -277,7 +297,13 @@ def _send_click(base_dir: Path, opener: Opener, raw_x: str, raw_y: str) -> Dict[
     for value in (x, y):
         if value < 0 or value > MAX_COORDINATE:
             return {"ok": False, "error": "a click needs whole screen positions"}
-    return _with_browser(base_dir, opener, lambda browser: (browser.send_click(x, y), {})[1], "the sign-in window did not take the click")
+
+    def action(browser: PlaywrightSignInBrowser) -> Dict[str, Any]:
+        _mark_activity(base_dir)
+        browser.send_click(x, y)
+        return {}
+
+    return _with_browser(base_dir, opener, action, "the sign-in window did not take the click")
 
 
 def _read_state(base_dir: Path, opener: Opener) -> Dict[str, Any]:
@@ -285,15 +311,20 @@ def _read_state(base_dir: Path, opener: Opener) -> Dict[str, Any]:
         signed_in = bool(browser.signed_in())
         if not signed_in:
             (base_dir / SCREENSHOT_NAME).write_bytes(browser.screenshot_png())
-        return {"signed_in": signed_in}
+        return {"signed_in": signed_in, "idle_seconds": _idle_seconds(base_dir)}
 
     return _with_browser(base_dir, opener, action, "the sign-in window is not available")
 
 
 def _read_token(base_dir: Path, opener: Opener) -> Dict[str, Any]:
     def action(browser: PlaywrightSignInBrowser) -> Dict[str, Any]:
+        path = base_dir / TOKEN_NAME
+        path.unlink(missing_ok=True)
         value = browser.sign_in_token()
-        return {"token": value if isinstance(value, str) and value else None}
+        if value:
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+                file.write(value)
+        return {}
 
     return _with_browser(base_dir, opener, action, "the sign-in window did not give a token")
 
@@ -311,7 +342,7 @@ def _close_window(
             terminate(pid, signal.SIGTERM)
         except OSError:
             pass
-    for name in (PID_NAME, SCREENSHOT_NAME):
+    for name in (PID_NAME, SCREENSHOT_NAME, TOKEN_NAME, ACTIVITY_NAME):
         try:
             (base_dir / name).unlink()
         except OSError:
@@ -326,7 +357,7 @@ def main(
     base_dir: Optional[Path] = None,
     terminate: Optional[Callable[[int, int], None]] = None,
 ) -> int:
-    """Run one driver command and print one JSON answer; the key is never printed."""
+    """Run one driver command and print one JSON answer; no key or token is ever printed."""
     args = list(sys.argv[1:] if argv is None else argv)
     base = Path(base_dir) if base_dir is not None else WORK_DIR
     open_session = opener if opener is not None else _default_opener
@@ -341,9 +372,9 @@ def main(
         )
     elif args[0] == "key":
         payload = (
-            _send_key(base, open_session, args[1])
-            if len(args) == 2
-            else {"ok": False, "error": "key takes one short string"}
+            _send_key(base, open_session, sys.stdin.buffer.read().decode("utf-8", "replace"))
+            if len(args) == 1
+            else {"ok": False, "error": "key takes its key on stdin"}
         )
     elif args[0] == "click":
         payload = (

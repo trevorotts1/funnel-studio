@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import '../setup/safe-assert';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 
 import { CAF_LINK_DEPS_SLOT, getCafLinkDeps } from '../../src/app/api/caf-link/route-factory';
-import { createSandboxSignInStarter } from '../../src/app/api/caf-link/sandbox-starter';
+import { SIGNIN_TOKEN_PATH, createSandboxSignInStarter } from '../../src/app/api/caf-link/sandbox-starter';
 import {
   CafRefusal,
   createCafSignInManager,
@@ -27,25 +28,34 @@ const PLANTED_TOKEN = 'planted-starter-token-0011';
 class CloudSandbox implements FoundSandbox {
   status = 'running';
   signedIn = false;
+  private lastActivityMs: number;
+  private tokenFile: Buffer | null = null;
   readonly commands: string[][] = [];
+  readonly keys: string[] = [];
   readonly name: string;
   readonly tags?: Record<string, string>;
 
-  constructor(params: SandboxCreateParams) {
+  constructor(params: SandboxCreateParams, private readonly clock: { now: number }) {
+    this.lastActivityMs = clock.now;
     this.name = params.name;
     this.tags = params.tags;
   }
   async mkDir(): Promise<void> {}
   async writeFiles(): Promise<void> {}
-  async readFileToBuffer(): Promise<Buffer | null> {
-    return Buffer.from('screen');
+  async readFileToBuffer(file: { path: string }): Promise<Buffer | null> {
+    return file.path === SIGNIN_TOKEN_PATH ? this.tokenFile : Buffer.from('screen');
   }
   async runCommand(params: SandboxRunCommandParams) {
     if (this.status !== 'running') throw new Error('sandbox stopped');
     const [, command, ...args] = params.args ?? [];
     this.commands.push([command, ...args]);
+    if (params.stdin) this.keys.push(await text(params.stdin));
+    if (command === 'key' || command === 'click') this.lastActivityMs = this.clock.now;
+    if (command === 'token') this.tokenFile = Buffer.from(PLANTED_TOKEN);
     const extra =
-      command === 'state' ? { signed_in: this.signedIn } : command === 'token' ? { token: PLANTED_TOKEN } : {};
+      command === 'state'
+        ? { signed_in: this.signedIn, idle_seconds: (this.clock.now - this.lastActivityMs) / 1000 }
+        : {};
     return { exitCode: 0, stdout: async () => JSON.stringify({ ok: true, ...extra }), stderr: async () => '' };
   }
   async stop(): Promise<void> {
@@ -54,12 +64,13 @@ class CloudSandbox implements FoundSandbox {
 }
 
 function makeCloud() {
+  const clock = { now: Date.UTC(2026, 11, 23, 17) };
   const sandboxes = new Map<string, CloudSandbox>();
   const starter = createSandboxSignInStarter({
     signInUrl: SIGNIN_URL,
     supabaseUrl: SUPABASE_URL,
     factory: async (params) => {
-      const sandbox = new CloudSandbox(params);
+      const sandbox = new CloudSandbox(params, clock);
       sandboxes.set(params.name, sandbox);
       return sandbox;
     },
@@ -67,9 +78,9 @@ function makeCloud() {
   });
   const store = createMemoryCafLinkStore();
   // Each manager stands for one server process: nothing in memory is shared.
-  const process = () => createCafSignInManager({ store, starter, signInUrl: SIGNIN_URL });
+  const process = () => createCafSignInManager({ store, starter, signInUrl: SIGNIN_URL, now: () => clock.now });
   const only = () => [...sandboxes.values()][0];
-  return { sandboxes, starter, store, process, only };
+  return { clock, sandboxes, starter, store, process, only };
 }
 
 const refused = (code: string) => (error: unknown) => error instanceof CafRefusal && error.code === code;
@@ -115,14 +126,16 @@ test('CF-7: poll still answers after the deps slot is cleared between start and 
   }
 });
 
-test('CF-7: keys, the finished sign-in and a new start work across server processes', async () => {
+test('CF-7: keys, the finished sign-in and a new start work across server processes', async (t) => {
   const cloud = makeCloud();
   const [a, b] = [cloud.process(), cloud.process()];
   const { window_id } = await a.start('company_a', 'owner_a');
+  t.after(() => a.close('company_a', window_id).catch(() => undefined)); // a failed run must not wait for the time limit
   const sandbox = cloud.only();
   await b.sendKey('company_a', window_id, 'x');
   await b.sendClick('company_a', window_id, 3, 4);
-  assert.deepEqual(sandbox.commands, [['launch', SIGNIN_URL], ['key', 'x'], ['click', '3', '4']]);
+  assert.deepEqual(sandbox.commands, [['launch', SIGNIN_URL], ['key'], ['click', '3', '4']]);
+  assert.deepEqual(sandbox.keys, ['x'], 'the key arrives on stdin');
   await assert.rejects(() => a.start('company_a', 'owner_a'), refused('window_already_open'));
 
   sandbox.signedIn = true;
@@ -137,6 +150,50 @@ test('CF-7: keys, the finished sign-in and a new start work across server proces
   assert.notEqual(again.window_id, window_id);
   await a.close('company_a', again.window_id);
   await assert.rejects(() => b.poll('company_a', again.window_id), refused('window_not_found'));
+});
+
+const MINUTE = 60_000;
+
+test('F104-A7: activity through one server process keeps the window open for the other', async () => {
+  const cloud = makeCloud();
+  const [a, b] = [cloud.process(), cloud.process()];
+  const t0 = cloud.clock.now;
+  const { window_id } = await a.start('company_a', 'owner_a');
+  try {
+    assert.equal((await b.poll('company_a', window_id)).state, 'open');
+    cloud.clock.now = t0 + 9 * MINUTE;
+    await a.sendKey('company_a', window_id, 'x');
+    cloud.clock.now = t0 + 11 * MINUTE;
+    assert.equal((await b.poll('company_a', window_id)).state, 'open', 'the poll sees the key the other process took');
+
+    await b.sendKey('company_a', window_id, 'y');
+    cloud.clock.now = t0 + 20 * MINUTE;
+    await a.sendKey('company_a', window_id, 'z'); // eleven minutes after this process's own last key
+    assert.deepEqual(cloud.only().keys, ['x', 'y', 'z']);
+
+    cloud.clock.now = t0 + 30 * MINUTE;
+    const closed = await b.poll('company_a', window_id);
+    assert.equal(closed.state, 'closed');
+    assert.equal(closed.message, 'The sign-in window closed after ten idle minutes.');
+    assert.equal(cloud.only().status, 'stopped');
+  } finally {
+    await a.close('company_a', window_id); // clears the first process's time limit
+  }
+});
+
+test('F104-A7: a window left idle takes no key and does not block a new one', async (t) => {
+  const cloud = makeCloud();
+  const a = cloud.process();
+  const first = await a.start('company_a', 'owner_a');
+  t.after(() => a.close('company_a', first.window_id).catch(() => undefined));
+  cloud.clock.now += 10 * MINUTE;
+  const second = await a.start('company_a', 'owner_a');
+  t.after(() => a.close('company_a', second.window_id).catch(() => undefined));
+  assert.equal(cloud.only().status, 'stopped');
+  cloud.clock.now += 10 * MINUTE;
+  await assert.rejects(() => a.sendKey('company_a', second.window_id, 'x'), refused('window_expired'));
+  assert.notEqual(second.window_id, first.window_id);
+  assert.deepEqual([...cloud.sandboxes.values()].map((sandbox) => sandbox.status), ['stopped', 'stopped']);
 });
 
 test('CF-7: another company cannot reach a window through a second process', async () => {

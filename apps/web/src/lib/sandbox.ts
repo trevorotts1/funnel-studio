@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import type { NetworkPolicy } from '@vercel/sandbox';
 import { idSchema } from './contract/common';
 import { utcSeconds, type JobOutcome, type JobRow, type JobRunner, type JobRunContext } from './jobs';
@@ -265,6 +266,8 @@ export type SandboxRunCommandParams = {
   args?: string[];
   cwd?: string;
   env?: Record<string, string>;
+  // Vercel keeps a command's args and output, not its stdin: a secret goes here.
+  stdin?: Readable;
   signal?: AbortSignal;
   timeoutMs?: number;
 };
