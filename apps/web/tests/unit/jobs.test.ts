@@ -296,7 +296,7 @@ test('F98-A3: second heavy job waits for the first, and a turn is answered while
   assert.equal((await store.getJob(firstHeavy.job_id))?.state, 'running', 'the first heavy job was not disturbed');
 
   // Once the first heavy finishes, the second heavy starts on a later run.
-  const finished = await finishJob(store, firstHeavy.job_id, A, 1, { state: 'done' }, { now: at(10) });
+  const finished = await finishJob(store, firstHeavy.job_id, A, 1, { state: 'done' }, { now: () => at(10) });
   assert.equal(finished?.state, 'done');
   const next = await keeperRun(keeper(store, async (job) => ({ state: 'done' }), {}, 20));
   assert.deepEqual(next.started.map((entry) => entry.job_id), [secondHeavy.job_id]);
@@ -327,7 +327,7 @@ test('F98-A3: a heavy job waiting on approval still holds its company slot', asy
   );
   assert.deepEqual(run3.started.map((entry) => entry.job_id), [first.job_id]);
   assert.equal((await store.getJob(second.job_id))?.reason, REASON_FIRST_HEAVY, 'the second heavy still waits');
-  await finishJob(store, first.job_id, A, 2, { state: 'done' }, { now: at(20) });
+  await finishJob(store, first.job_id, A, 2, { state: 'done' }, { now: () => at(20) });
   const run4 = await keeperRun(keeper(store, doneRunner(), {}, 25));
   assert.deepEqual(run4.started.map((entry) => entry.job_id), [second.job_id]);
 });
@@ -374,7 +374,7 @@ test('F98-A4: over the global cap heavy jobs wait in order and say waiting for a
   }
 
   // One sandbox frees up; the earliest job starts, the others keep waiting in order.
-  await finishJob(store, runningA.job_id, A, 1, { state: 'done' }, { now: at(15) });
+  await finishJob(store, runningA.job_id, A, 1, { state: 'done' }, { now: () => at(15) });
   const freed = await keeperRun(
     keeper(store, async (job) => {
       starts += 1;
