@@ -1467,6 +1467,90 @@ test('transfer_campaign exports and imports a company move file with its digest,
   assert.equal(moveFileDigest(sampleUnsigned), sampleDigest);
 });
 
+test('MOVEIN: a file that would overwrite the app is refused, and the same file again leaves the app\'s later work alone', async () => {
+  const h = makeHarness();
+  const send = (move_file: MoveFile, run_id = 'run_move_1') =>
+    callA(h, {
+      version: 1, call: 'transfer_campaign', request_key: `req_${move_file.digest.slice(0, 8)}_${Math.random()}`, door: 'chat',
+      direction: 'import', run_id, move_file,
+    });
+  const file = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_move_1', 3)]);
+  assert.equal((await send(file)).res.status, 200);
+  assert.equal(await h.store.importedMove(COMPANY_A), file.digest);
+  assert.equal(await h.store.importedMove(COMPANY_B), null);
+
+  // The app has worked on the campaign since: the box asks once more after a cut line.
+  const later = { ...campaignRecord(COMPANY_A, 'run_move_1', 4), goal: 'Changed in the app' };
+  h.store.seedCampaign(COMPANY_A, later);
+  assert.equal((await send(file)).res.status, 200);
+  assert.deepEqual(await h.store.exportCampaigns(COMPANY_A), [later]);
+
+  const other = await send(buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_move_1', 3)], iso(T0 + 60_000)));
+  assert.deepEqual([other.res.status, other.json?.refusal], [409, 'door_campaign_differs']);
+  assert.deepEqual(await h.store.exportCampaigns(COMPANY_A), [later]);
+
+  for (const revision of [0, 1.5, 5001, '3', null]) {
+    const odd = buildMove('box', 'app', COMPANY_A, [{ ...campaignRecord(COMPANY_A, 'run_odd'), revision }]);
+    assert.equal((await send(odd, 'run_odd')).json?.refusal, 'door_move_file_malformed', String(revision));
+  }
+});
+
+test('MOVEIN: a box with no campaign sends an empty file and its company counts as moved', async () => {
+  const h = makeHarness();
+  const empty = buildMove('box', 'app', COMPANY_A, []);
+  const r = await callA(h, {
+    version: 1, call: 'transfer_campaign', request_key: 'req_empty', door: 'chat', direction: 'import', run_id: 'none', move_file: empty,
+  });
+  assert.deepEqual([r.res.status, r.json?.campaign_count], [200, 0]);
+  assert.equal(await h.store.importedMove(COMPANY_A), empty.digest);
+});
+
+test('MOVEIN: the database gets every revision from 1, a moved stamp for each campaign and the company mark', async () => {
+  const written: Array<{ table: string; rows: Array<Record<string, any>> }> = [];
+  let fail = '';
+  const reads: Record<string, unknown> = { records: { seq: 7 }, companies: { campaigns_move_digest: null } };
+  const from = (table: string) => {
+    const query: any = {
+      then: (done: (result: unknown) => unknown) => Promise.resolve({ data: null, error: fail === table ? { message: 'no' } : null }).then(done),
+      maybeSingle: async () => ({ data: reads[table], error: null }),
+      upsert: (rows: Array<Record<string, any>>, options: unknown) => {
+        assert.deepEqual(options, { onConflict: 'client_id,kind,record_id,revision', ignoreDuplicates: true });
+        written.push({ table, rows });
+        return query;
+      },
+      update: (row: Record<string, any>) => {
+        written.push({ table, rows: [row] });
+        return query;
+      },
+    };
+    for (const name of ['select', 'order', 'limit', 'eq']) query[name] = () => query;
+    return query;
+  };
+  const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient);
+  const file = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_m1', 3), campaignRecord(COMPANY_A, 'run_m2')]);
+  await store.importCampaigns(COMPANY_A, file, iso(T0));
+
+  assert.deepEqual(written.map((entry) => entry.table), ['records', 'companies'], 'every campaign in one statement, then the mark');
+  assert.deepEqual(
+    written[0].rows.map((row) => [row.kind, row.record_id, row.revision, row.seq]),
+    [
+      ['campaign', 'run_m1', 1, 8], ['campaign', 'run_m1', 2, 8], ['campaign', 'run_m1', 3, 8], ['campaign_move', 'run_m1', 1, 9],
+      ['campaign', 'run_m2', 1, 10], ['campaign_move', 'run_m2', 1, 11],
+    ],
+  );
+  assert.deepEqual(JSON.parse(written[0].rows[2].text), file.campaigns[0], 'the newest revision is the box record unchanged');
+  assert.deepEqual(JSON.parse(written[0].rows[3].text).body, {
+    state: 'moved', from: 'box', to: 'app', digest: file.digest, exported_at: file.exported_at, at: iso(T0),
+  });
+  assert.ok(written[0].rows.every((row) => row.client_id === COMPANY_A));
+  assert.deepEqual(written[1].rows, [{ campaigns_moved_at: iso(T0), campaigns_move_digest: file.digest }]);
+
+  written.length = 0;
+  fail = 'records';
+  await assert.rejects(store.importCampaigns(COMPANY_A, file, iso(T0)));
+  assert.deepEqual(written.map((entry) => entry.table), ['records'], 'a company whose campaigns were not stored is not marked');
+});
+
 // ---------------------------------------------------------------------------
 // F97G-D1 — the owner link is keyed with a server-only secret, the rate limit
 // is stated per server copy, and the production store is tested against a

@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { cookies, headers } from 'next/headers';
 import { getAuthDeps } from '../../lib/auth/server';
-import { SESSION_HEADER } from '../../lib/auth/session-constants';
+import { SESSION_COOKIE, SESSION_HEADER } from '../../lib/auth/session-constants';
 import type { SessionVerifier } from '../../lib/auth/issuer';
 import { createSupabaseJobStore, type JobStore } from '../../lib/jobs';
+import { adminToken, authoriseAdminToken, getSupportDeps, sessionTokenFromCookieValue } from '../../lib/support';
 import { parseSupportIds } from '../../lib/usage';
 import { HealthView } from '../../components/limits/HealthView';
 import { loadHealthPageModel } from './loader';
@@ -25,6 +26,13 @@ async function healthRequest(): Promise<Request> {
   return new Request('https://studio.example.test/health', { headers: requestHeaders });
 }
 
+// A support person has no company: the same check as /admin lets a named account in.
+async function isNamedSupport(): Promise<boolean> {
+  const token = adminToken(await headers(), sessionTokenFromCookieValue((await cookies()).get(SESSION_COOKIE)?.value));
+  const deps = token ? getSupportDeps() : null;
+  return deps !== null && (await authoriseAdminToken(token, deps)).ok;
+}
+
 export default async function HealthPage() {
   const request = await healthRequest();
   let verifier: SessionVerifier | null = null;
@@ -38,6 +46,11 @@ export default async function HealthPage() {
     store = null;
   }
   const supportIds = parseSupportIds(process.env.BLACKCEO_SUPPORT_IDS);
-  const model = await loadHealthPageModel(request, { verifier, store, supportIds });
+  const model = await loadHealthPageModel(request, {
+    verifier,
+    store,
+    supportIds,
+    namedSupport: await isNamedSupport(),
+  });
   return <HealthView model={model} />;
 }

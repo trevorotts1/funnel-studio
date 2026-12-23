@@ -206,10 +206,10 @@ export function AppFrame({
   if (loading) return <LoadingFrame />;
 
   // F109: a support person has no company, so the company gate says nothing about
-  // /admin; the server has already decided what this page holds.
-  if (gate.path === '/admin' && !frameMode) {
+  // /admin and /health; the server has already decided what these pages hold.
+  if ((gate.path === '/admin' || (gate.path === '/health' && !company)) && !frameMode) {
     return (
-      <div className="fs-app fs-bare" data-gate="admin" data-look={prefs.look}>
+      <div className="fs-app fs-bare" data-gate="support" data-look={prefs.look}>
         {children}
       </div>
     );

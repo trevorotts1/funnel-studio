@@ -84,10 +84,23 @@ and holds no company data. The company's campaigns live in the engine's store
 on its box exactly as before; the box's engine is the one authority for
 campaigns.
 
-**On for a company.** Before switching on, the company is moved once (F116):
-the box's engine exports its campaigns to one move file with a digest, the app
-imports it through the door's `transfer_campaign` import, and the moved
-campaigns are stamped so the box's engine reads them and never writes them.
+**On for a company.** Before switching on, the company is moved once (F116).
+One command on the client's box does the whole move, after the box is paired:
+
+```
+python3 -m ufa.campaign.commands.run move --client <the company id Command Center uses>
+```
+
+It asks Command Center whether the pairing works before it locks anything. Then
+the box's engine makes one move file with a digest, Command Center
+(`/api/funnel-studio/move`) signs it and gives it to the door's
+`transfer_campaign` import, and both sides stamp the campaigns moved. From then
+on the box's engine reads them, never writes them and starts no new campaign.
+Nothing on the box is deleted. A box with no campaign needs the command too.
+`/admin` shows "Campaigns not moved yet" and refuses to turn the app on until it
+is done. If the command stops half way, run it again. Only campaign records
+move: when the box also holds pages or quizzes the command says so and stops,
+unless `--campaigns-only` is added.
 Supabase is then the one authority for that company's campaigns; the box's
 engine hands every command to the app's cloud door (F115). Running the move a
 second time changes nothing; the move can be reversed the same way.
@@ -355,11 +368,10 @@ this section must be settled. If one is not, stop there.
      it, and makes a pairing code. The code works once, for ten minutes.
    - The owner opens Command Center, then Settings, then "Connect Funnel
      Studio", and pastes the code.
-   - If the company already has campaigns on its box, the technical person
-     moves them into the app once, as section 2 describes: export on the box,
-     import in the app, then mark them moved on the box. Do not switch the app
-     on before that is done. Running the move twice does no harm. (See open
-     point 5 below.)
+   - The technical person runs the move command of section 2 on the client's
+     box, also when it has no campaign yet. Until it says done, `/admin` does
+     not turn the app on. Running it twice does no harm. (See open point 5
+     below.)
    - Support switches the app on for that company. Every other company stays
      off.
    - Trevor does the nine owner proofs and the three measurements in section 4
@@ -400,12 +412,8 @@ this section must be settled. If one is not, stop there.
 Found by reading the code on 23 December 2026. Cross each one out when it is
 settled.
 
-1. **Support reaches `/admin`, but not yet `/health`.** A named support account
-   now signs in, sets up its second step and opens `/admin`. The Health page
-   still asks for a session that belongs to a company
-   (`apps/web/src/app/health/loader.ts`), and support people have none. Until
-   that is settled, only a named person who also belongs to a company can open
-   it for step 8.
+1. ~~**Support reaches `/admin`, but not yet `/health`.**~~ Settled: the sign-in
+   that opens `/admin` opens `/health` too.
 2. **On Test, nothing wakes the keeper.** Vercel's every-minute call goes only
    to the Production deployment. On the Test address a job waits until someone
    calls `/api/keeper` with the Test `CRON_SECRET`. Choose who or what makes
@@ -415,9 +423,8 @@ settled.
    refuses it, set `UFA_PACK_SOURCE` to an address that works.
 4. **The pinned pack is old.** `engine/pin.json` still names an onboarding
    commit from before the engine was finished. It must move first (step 6).
-5. **The campaign move has no ready-made command.** Both halves exist and are
-   tested: the box's side in the onboarding repository
-   (`86-ultimate-funnel-ai/ufa/campaign/move/move.py`) and the app's import door
-   (`docs/INTERFACE.md`, `transfer_campaign`). Nothing yet runs them one after
-   the other, and `/admin` does not check that the move was done. Until that is
-   settled, switch on only a company with no campaigns on its box.
+5. **The campaign move carries campaign records only.** The command of section 2
+   runs the move from start to finish and `/admin` checks that it was done. The
+   pages, quizzes and files a campaign made on the box stay there, because the
+   move file of `docs/CONTRACT.md` has no place for them; the command stops and
+   says so. There is no command yet that moves a company back to its box.

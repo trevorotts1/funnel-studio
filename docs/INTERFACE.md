@@ -200,10 +200,16 @@ A move file is F64's `move-file` shape of `docs/CONTRACT.md` section 6
   (`door_move_file_company`, 403 otherwise). Every campaign record must name a
   valid `run_id`, and any record that names a `client_id` must name the
   caller's company. The digest is recomputed: a mismatch is refused with
-  `door_move_file_digest` (400). The requested `run_id` must be in the file.
-  Importing writes the stored campaign rows unchanged and is idempotent: the
-  same file twice, or a repeat with one request key, adds no duplicate row and
-  changes no stored campaign.
+  `door_move_file_digest` (400). The requested `run_id` must be in the file,
+  unless the file is empty: a box with no campaign sends an empty file.
+  Importing writes every revision of each campaign from 1 (the engine takes no
+  gap), the newest one unchanged, with the `campaign_move` stamp that says it
+  moved to the app, in one statement. Then it marks the company
+  (`companies.campaigns_moved_at` and `campaigns_move_digest`), which `/admin`
+  asks for before it turns the app on. The same file again answers yes and
+  writes nothing. Another file that names a campaign the app already holds with
+  other content is refused with `door_campaign_differs` (409) and overwrites
+  nothing.
 
 No door ever moves a campaign to a different company, and no door reads or
 writes another company's campaigns.
