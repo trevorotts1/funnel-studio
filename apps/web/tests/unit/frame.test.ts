@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -15,6 +15,16 @@ import {
   splitEmbedPath,
 } from '../../src/components/frame/access';
 import { AppFrame } from '../../src/components/frame/AppFrame';
+import EmbedPage from '../../src/app/embed/[[...path]]/page';
+import { EmbedFrame } from '../../src/app/embed/embed-frame';
+import HomePage from '../../src/app/page';
+import BrainPage from '../../src/app/brain/page';
+import PagesPage from '../../src/app/pages/page';
+import ConversationPage from '../../src/app/c/[chatId]/page';
+import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
+import QuizPage from '../../src/app/q/[quiz]/page';
+import { SettingsScreen } from '../../src/components/more/SettingsScreen';
+import { NotFoundContent } from '../../src/components/frame/NotFoundContent';
 import {
   loadFrameSession,
   watchFrameSession,
@@ -1209,4 +1219,101 @@ test('F65-A8: the browser test and its config cover every part at 1280 and 390, 
   assert.equal(PARTS.filter(isPartAvailable).length >= 2, true);
   const temporaryParts: ScreenPart[] = [{ piece: 'F74', screen: 'S3', slot: 'screen:home', path: '/', label: 'Home', available: false }];
   assert.equal(foldedSlots(temporaryParts).size, 0, 'an unavailable line is greyed');
+});
+
+// ---------------------------------------------------------------------------
+// JOINS1-S1 — the framed entry mounts the real screen for its /embed address.
+// ---------------------------------------------------------------------------
+
+function embedFrameChild(props: Parameters<typeof EmbedPage>[0]): ReactElement {
+  const frame = (EmbedPage as (value: Parameters<typeof EmbedPage>[0]) => ReactElement<{ children?: ReactElement }>)(
+    props,
+  );
+  assert.equal(frame.type, EmbedFrame);
+  assert.ok(frame.props.children, 'EmbedFrame receives the route screen as its child');
+  return frame.props.children;
+}
+
+test('JOINS1-S1 join: the real EmbedPage inside the real AppFrame mounts the real home screen after sign-in', () => {
+  setMemorySession(null);
+  try {
+    const waiting = renderToStaticMarkup(
+      createElement(AppFrame, {
+        session: { company: ON_COMPANY, setup_done: 3 },
+        pathname: '/embed',
+        frame: true,
+        children: createElement(EmbedPage, { params: { path: [] } }),
+      }),
+    );
+    assert.match(waiting, /Waiting for Command Center/);
+    assert.ok(!waiting.includes('data-screen="home"'), 'the home screen is not drawn before the pass is traded');
+
+    setMemorySession({ token: 'standin-frame-token' });
+    const signedIn = renderToStaticMarkup(
+      createElement(AppFrame, {
+        session: { company: ON_COMPANY, setup_done: 3 },
+        pathname: '/embed',
+        frame: true,
+        children: createElement(EmbedPage, { params: { path: [] } }),
+      }),
+    );
+    assert.ok(signedIn.includes('data-status="signed_in"'), 'the frame is signed in from the memory session');
+    assert.ok(signedIn.includes('class="fs-home" data-screen="home"'), 'the real home screen is mounted inside the frame');
+    assert.ok(signedIn.includes('aria-label="Starters"'), 'the real home starters are drawn');
+    assert.ok(!signedIn.includes('data-slot-placeholder'), 'no screen placeholder or slot stand-in is used');
+    assert.ok(!signedIn.includes('fs-notfound'), 'the home address does not render Not found');
+    assert.ok(!signedIn.includes('Waiting for Command Center to send the sign-in pass.'));
+  } finally {
+    setMemorySession(null);
+  }
+});
+
+test('JOINS1-S1 routes: the framed entry resolves every app route and forwards its params', async () => {
+  assert.equal(embedFrameChild({}).type, HomePage);
+
+  const conversation = embedFrameChild({ params: { path: ['c', 'chat_demo_1'] } });
+  assert.equal(conversation.type, ConversationPage);
+  assert.deepEqual(await (conversation.props as { params: Promise<unknown> }).params, { chatId: 'chat_demo_1' });
+
+  const editor = embedFrameChild({
+    params: { path: ['p', 'run_demo_1', 'parents'] },
+    searchParams: { revision: '3' },
+  });
+  assert.equal(editor.type, PageEditorRoute);
+  assert.deepEqual(await (editor.props as { params: Promise<unknown> }).params, {
+    campaign: 'run_demo_1',
+    page: 'parents',
+  });
+  assert.deepEqual(await (editor.props as { searchParams: Promise<unknown> }).searchParams, { revision: '3' });
+
+  const quiz = embedFrameChild({ params: { path: ['q', 'quiz_demo_1'] } });
+  assert.equal(quiz.type, QuizPage);
+  assert.deepEqual(await (quiz.props as { params: Promise<unknown> }).params, { quiz: 'quiz_demo_1' });
+
+  const brain = embedFrameChild({ params: { path: ['brain'] }, searchParams: { tab: 'connections' } });
+  assert.equal(brain.type, BrainPage);
+  assert.deepEqual(await (brain.props as { searchParams: Promise<unknown> }).searchParams, { tab: 'connections' });
+
+  const pages = embedFrameChild({ params: { path: ['pages'] }, searchParams: { campaign: 'run_demo_1' } });
+  assert.equal(pages.type, PagesPage);
+  assert.deepEqual(await (pages.props as { searchParams: Promise<unknown> }).searchParams, { campaign: 'run_demo_1' });
+
+  const settings = embedFrameChild({ params: { path: ['settings'] } });
+  assert.equal(settings.type, SettingsScreen);
+  assert.ok((settings.props as { who_looked?: unknown }).who_looked, 'Settings keeps its Who looked part');
+  assert.ok((settings.props as { today_limits?: unknown }).today_limits, "Settings keeps its Today's limits part");
+
+  const results = embedFrameChild({ params: { path: ['results'] } });
+  assert.notEqual(results.type, NotFoundContent, '/results routes through the page loader like any other route');
+  const loadScreen = results.type as (props: { path: string; query: Record<string, unknown> }) => Promise<ReactElement>;
+  const lazyPages = await loadScreen({ path: '/pages', query: { campaign: 'run_demo_1' } });
+  assert.equal(lazyPages.type, PagesPage, 'the page loader resolves the real page file for a route');
+  assert.deepEqual(
+    await (lazyPages.props as { searchParams: Promise<unknown> }).searchParams,
+    { campaign: 'run_demo_1' },
+  );
+  assert.equal((await loadScreen({ path: '/../secret', query: {} })).type, NotFoundContent);
+
+  const unknown = embedFrameChild({ params: { path: ['not-here'] } });
+  assert.equal(unknown.type, NotFoundContent);
 });
