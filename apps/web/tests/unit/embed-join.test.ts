@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../setup/safe-assert';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { prerenderToNodeStream } from 'react-dom/static';
