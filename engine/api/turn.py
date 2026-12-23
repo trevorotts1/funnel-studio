@@ -9,7 +9,8 @@ deps)` with the stored turn's request and the connected dependencies:
               conversation, max_commands, max_model_calls, max_tokens
     deps      model (F99 ModelConnections), engine (the F95 registry/dispatcher
               bridge), emit (chat event sink), and optionally state_store,
-              queue_long_work, clock
+              queue_long_work, clock; when none are given,
+              engine/host/compose.py makes them from the request
 
 This entry holds no funnel rule: the instruction text, the tool list and every
 command come from the pack and the engine.  It returns the turn outcome for the
@@ -23,6 +24,8 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Mapping, Optional
 
+from engine.api.command import EngineEntryError, pack_root
+from engine.host.compose import build_turn_deps
 from engine.host.conductor import Conductor, ConductorError, MemoryTurnStateStore
 
 REQUIRED_DEPS = ("model", "engine", "emit")
@@ -61,6 +64,13 @@ def _failed_outcome(reason: str, request: Any) -> Dict[str, Any]:
 
 def handler(request: Mapping[str, Any], deps: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Run one turn of the app's own agent and return its outcome."""
+    payload: Any = dict(request) if isinstance(request, Mapping) else request
+    if deps is None:
+        try:
+            deps = build_turn_deps(request)
+            payload["pack_dir"] = str(pack_root())
+        except (ConductorError, EngineEntryError) as error:
+            raise TurnEntryError(str(error)) from None
     if not isinstance(deps, Mapping):
         raise TurnEntryError("the turn entry needs its model, engine and event sink connected")
     extra = sorted(key for key in deps if key not in ALLOWED_DEPS)
@@ -70,7 +80,6 @@ def handler(request: Mapping[str, Any], deps: Optional[Mapping[str, Any]] = None
     if missing:
         raise TurnEntryError(f"the turn entry is missing {missing[0]!r}")
 
-    payload: Any = dict(request) if isinstance(request, Mapping) else request
     if isinstance(payload, dict) and not payload.get("pack_dir"):
         pack_dir = os.environ.get(PACK_DIR_ENV)
         if pack_dir:

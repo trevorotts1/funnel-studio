@@ -1812,6 +1812,7 @@ test('F93-A8: the repository searches find no page-file route or visitor link to
   const pythonAllowed = allFiles.filter((rel) => rel.endsWith('.py')).map((rel) => {
     const allowed =
       rel === 'engine/fetch_pack.py' ||
+      rel === 'apps/web/api/engine.py' ||
       rel.startsWith('engine/api/') ||
       rel.startsWith('engine/host/') ||
       rel.startsWith('engine/tests/') ||

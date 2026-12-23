@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { LeadsScreen } from '../../components/lists/ListScreens';
+import { StoredList } from '../../components/lists/StoredList';
 
 // S11 — Leads (F90): sign-ups counted once, newest first, showing only the
 // campaign, version, source, time and the link to Convert & Flow. F65's frame
@@ -12,5 +12,5 @@ export default async function LeadsPage({
 }) {
   const params = (await searchParams) ?? {};
   const campaign = typeof params.campaign === 'string' && params.campaign.length > 0 ? params.campaign : undefined;
-  return <LeadsScreen initial_filter={campaign ? { campaign } : undefined} />;
+  return <StoredList kind="leads" initial_filter={campaign ? { campaign } : undefined} />;
 }
