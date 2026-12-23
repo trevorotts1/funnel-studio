@@ -55,6 +55,15 @@ begin
   end if;
 end
 $$;
+-- app_apply_walls() (0002_walls.sql) runs over every table with company_id on
+-- each migration pass, so a second pass adds write rules and worker writes to
+-- this table. F104 keeps caf_connections read-only outside service_role: drop
+-- those rules and grants on every pass so the second apply matches the first.
+drop policy if exists caf_connections_write_roles_insert on public.caf_connections;
+drop policy if exists caf_connections_write_roles_update on public.caf_connections;
+drop policy if exists caf_connections_write_roles_delete on public.caf_connections;
+drop policy if exists caf_connections_worker_isolation on public.caf_connections;
+revoke insert, update, delete, truncate on public.caf_connections from authenticated, worker;
 grant select on public.caf_connections to authenticated;
 grant select on public.caf_connections to worker;
 grant select, insert, update, delete on public.caf_connections to service_role;
