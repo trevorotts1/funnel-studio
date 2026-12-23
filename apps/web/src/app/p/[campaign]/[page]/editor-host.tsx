@@ -1,10 +1,23 @@
 'use client';
 
 import * as React from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { EditorFrame } from '../../../../components/editor/EditorFrame';
+import {
+  commandAnswerAccepted,
+  commandChangesBlockMap,
+  loadEditorBlockMap,
+  makeEditorCommandRunner,
+  type EditorCommandRunner,
+} from '../../../../components/editor/command-client';
+import { resolveEditorAddress } from '../../../../lib/preview';
+import type { BlockMap } from '../../../../lib/contract';
 import { makeEditorSlots } from '../../editor-slots';
 
 // S6 — the page editor with its inner parts filled (F81, F82, F83).
+// ICC-3: the host supplies the one F95 command runner (edits, history, versions
+// and Ask to publish), loads the F67 block map for the shown revision, and
+// reloads it whenever an accepted page command returns a new revision.
 export function EditorHost({
   campaign,
   page,
@@ -14,7 +27,61 @@ export function EditorHost({
   page: string;
   revision: number;
 }) {
+  const [shownRevision, setShownRevision] = useState(revision);
+  const [blockMap, setBlockMap] = useState<BlockMap | null>(null);
+  const [blockMapRefresh, setBlockMapRefresh] = useState(0);
+
+  useEffect(() => {
+    setShownRevision(revision);
+  }, [revision]);
+
+  let pageRef: string | null = null;
+  try {
+    pageRef = resolveEditorAddress({ campaign, page, revision: shownRevision }).page_ref;
+  } catch {
+    pageRef = null;
+  }
+
+  const baseRunner = useMemo<EditorCommandRunner>(() => makeEditorCommandRunner(), []);
+  const runCommand = useCallback<EditorCommandRunner>(
+    async (command: unknown) => {
+      const answer = await baseRunner(command);
+      if (commandChangesBlockMap(command) && commandAnswerAccepted(answer)) {
+        setBlockMapRefresh((count) => count + 1);
+      }
+      return answer;
+    },
+    [baseRunner],
+  );
+
+  useEffect(() => {
+    if (!pageRef) {
+      setBlockMap(null);
+      return;
+    }
+    let cancelled = false;
+    setBlockMap(null);
+    void loadEditorBlockMap(runCommand, pageRef, shownRevision).then((map) => {
+      if (!cancelled) setBlockMap(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pageRef, shownRevision, blockMapRefresh, runCommand]);
+
+  const handleRevision = useCallback((next: number) => {
+    if (Number.isInteger(next) && next >= 1) setShownRevision(next);
+  }, []);
+
   return (
-    <EditorFrame campaign={campaign} page={page} revision={revision} slots={makeEditorSlots()} />
+    <EditorFrame
+      campaign={campaign}
+      page={page}
+      revision={shownRevision}
+      block_map={blockMap}
+      run_command={runCommand}
+      on_revision={handleRevision}
+      slots={makeEditorSlots()}
+    />
   );
 }
