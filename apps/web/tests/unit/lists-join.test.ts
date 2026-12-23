@@ -347,6 +347,29 @@ test('setup progress counts stored records, and a silent engine leaves the look 
     setup.steps.filter((step: Row) => step.done).map((step: Row) => step.id),
     ['convert_and_flow', 'ad_accounts', 'first_page_drafted', 'first_yes_given'],
   );
+  // A day whose sources were all missing reconciled nothing; a day with one real reading did.
+  const day = (record_id: string, total: number | null) =>
+    stored(A, 'run-a', 'daily_reconciliation', record_id, 1, {
+      sources: [
+        { name: 'convert_and_flow', state: 'missing', read_at: null, total: null },
+        { name: 'meta', state: total === null ? 'missing' : 'fresh', read_at: total === null ? null : T1, total },
+      ],
+    });
+  const lastSteps = async () => (await (await ask()).json()).setup.steps.slice(6).map((step: Row) => step.done);
+  engine[A].daily_reconciliation = [day('day-1', null)];
+  db.tables.screen_prefs.push({ company_id: B, user_id: USER_B, setup_progress_seen: ['first_report_read'] });
+  assert.deepEqual(await lastSteps(), [false, false], 'nothing read yet, and the other company\'s report does not count');
+  engine[A].daily_reconciliation.push(day('day-2', 0));
+  db.tables.screen_prefs.push({ company_id: A, user_id: USER_A, look: 'dark', menu_width: 'rail', dismissed_tips: [] });
+  const read = await route.patch(
+    new Request(`${APP}/api/setup`, {
+      method: 'PATCH',
+      headers: { [SESSION_HEADER]: 'token-a' },
+      body: JSON.stringify({ report_read: true }),
+    }),
+  );
+  assert.equal(read.status, 200);
+  assert.deepEqual(await lastSteps(), [true, true]);
   engineDown = true;
   const silent = await ask();
   assert.equal(silent.status, 200);

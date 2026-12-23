@@ -77,6 +77,7 @@ function draft(ref: string, saved_at: string, creatives: Json[], channel = 'meta
 
 const RECORDS: Json[] = [
   { schema_version: '1.0', client_id: COMPANY, run_id: 'run_spring', offer_revision: 1, offer_name: 'Spring offer' },
+  { schema_version: '1.0', client_id: COMPANY, run_id: 'run_spring', kind: 'binding', channel: 'meta', ad_account_id: 'account_1' },
   draft('draft_live', '2026-12-01T10:00:00Z', [creative('cr_1', 'Bloom\nthis spring')]),
   draft('draft_later', '2026-12-02T10:00:00Z', [creative('cr_1', 'Bloom again'), creative('cr_2', 'Second ad', false)], 'tiktok'),
   stored('plai_launch', 'launch_1', { draft_ref: 'draft_live', platform_status: 'live' }),
@@ -121,8 +122,10 @@ test('HOME: the production ads route answers this company\'s ads from the engine
     const asked = JSON.parse(String(calls[0].init.body)) as Json;
     assert.equal(asked.op, 'records');
     assert.equal(asked.company_id, COMPANY, 'the company comes from the session, never the address');
+    assert.ok((asked.kinds as string[]).includes('binding'), 'the linked ad accounts are read too');
 
-    const { ads } = (await response.json()) as { ads: AdView[] };
+    const { ads, unlinked_platforms } = (await response.json()) as { ads: AdView[]; unlinked_platforms: string[] };
+    assert.deepEqual(unlinked_platforms, ['Google Search', 'YouTube', 'TikTok']);
     assert.deepEqual(ads, [
       {
         ad_id: 'cr_1',

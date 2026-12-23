@@ -1,6 +1,6 @@
 import { getAuthDeps } from '../../../lib/auth/server';
 import type { SessionVerifier } from '../../../lib/auth/issuer';
-import { authenticateRequest, jsonResponse } from '../../../lib/auth/http';
+import { jsonResponse, requireSession } from '../../../lib/auth/http';
 import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
 import {
   adsForCompany,
@@ -37,10 +37,8 @@ export function makeAdsRoute(getDeps: () => AdsRouteDeps | null) {
         503,
       );
     }
-    const found = await authenticateRequest(request, deps.verifier, { allowCookie: !frame });
-    if (!found.ok) {
-      return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
-    }
+    const found = await requireSession(request, deps.verifier, { allowCookie: !frame });
+    if (!found.ok) return found.response;
     try {
       const stored = await deps.source.listCompanyAds(found.claims.company_id, {
         userId: found.claims.owner_id,

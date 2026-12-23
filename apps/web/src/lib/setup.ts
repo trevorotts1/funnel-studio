@@ -16,6 +16,7 @@ import {
   type Look,
   type MenuWidth,
 } from '../components/ui/tokens';
+import { apiFetch } from './auth/client';
 import { ID_PATTERN } from './contract/common';
 import {
   LINK_TOOLS_STRIP_KEY,
@@ -337,17 +338,19 @@ export type PrefsPatch = {
   look?: Look;
   menu_width?: MenuWidth;
   dismissed_tips?: string[];
+  report_read?: true;
 };
 
 export type PrefsPatchResult =
   | { ok: true; patch: PrefsPatch }
   | { ok: false; message: string };
 
-// Settings changes only these three preferences. Any other field — a provider,
+// Settings changes only these three preferences; report_read is the setup step a
+// report card marks when this person has it on the screen. Any other field — a provider,
 // a secret or a bill among them — is refused before anything is written.
 export function parsePrefsPatch(raw: unknown): PrefsPatchResult {
   if (!isRecord(raw)) return { ok: false, message: 'Send a JSON object.' };
-  const allowed = ['look', 'menu_width', 'dismissed_tips'];
+  const allowed = ['look', 'menu_width', 'dismissed_tips', 'report_read'];
   for (const key of Object.keys(raw)) {
     if (allowed.includes(key)) continue;
     if (key === 'company_id' || key === 'user_id') {
@@ -379,7 +382,11 @@ export function parsePrefsPatch(raw: unknown): PrefsPatchResult {
     }
     patch.dismissed_tips = tips;
   }
-  if (patch.look === undefined && patch.menu_width === undefined && patch.dismissed_tips === undefined) {
+  if ('report_read' in raw) {
+    if (raw.report_read !== true) return { ok: false, message: 'report_read can only be true.' };
+    patch.report_read = true;
+  }
+  if (Object.keys(patch).length === 0) {
     return { ok: false, message: 'Send a preference to change.' };
   }
   return { ok: true, patch };
@@ -482,7 +489,7 @@ function setupRequest(method: string, body?: unknown): RequestInit {
 
 export type SetupAnswer = { setup: SetupProgress | null; prefs: ScreenPrefs };
 
-export async function fetchSetupAndPrefs(fetchImpl: SetupFetch = fetch): Promise<SetupAnswer> {
+export async function fetchSetupAndPrefs(fetchImpl: SetupFetch = apiFetch): Promise<SetupAnswer> {
   const response = await fetchImpl(SETUP_ROUTE, setupRequest('GET'));
   const data = await readAnswer(response);
   if (!response.ok || !data || data.ok !== true) throw answerError(response, data, 'Setup progress could not be loaded.');
@@ -496,7 +503,7 @@ export async function fetchSetupAndPrefs(fetchImpl: SetupFetch = fetch): Promise
   return { setup, prefs };
 }
 
-export async function saveScreenPrefs(patch: PrefsPatch, fetchImpl: SetupFetch = fetch): Promise<ScreenPrefs> {
+export async function saveScreenPrefs(patch: PrefsPatch, fetchImpl: SetupFetch = apiFetch): Promise<ScreenPrefs> {
   const parsed = parsePrefsPatch(patch);
   if (!parsed.ok) throw new Error(parsed.message);
   const response = await fetchImpl(SETUP_ROUTE, setupRequest('PATCH', parsed.patch));
@@ -504,6 +511,16 @@ export async function saveScreenPrefs(patch: PrefsPatch, fetchImpl: SetupFetch =
   if (!response.ok || !data || data.ok !== true) throw answerError(response, data, 'Your preferences could not be saved.');
   if (!isRecord(data.prefs)) throw new Error('Your preferences could not be saved.');
   return normalizeScreenPrefs(data.prefs);
+}
+
+let reportRead: Promise<unknown> | null = null;
+
+// A report card is on this person's screen: setup step 8. Saved once a page
+// load; a failed save is tried again by the next report card.
+export function markReportRead(): void {
+  reportRead ??= saveScreenPrefs({ report_read: true }).catch(() => {
+    reportRead = null;
+  });
 }
 
 export function isSafeId(value: unknown): value is string {

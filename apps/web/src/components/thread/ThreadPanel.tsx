@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import {
   agentParagraphsForTurn,
@@ -20,6 +21,7 @@ import {
   type UndoRevisionView,
 } from './view';
 import { ThreadApprovals } from '../approvals/ThreadApprovals';
+import { PUT_IN_BOX_EVENT, putInBox } from '../../lib/box';
 import type { ApprovalDecider, ApprovalRecord, ApprovalViewer, MessageSender } from '../../lib/cards';
 
 // F75 — the conversation, drawn once for both places: full width in the
@@ -417,7 +419,21 @@ export function ThreadPanel({
     }
   }
 
-  if (variant === 'docked' && folded) {
+  // Folded away, the box is not on the screen: words for it open the agent first.
+  const hidesBox = variant === 'docked' && folded;
+  useEffect(() => {
+    if (!hidesBox) return;
+    function open(event: Event) {
+      if (event.defaultPrevented) return;
+      flushSync(() => setFolded(false));
+      putInBox((event as CustomEvent).detail);
+      event.preventDefault();
+    }
+    window.addEventListener(PUT_IN_BOX_EVENT, open);
+    return () => window.removeEventListener(PUT_IN_BOX_EVENT, open);
+  }, [hidesBox]);
+
+  if (hidesBox) {
     return (
       <div className="fs-thread fs-thread-docked" data-variant="docked">
         <style>{THREAD_CSS}</style>

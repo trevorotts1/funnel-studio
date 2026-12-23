@@ -2,13 +2,15 @@
 
 import * as React from 'react';
 import { useState } from 'react';
+import { putInBox as putInScreenBox } from '../../lib/box';
 import { Button, EmptyState, LoadingCard } from '../ui/primitives';
 import { useIdea, type IdeaView } from './model';
 import { MORE_CSS } from './styles';
 
 // S11 — Ideas (our design): the engine's next-best-change recommendations, each
 // with its reason. The button puts the idea's words into the host's box
-// (F74/F75 through on_use_idea) and sends nothing by itself.
+// (F74/F75 through on_use_idea; left out, the box on the screen) and sends
+// nothing by itself.
 
 export type IdeasScreenProps = {
   ideas?: readonly IdeaView[];
@@ -16,7 +18,7 @@ export type IdeasScreenProps = {
   on_use_idea?: (words: string) => void;
 };
 
-export function IdeasScreen({ ideas = [], loading = false, on_use_idea }: IdeasScreenProps) {
+export function IdeasScreen({ ideas = [], loading = false, on_use_idea = putInScreenBox }: IdeasScreenProps) {
   const [notice, setNotice] = useState('');
 
   function putInBox(idea: IdeaView) {

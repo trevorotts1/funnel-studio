@@ -160,18 +160,21 @@ function makeHarness(over: { named?: string[] } = {}) {
     owner_id: OWNER_A,
     role: 'owner',
     expires_at: isoSeconds(T0 + 3_600_000),
+    app_on: true,
   });
   companyVerifier.add(TOKEN_OWNER_B, {
     company_id: COMPANY_B,
     owner_id: OWNER_B,
     role: 'owner',
     expires_at: isoSeconds(T0 + 3_600_000),
+    app_on: true,
   });
   companyVerifier.add(TOKEN_MEMBER_A, {
     company_id: COMPANY_A,
     owner_id: 'a0000000-0000-4000-8000-000000000002',
     role: 'member',
     expires_at: isoSeconds(T0 + 3_600_000),
+    app_on: true,
   });
   return {
     store,

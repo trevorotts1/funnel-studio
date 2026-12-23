@@ -209,7 +209,7 @@ class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>();
 
   register(token: string, companyId: string, ownerId: string, role: 'owner' | 'member' = 'owner'): void {
-    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2027-01-01T00:00:00Z' });
+    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2027-01-01T00:00:00Z', app_on: true });
   }
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -904,7 +904,7 @@ test('F91-A5: every caller check refuses a missing or invalid session, and only 
   };
   assert.deepEqual(await resolvePageCaller({ headerToken: TOKEN_A, cookieToken: null }, { verifier: brokenVerifier }), { state: 'refused' });
   const badClaims: { verify: SessionVerifier['verify'] } = {
-    verify: async () => ({ ok: true, claims: { company_id: 'not a valid id!', owner_id: USER_A, role: 'owner', expires_at: NOW } }),
+    verify: async () => ({ ok: true, claims: { company_id: 'not a valid id!', owner_id: USER_A, role: 'owner', expires_at: NOW, app_on: true } }),
   };
   assert.deepEqual(await resolvePageCaller({ headerToken: TOKEN_A, cookieToken: null }, { verifier: badClaims }), { state: 'refused' });
 

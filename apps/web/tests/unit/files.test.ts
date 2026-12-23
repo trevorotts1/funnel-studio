@@ -105,6 +105,7 @@ class StandInVerifier implements SessionVerifier {
       owner_id: ownerId,
       role,
       expires_at: new Date(T0 + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      app_on: true,
     });
   }
 

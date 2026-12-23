@@ -119,8 +119,8 @@ const VIEWS: AdView[] = adsForCompany([SPRING, WINTER, VIDEO, OTHER_COMPANY], 'c
 
 class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>([
-    [TOKEN_A, { company_id: 'company_demo_a', owner_id: 'owner_demo_a', role: 'owner', expires_at: '2026-12-23T13:00:00Z' }],
-    [TOKEN_B, { company_id: 'company_demo_b', owner_id: 'owner_demo_b', role: 'owner', expires_at: '2026-12-23T13:00:00Z' }],
+    [TOKEN_A, { company_id: 'company_demo_a', owner_id: 'owner_demo_a', role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true }],
+    [TOKEN_B, { company_id: 'company_demo_b', owner_id: 'owner_demo_b', role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true }],
   ]);
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
