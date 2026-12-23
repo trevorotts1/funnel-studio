@@ -84,9 +84,10 @@ export function HealthView({ model }: { model: HealthPageModel }) {
       </section>
 
       <section className="fs-health-section" aria-label="Today's spend">
-        <h2 className="fs-health-h2">Today's use (spend drivers)</h2>
+        <h2 className="fs-health-h2">Today's spend</h2>
         <p className="fs-health-muted">
-          Dollar cost stays on the Vercel and Supabase bills. These are the uses today's limits count.
+          Today's use is the spend this app drives: jobs, builder minutes and pictures. Dollar amounts stay on the
+          Vercel and Supabase bills.
         </p>
         <ul className="fs-health-list">
           {snapshot.companies.map((company) => (
