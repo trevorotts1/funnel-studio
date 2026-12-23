@@ -1,0 +1,27 @@
+{
+  "checked_at": "2026-12-22T14:30:00Z",
+  "model_connections": [
+    {
+      "connection_id": "conn_model_1",
+      "connection_name": "Example router",
+      "kind": "9router_style",
+      "healthy": true,
+      "chosen": true,
+      "last_passed_at": "2026-12-22T14:20:00Z"
+    },
+    {
+      "connection_id": "conn_model_2",
+      "connection_name": "Example provider",
+      "kind": "provider_style",
+      "healthy": false,
+      "chosen": false,
+      "last_passed_at": null
+    }
+  ],
+  "convert_and_flow": {
+    "state": "linked",
+    "last_worked_at": "2026-12-22T14:10:00Z",
+    "note": null
+  },
+  "browser": { "lane": "cloud_browser" }
+}
