@@ -392,7 +392,7 @@ test('F65-A2: the setup pill links to the setup screen only when its part is fol
   const pillTag = unfolded.match(/<span[^>]*class="fs-pill"[^>]*>/)?.[0] ?? '';
   assert.ok(pillTag.length > 0, 'unfolded setup pill is a plain label');
   assert.ok(pillTag.includes('style="cursor:default"'), 'plain label has no pointer cursor');
-  assert.ok(!unfolded.includes('href="/settings"'));
+  assert.ok(!hasPillLink(unfolded, '/settings'), 'an unfolded setup pill is not a link');
 
   const setupPart: ScreenPart = { piece: 'F91', screen: 'S1', slot: 'setup-pill', path: '/settings', label: 'Setup' };
   const foldedParts: ScreenPart[] = [...PARTS, setupPart];
@@ -415,7 +415,7 @@ test('F65-A2: the setup pill links to the setup screen only when its part is fol
     },
   });
   assert.ok(slotted.includes('fs-setup-pill'), 'the folded part through its slot still wins');
-  assert.ok(!slotted.includes('href="/settings"'));
+  assert.ok(!hasPillLink(slotted, '/settings'), 'a slotted setup pill is not a link');
 });
 
 // ---------------------------------------------------------------------------
