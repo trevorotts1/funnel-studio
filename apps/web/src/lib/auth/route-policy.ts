@@ -31,6 +31,17 @@ export function requiresPageSession(pathname: string): boolean {
   return !pathname.startsWith('/api/') && !isPublicPagePath(pathname) && !isStaticAssetPath(pathname);
 }
 
+// Only a page that needs a session looks at the session token at all. The
+// framed entry (/embed) and the API routes never read a cookie here.
+export function hasSessionTokenFor(input: {
+  pathname: string;
+  headerToken: string | null;
+  cookieToken: string | null;
+}): boolean {
+  if (!requiresPageSession(input.pathname)) return false;
+  return Boolean((input.headerToken && input.headerToken.trim()) || input.cookieToken);
+}
+
 export type RouteDecision = { kind: 'next' } | { kind: 'redirect'; location: string };
 
 // API routes pass through to their handlers, which check the session first.

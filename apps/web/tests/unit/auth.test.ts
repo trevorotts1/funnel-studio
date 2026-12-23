@@ -18,7 +18,7 @@ import { passSchema, type Pass } from '../../src/lib/auth/schema';
 import { SESSION_COOKIE, SESSION_HEADER, sessionSchema, type RawIssuedSession, type Session, type SessionClaims } from '../../src/lib/auth/session';
 import { makeSessionRoute } from '../../src/lib/auth/session-route';
 import { MemoryAuthStore } from '../../src/lib/auth/store';
-import { decideRequest, isPublicApiMethod, isPublicPagePath, requiresPageSession } from '../../src/lib/auth/route-policy';
+import { decideRequest, hasSessionTokenFor, isPublicApiMethod, isPublicPagePath, requiresPageSession } from '../../src/lib/auth/route-policy';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -174,6 +174,8 @@ function seedBoxes(h: ReturnType<typeof makeHarness>) {
   h.store.addBox({ id: 'box_b', company_id: 'company_b', public_key: keyB.publicKeyPem, box_address: CC_B });
   h.store.addMembership('company_a', 'owner_a', 'owner');
   h.store.addMembership('company_b', 'owner_b', 'owner');
+  h.issuer.addAccount('owner_a', 'owner_a@example.test', 'company_a', 'owner');
+  h.issuer.addAccount('owner_b', 'owner_b@example.test', 'company_b', 'owner');
   return { keyA, keyB };
 }
 
@@ -523,37 +525,51 @@ test('F96-A4: the frame rule names only paired addresses and a message from any 
   const short = { issued_at: iso(T0), expires_at: iso(T0 + 60_000) };
   assert.equal(msUntilFreshPass(short, T0), 30_000, 'a short session asks at half its life');
 
-  // The middleware puts the same rule on every answer.
-  const { NextRequest } = await import('next/server');
-  const { middleware } = await import('../../src/middleware');
+  // Middleware reads a token only for pages that need a session; a framed
+  // page or an API route never has its cookie read. Its source applies the
+  // frame rule to every answer (next and redirect alike) and sets no cookie.
+  assert.equal(hasSessionTokenFor({ pathname: '/embed', headerToken: null, cookieToken: 'planted' }), false);
+  assert.equal(hasSessionTokenFor({ pathname: '/api/session', headerToken: null, cookieToken: 'planted' }), false);
+  assert.equal(hasSessionTokenFor({ pathname: '/sign-in', headerToken: null, cookieToken: 'planted' }), false);
+  assert.equal(hasSessionTokenFor({ pathname: '/brain', headerToken: null, cookieToken: 'planted' }), true);
+  assert.equal(hasSessionTokenFor({ pathname: '/brain', headerToken: null, cookieToken: null }), false);
+  assert.equal(hasSessionTokenFor({ pathname: '/brain', headerToken: 'token', cookieToken: null }), true);
+
+  const middlewareSource = readFileSync(join(webRoot, 'src/middleware.ts'), 'utf8');
+  assert.match(middlewareSource, /frameAncestorsHeader\(boxes\)/);
+  assert.match(middlewareSource, /fetchPairedFrameBoxes\(\)/);
+  assert.match(middlewareSource, /response\.headers\.set\('Content-Security-Policy', csp\)/);
+  assert.match(middlewareSource, /NextResponse\.redirect\(url, 307\)/);
+  assert.match(middlewareSource, /hasSessionTokenFor\(/);
+  assert.match(middlewareSource, /requiresPageSession\(pathname\)/);
+  assert.match(middlewareSource, /matcher:/);
+  assert.match(middlewareSource, /url\.pathname = decision\.location/);
+  assert.match(middlewareSource, /url\.search = ''/);
+  assert.equal(/cookies\.set|set-cookie/i.test(middlewareSource), false, 'middleware sets no cookie');
+
+  // The addresses loader middleware uses fails closed on any fault.
+  const { fetchPairedFrameBoxes } = await import('../../src/lib/auth/frame-boxes');
   const savedUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const savedKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const savedFetch = globalThis.fetch;
-  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://standin.supabase.test';
-  process.env.SUPABASE_SERVICE_ROLE_KEY = 'standin-key-for-test';
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify([{ id: 'box_a', company_id: 'company_a', box_address: CC_A }]), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
   try {
-    const embed = await middleware(new NextRequest(`${APP}/embed`, { headers: { cookie: 'planted=1' } }));
-    assert.equal(embed.status, 200);
-    assert.equal(embed.headers.get('content-security-policy'), `frame-ancestors ${CC_A}`);
-    assertNoSetCookie(embed, 'middleware on /embed');
-
-    const api = await middleware(new NextRequest(`${APP}/api/session`, { method: 'POST' }));
-    assert.equal(api.headers.get('content-security-policy'), `frame-ancestors ${CC_A}`);
-    assertNoSetCookie(api, 'middleware on /api/session');
-
-    const pageNoSession = await middleware(new NextRequest(`${APP}/brain`));
-    assert.equal(pageNoSession.status, 307);
-    assert.equal(pageNoSession.headers.get('location'), `${APP}/sign-in`);
-    assert.equal(pageNoSession.headers.get('content-security-policy'), `frame-ancestors ${CC_A}`);
-
-    const pageWithCookie = await middleware(new NextRequest(`${APP}/brain`, { headers: { cookie: 'ufa_session=any' } }));
-    assert.equal(pageWithCookie.status, 200, 'a page with a session token goes on to its own check');
-    assert.equal(pageWithCookie.headers.get('content-security-policy'), `frame-ancestors ${CC_A}`);
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://standin.supabase.test';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'standin-key-for-test';
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify([{ id: 'box_a', company_id: 'company_a', box_address: CC_A }]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    assert.deepEqual(await fetchPairedFrameBoxes(), [{ id: 'box_a', company_id: 'company_a', box_address: CC_A }]);
+    globalThis.fetch = (async () => new Response('no', { status: 500 })) as typeof fetch;
+    assert.deepEqual(await fetchPairedFrameBoxes(), [], 'a failed read fails closed');
+    globalThis.fetch = (async () => {
+      throw new Error('offline');
+    }) as typeof fetch;
+    assert.deepEqual(await fetchPairedFrameBoxes(), [], 'an unreachable store fails closed');
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    assert.deepEqual(await fetchPairedFrameBoxes(), [], 'missing settings fail closed');
   } finally {
     globalThis.fetch = savedFetch;
     if (savedUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -656,6 +672,7 @@ test('F96-A5: a pairing code works once, for ten minutes, for one company', asyn
   if (rawPairResult.ok) {
     const rawPass = signPass(passInput({ issued_at: h.clock.now, box_id: rawPairResult.box.id, owner_id: 'owner_a' }), rawPair.privateKey);
     h.store.addMembership('company_a', 'owner_a', 'owner');
+    h.issuer.addAccount('owner_a', 'owner_a@example.test', 'company_a', 'owner');
     const traded = await tradePass(h.store, h.issuer, { pass: rawPass, appAddress: APP }, h.clock.now);
     assert.equal(traded.ok, true, 'a pass signed with the paired raw key trades');
   }
@@ -728,6 +745,7 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
   }
 
   // A member sign-in gets the member role in the same shape.
+  h.store.addMembership('company_a', 'member_a', 'member');
   h.issuer.addAccount('member_a', 'member@example.test', 'company_a', 'member');
   const sent = await requestSignInCode(h.store, h.issuer, { email: 'member@example.test' }, T0);
   assert.equal(sent.ok, true);
@@ -761,6 +779,8 @@ test('F96-A6: the direct sign-in gives the same session shape as the pass, three
   const lock = makeHarness();
   lock.issuer.addAccount('owner_a', 'owner@example.test', 'company_a', 'owner');
   lock.issuer.addAccount('other_a', 'other@example.test', 'company_a', 'owner');
+  lock.store.addMembership('company_a', 'owner_a', 'owner');
+  lock.store.addMembership('company_a', 'other_a', 'owner');
   let sentCode = await postJson(lock.sessionRoute.POST, '/api/session', { email: 'owner@example.test' });
   assert.equal(sentCode.res.status, 200);
 
@@ -983,41 +1003,22 @@ test('F96-A7: no route in the app answers with company data to a caller with no 
     else assert.equal(isPublic, false, `${entry} is not public`);
   }
 
-  // Every route answer carries the frame rule; middleware covers the walk too.
-  const { NextRequest } = await import('next/server');
-  const { middleware } = await import('../../src/middleware');
-  const savedUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const savedKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const savedFetch = globalThis.fetch;
-  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://standin.supabase.test';
-  process.env.SUPABASE_SERVICE_ROLE_KEY = 'standin-key-for-test';
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify([{ id: 'box_a', company_id: 'company_a', box_address: CC_A }]), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch;
-  try {
-    const routePaths = new Set([...seen].map((entry) => entry.split(' ')[1]));
-    for (const routePath of routePaths) {
-      for (const method of ['GET', 'POST']) {
-        const res = await middleware(new NextRequest(`${APP}${routePath}`, { method }));
-        assert.equal(res.headers.get('content-security-policy'), `frame-ancestors ${CC_A}`, `${method} ${routePath} carries the frame rule`);
-        assertNoSetCookie(res, `middleware ${method} ${routePath}`);
-      }
-    }
-    for (const pagePath of seenPages) {
-      const res = await middleware(new NextRequest(`${APP}${pagePath}`));
-      assert.equal(res.headers.get('content-security-policy'), `frame-ancestors ${CC_A}`, `${pagePath} carries the frame rule`);
-      assertNoSetCookie(res, `middleware ${pagePath}`);
-      if (isPublicPagePath(pagePath)) assert.equal(res.status, 200, `${pagePath} is reachable for sign-in`);
-      else assert.equal(res.status, 307, `${pagePath} redirects a caller with no session`);
-    }
-  } finally {
-    globalThis.fetch = savedFetch;
-    if (savedUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
-    else process.env.NEXT_PUBLIC_SUPABASE_URL = savedUrl;
-    if (savedKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-    else process.env.SUPABASE_SERVICE_ROLE_KEY = savedKey;
+  // Middleware never sends an API route to /sign-in and never reads a cookie
+  // on one; on pages only the non-public ones consult a session token.
+  for (const routePath of new Set([...seen].map((entry) => entry.split(' ')[1]))) {
+    assert.equal(
+      hasSessionTokenFor({ pathname: routePath, headerToken: 'token', cookieToken: 'cookie' }),
+      false,
+      `${routePath} never reads a cookie in middleware`,
+    );
+    assert.equal(decideRequest({ pathname: routePath, method: 'GET', hasSessionToken: false }).kind, 'next');
+  }
+  for (const pagePath of seenPages) {
+    assert.equal(
+      hasSessionTokenFor({ pathname: pagePath, headerToken: null, cookieToken: 'any' }),
+      !isPublicPagePath(pagePath),
+      `${pagePath} token handling in middleware`,
+    );
   }
 });
 

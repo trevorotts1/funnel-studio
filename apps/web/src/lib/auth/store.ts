@@ -86,7 +86,14 @@ export class MemoryAuthStore implements AuthStore {
   memberships: MembershipRow[] = [];
   guards = new Map<string, SignInGuard>();
 
-  addBox(input: { company_id: string; public_key: string; box_address: string; id?: string; revoked_at?: string | null }): PairedBoxRow {
+  addBox(input: {
+    company_id: string;
+    public_key: string;
+    box_address: string;
+    id?: string;
+    paired_at?: string;
+    revoked_at?: string | null;
+  }): PairedBoxRow {
     const row: PairedBoxRow = {
       id: input.id ?? `box_${randomUUID()}`,
       company_id: input.company_id,

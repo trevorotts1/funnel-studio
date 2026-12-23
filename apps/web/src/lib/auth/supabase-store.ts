@@ -178,6 +178,8 @@ export class SupabaseAuthStore implements AuthStore {
 
   // The guard lives in Supabase's server-owned app_metadata, so it survives a
   // restart and is shared by every server instance without a new table.
+  // shortcut: finds a user by paging auth.users; add an indexed guard table if
+  // the user count grows large enough for a page scan to matter.
   async readSignInGuard(email: string): Promise<SignInGuard> {
     const user = await this.findUserByEmail(email);
     if (!user) return { ...EMPTY_GUARD, codes_sent: [] };

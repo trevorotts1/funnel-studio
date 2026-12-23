@@ -1,12 +1,13 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { frameAncestorsHeader } from './lib/auth/frame';
 import { fetchPairedFrameBoxes } from './lib/auth/frame-boxes';
-import { decideRequest, isPublicPagePath, isStaticAssetPath } from './lib/auth/route-policy';
+import { decideRequest, hasSessionTokenFor, requiresPageSession } from './lib/auth/route-policy';
 import { SESSION_COOKIE, SESSION_HEADER } from './lib/auth/session-constants';
 
 // The frame rule on every answer names only paired Command Center addresses
 // (F96-A4). A page outside the public set and without a session token is sent
-// to /sign-in. Framed endpoints (/embed and the pass trade) never read a cookie.
+// to /sign-in. Framed endpoints (/embed, /api/session pass trade) never read a
+// cookie: the token check runs only on pages that need a session.
 
 export async function middleware(request: NextRequest): Promise<NextResponse> {
   const boxes = await fetchPairedFrameBoxes();
@@ -14,13 +15,14 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname;
   const method = request.method.toUpperCase();
 
-  let hasSessionToken = false;
-  const pageNeedsSession =
-    !pathname.startsWith('/api/') && !isPublicPagePath(pathname) && !isStaticAssetPath(pathname);
-  if (pageNeedsSession) {
-    const headerToken = request.headers.get(SESSION_HEADER);
-    hasSessionToken = Boolean((headerToken && headerToken.trim()) || request.cookies.get(SESSION_COOKIE)?.value);
-  }
+  const pageNeedsSession = requiresPageSession(pathname);
+  const hasSessionToken = pageNeedsSession
+    ? hasSessionTokenFor({
+        pathname,
+        headerToken: request.headers.get(SESSION_HEADER),
+        cookieToken: request.cookies.get(SESSION_COOKIE)?.value ?? null,
+      })
+    : false;
 
   const decision = decideRequest({ pathname, method, hasSessionToken });
   let response: NextResponse;
