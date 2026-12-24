@@ -378,7 +378,7 @@ class CloudApprovalsModule:
                 failure_code=failure, retry="never", recovery_action=recovery,
             )
         self._emit(command, record)
-        plan = record["request"]["plan"]  # the owner's own words: this line is a step the owner reads
+        plan = record["request"]["plan"]  # plain words, not the action's name: the owner reads this line as a step
         if record["status"] == "approved":
             line, status = f"The owner has already said yes: {plan}", "approved"
         else:
