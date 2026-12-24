@@ -7,8 +7,20 @@ import { ConversationScreenHost } from './conversation-host';
 
 export const dynamic = 'force-dynamic';
 
-export default async function ConversationPage({ params }: { params: Promise<{ chatId: string }> }) {
+export default async function ConversationPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ chatId: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { chatId } = await params;
+  const { picture } = (await searchParams) ?? {}; // a picture line of the changes bar names it (pictureHref)
   const decoded = decodeURIComponent(chatId);
-  return <ConversationScreenHost chatId={decoded === 'new' ? null : decoded} />;
+  return (
+    <ConversationScreenHost
+      chatId={decoded === 'new' ? null : decoded}
+      picture={typeof picture === 'string' && picture.length > 0 ? picture : null}
+    />
+  );
 }

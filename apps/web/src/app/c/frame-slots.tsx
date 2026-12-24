@@ -111,7 +111,9 @@ export function makeThreadSlots(): ThreadSlots {
     ),
     cards: (props) => <ThreadCards {...props} />,
     questionCard: (props) => <QuestionCard chat_id={props.chat_id} question_id={props.question_id} />,
-    changesBar: (props) => <ChangesBar chat_id={props.chat_id} page_ref={props.page_ref} />,
+    changesBar: (props) => (
+      <ChangesBar chat_id={props.chat_id} page_ref={props.page_ref} refresh_key={props.refresh_key} />
+    ),
     pageChip: (props) => <PageChip page_ref={props.page_ref} />,
   };
 }
