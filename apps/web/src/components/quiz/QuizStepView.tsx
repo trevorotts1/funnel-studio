@@ -16,7 +16,8 @@ import {
   Tablet,
   Trash2,
 } from 'lucide-react';
-import { BLOCK_KIND_LABELS } from '../../lib/contract/blocks';
+import { BLOCK_KIND_LABELS, type BlockMap } from '../../lib/contract/blocks';
+import type { EditorCommand } from '../../lib/edit';
 import {
   ASK_PUBLISH_LABEL,
   BACK_LABEL,
@@ -60,7 +61,8 @@ import {
   initialQuizState,
   openBlockMap,
   openPageRef,
-  outgoingConnections,
+  previewConnections,
+  previewMap,
   placeholderProblems,
   previewChoiceLabel,
   previewCurrentBox,
@@ -72,15 +74,17 @@ import {
   safeHttpsUrl,
   safeInternalHref,
   sendStepCommand,
+  sendFrameCommand,
   sendWordChange,
   stepForBox,
   wordRowsForOpen,
   type QuizDeps,
+  type QuizAnswers,
   type QuizDraftInfo,
   type QuizAction,
   type QuizHistoryEntry,
   type QuizMap,
-  type QuizMapConnection,
+  type PreviewConnection,
   type QuizOpenItem,
   type QuizRunCommand,
   type QuizState,
@@ -97,6 +101,12 @@ export type EditorFrameSlotProps = {
   quiz_id: string;
 };
 
+// What makes the open step's words editable in the frame; Preview mode gives none.
+export type EditorFrameEdit = {
+  block_map: BlockMap | null;
+  run_command: (command: unknown) => Promise<unknown>;
+};
+
 export type MapViewSlotProps = {
   target: { target_kind: 'quiz' | 'page_set' | 'campaign'; target_id: string };
 };
@@ -107,6 +117,7 @@ export type QuizStepViewProps = {
   initial_map?: QuizMap | null;
   initial_draft?: QuizDraftInfo;
   initial_history?: QuizHistoryEntry[];
+  answers?: QuizAnswers | null;
   previews?: Record<string, string> | null;
   initial_state?: QuizStateInit;
   campaign_run_id?: string | null;
@@ -116,8 +127,9 @@ export type QuizStepViewProps = {
   phone?: boolean;
   now_ms?: number;
   run_command?: QuizRunCommand;
-  editor_frame?: (props: EditorFrameSlotProps) => ReactNode;
-  map_view?: (props: MapViewSlotProps) => ReactNode;
+  editor_frame?: (props: EditorFrameSlotProps, edit?: EditorFrameEdit) => ReactNode;
+  map_view?: (props: MapViewSlotProps, open_step: (step_id: string) => void) => ReactNode;
+  on_changed?: () => void; // the engine took a change, so what the host read is old
   on_discard?: () => Promise<unknown> | unknown;
   navigate?: (href: string) => void;
 };
@@ -471,6 +483,7 @@ export function QuizStepView({
   initial_map = null,
   initial_draft,
   initial_history,
+  answers = null,
   previews = null,
   initial_state,
   campaign_run_id = null,
@@ -482,6 +495,7 @@ export function QuizStepView({
   run_command,
   editor_frame,
   map_view,
+  on_changed,
   on_discard,
   navigate,
 }: QuizStepViewProps) {
@@ -490,6 +504,7 @@ export function QuizStepView({
     {
       steps: initial_steps,
       map: initial_map,
+      answers,
       draft: initial_draft,
       history: initial_history,
       ...initial_state,
@@ -514,6 +529,10 @@ export function QuizStepView({
   const placeholderReasons = placeholderProblems({ steps, draft: state.draft, previews });
   const campaignHref = safeInternalHref(campaign_href) ?? safeHttpsUrl(campaign_href);
   const convertFlowHref = quiz_installed ? safeHttpsUrl(convert_and_flow_url) : null;
+  React.useEffect(() => {
+    if (answers !== state.answers) dispatch({ type: 'set_answers', answers });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only newly given answers are taken in
+  }, [answers]);
 
   if (!steps) {
     return (
@@ -546,6 +565,7 @@ export function QuizStepView({
         draft: outcome.draft,
         history_entry: outcome.history_entry,
       });
+      on_changed?.();
     } else {
       dispatch({ type: 'command_failed', message: outcome.message });
     }
@@ -565,10 +585,30 @@ export function QuizStepView({
         draft: outcome.draft,
         history_entry: outcome.history_entry,
       });
+      on_changed?.();
     } else {
       setWordDrafts((current) => ({ ...current, [row.block.block_id]: row.display }));
       dispatch({ type: 'command_failed', message: outcome.message });
     }
+  }
+
+  async function runFrameCommand(command: unknown) {
+    if (state.save_state === 'saving') return { state: 'refused', message: 'The last change is still being saved.' };
+    dispatch({ type: 'command_start' });
+    const outcome = await sendFrameCommand(quizSteps, state.open, command as EditorCommand, state.draft, deps);
+    if (!outcome.ok) {
+      dispatch({ type: 'command_failed', message: outcome.message });
+      return { state: 'refused', message: outcome.message };
+    }
+    dispatch({
+      type: 'command_done',
+      steps: outcome.steps,
+      open: outcome.open,
+      draft: outcome.draft,
+      history_entry: outcome.history_entry,
+    });
+    on_changed?.();
+    return { state: 'done', details: { revision: outcome.steps.revision } };
   }
 
   async function discardChanges() {
@@ -612,11 +652,12 @@ export function QuizStepView({
 
   const openIsFrame = state.open.kind === 'frame';
   const items = quizCardItems(quizSteps);
-  const currentBox = previewCurrentBox(state.preview, state.map);
-  const previewStep = stepForBox(quizSteps, state.map, currentBox?.box_id ?? null);
-  const atEnd = previewIsEnd(quizSteps, state.map, currentBox?.box_id ?? null);
-  const endName = atEnd ? previewEndName(quizSteps, state.map, currentBox?.box_id ?? null) : '';
-  const previewOutgoing = currentBox && state.map ? outgoingConnections(state.map, currentBox.box_id) : [];
+  const walkMap = previewMap(state);
+  const currentBox = previewCurrentBox(state.preview, walkMap);
+  const previewStep = stepForBox(quizSteps, walkMap, currentBox?.box_id ?? null);
+  const atEnd = previewIsEnd(quizSteps, walkMap, currentBox?.box_id ?? null);
+  const endName = atEnd ? previewEndName(quizSteps, walkMap, currentBox?.box_id ?? null) : '';
+  const previewOutgoing = previewConnections(state);
   const canGoBack = state.preview.path.length > 1;
   const previewPageRef = previewStep?.preview_page ?? currentBox?.box_id ?? '';
 
@@ -808,7 +849,7 @@ export function QuizStepView({
           {state.mode === 'map' ? (
             <div id={`fs-slot-${MAP_VIEW_SLOT}`} data-slot={MAP_VIEW_SLOT} className="fs-quiz-slot">
               {map_view ? (
-                map_view({ target: previewTarget(quiz_id) })
+                map_view({ target: previewTarget(quiz_id) }, (step_id) => changeOpen({ kind: 'step', step_id }))
               ) : (
                 <p className="fs-quiz-slot-empty" data-slot-placeholder={MAP_VIEW_SLOT}>
                   {NO_MAP_NOTE}
@@ -880,7 +921,7 @@ export function QuizStepView({
                     {previewOutgoing.length === 0 ? (
                       <p className="fs-quiz-words-note">This step has no way forward.</p>
                     ) : (
-                      previewOutgoing.map((connection: QuizMapConnection, index: number) => (
+                      previewOutgoing.map((connection: PreviewConnection, index: number) => (
                         <button
                           key={`${connection.from_box_id}-${connection.to_box_id}-${index}`}
                           type="button"
@@ -908,11 +949,10 @@ export function QuizStepView({
             >
               <div id={`fs-slot-${EDITOR_FRAME_SLOT}`} data-slot={EDITOR_FRAME_SLOT} className="fs-quiz-slot">
                 {editor_frame && openPage ? (
-                  editor_frame({
-                    page_ref: openPage,
-                    revision: quizSteps.revision,
-                    quiz_id,
-                  })
+                  editor_frame(
+                    { page_ref: openPage, revision: quizSteps.revision, quiz_id },
+                    { block_map: openBlockMapNow, run_command: runFrameCommand },
+                  )
                 ) : (
                   <p className="fs-quiz-slot-empty" data-slot-placeholder={EDITOR_FRAME_SLOT}>
                     {SLOT_MISSING_EDITOR}

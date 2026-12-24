@@ -43,8 +43,10 @@ import {
   askPublishCommand,
   askToPublish,
   blockWords,
+  previewConnections,
+  previewMap,
+  sendFrameCommand,
   buildWordChangeCommand,
-  commandBlockId,
   commandRefusal,
   extractQuizMap,
   extractQuizSteps,
@@ -229,9 +231,10 @@ function fakeStepEngine(
     const details: Record<string, unknown> = {
       revision: nextRevision,
       description,
-      offered: kind !== 'add',
+      // F72's own shape (quizview.py, _commit)
+      publish_blocked: kind === 'add',
       placeholder_words:
-        kind === 'add' ? ['question 2 still carries placeholder words marked \'to be written\''] : [],
+        kind === 'add' ? [{ step_id: 'q1', field: 'question', option_id: null, words: 'To be written: new question' }] : [],
     };
     if (options.withPayload) details.quiz_steps = next;
     return { state: 'done', observed_at: OBSERVED, details };
@@ -454,7 +457,7 @@ test('F84-A2: add, move up, move down and remove each send exactly one F72 comma
   if (removed.ok) {
     assert.deepEqual(removed.steps.steps.map((step) => step.step_id), ['step_2']);
     assert.equal(removed.steps.steps[0].step_number, 1);
-    assert.equal(removed.steps.steps[0].step_name, 'Question 1');
+    assert.equal(removed.steps.steps[0].step_name, 'Question two', 'a step keeps its own words');
     assert.deepEqual(removed.open, { kind: 'frame' }, 'removing the open step goes to the frame row');
   }
 
@@ -636,11 +639,10 @@ test('F84-A3: a word change on a step sends one quiz.change_text and appears in 
   assert.ok(html.includes('value="Question one"'));
   assert.ok(html.includes('data-block-id="step_1:heading"'));
 
-  // A frame word change names the frame block; a fixture-style id gets its prefix.
+  // A block is named exactly as F72's block map names it.
   const frameBlock = steps.frame.block_map.blocks[0];
   const frameCommand = buildWordChangeCommand(
     steps,
-    { kind: 'frame' },
     { ...frameBlock, block_id: 'frame_heading' },
     previews['quiz_demo_1:frame'],
     'Opening frame',
@@ -648,13 +650,11 @@ test('F84-A3: a word change on a step sends one quiz.change_text and appears in 
   assert.deepEqual(frameCommand.input, {
     page: 'quiz_demo_1',
     revision: 2,
-    block_id: 'frame:frame_heading',
+    block_id: 'frame_heading',
     offset: 4,
     old_words: 'Frame',
     new_words: 'Opening frame',
   });
-  assert.equal(commandBlockId({ kind: 'step', step_id: 'step_1' }, 'heading'), 'step_1:heading');
-  assert.equal(commandBlockId({ kind: 'frame' }, 'frame:frame_heading'), 'frame:frame_heading');
 
   // A refused word change keeps the old words and history; markup is never sent.
   const reason = 'The new words carry markup; a word change never alters a tag.';
@@ -702,9 +702,9 @@ test('F84-A3: a word change on a step sends one quiz.change_text and appears in 
   if (refreshed.ok) assert.equal(refreshed.steps.revision, 3);
 
   // Unchanged words and a non-text block send nothing.
-  assert.throws(() => buildWordChangeCommand(steps, open, heading, 'Question one', previews['quiz_demo_1:step_1']));
+  assert.throws(() => buildWordChangeCommand(steps, heading, 'Question one', previews['quiz_demo_1:step_1']));
   const pictureBlock = { block_id: 'step_1:picture', kind: 'picture' as const, parent_id: null, start: 0, end: 9 };
-  assert.throws(() => buildWordChangeCommand(steps, open, pictureBlock, previews['quiz_demo_1:step_1'], 'New words'));
+  assert.throws(() => buildWordChangeCommand(steps, pictureBlock, previews['quiz_demo_1:step_1'], 'New words'));
   assert.equal(previewChoiceLabel('Answer: Yes'), 'Yes');
   assert.equal(previewChoiceLabel('Always'), 'Always');
   const noWordsHtml = renderView({ quiz_id: 'quiz_demo_1', initial_steps: steps });
@@ -1687,4 +1687,97 @@ test('ICC-4 repair: a mounted quiz host adopts the fetched steps and still draws
     if (savedActEnvironment === undefined) delete globals.IS_REACT_ACT_ENVIRONMENT;
     else globals.IS_REACT_ACT_ENVIRONMENT = savedActEnvironment;
   }
+});
+
+// ---------------------------------------------------------------------------
+// Recorded answers of the engine itself (F72 and F70).
+// ---------------------------------------------------------------------------
+
+const engine = JSON.parse(readFileSync(new URL('../fixtures/engine/quiz.json', import.meta.url), 'utf8'));
+const ENGINE_QUIZ = 'run-a:quiz';
+
+test('F84-A1: after the engine adds a step the column shows its id, its words and the kept names', async () => {
+  const outcome = await sendStepCommand('add', engine.before.steps, { kind: 'step', step_id: 'q1' }, {}, {
+    run_command: () => engine.add,
+  });
+  assert.ok(outcome.ok);
+  const column = (steps: QuizSteps) => steps.steps.map((step) => [step.step_number, step.step_id, step.step_name]);
+  assert.deepEqual(column(outcome.steps), column(engine.after_add.steps));
+});
+
+test('F84-A5: the engine names its placeholder words and the publish ask is not sent', async () => {
+  const outcome = await sendStepCommand('add', engine.before.steps, { kind: 'step', step_id: 'q1' }, {}, {
+    run_command: () => engine.add,
+  });
+  assert.ok(outcome.ok);
+  assert.equal(outcome.draft.offered, false);
+  assert.equal(outcome.draft.placeholder_words?.length, 3, 'the question and its two answers');
+  const sent: unknown[] = [];
+  const asked = await askToPublish({ steps: outcome.steps, draft: outcome.draft }, { run_command: (command) => sent.push(command) });
+  assert.equal(asked.ok, false);
+  assert.deepEqual(sent, []);
+});
+
+test('F84-A3: words change under the block id the engine gave, from the words editor and from a click in the frame', async () => {
+  assert.equal(engine.word_bad.state, 'refused', 'the engine refuses a block id with the step put before it');
+  assert.equal(engine.word.state, 'done');
+  const steps: QuizSteps = engine.after_add.steps;
+  const block = steps.steps[0].block_map.blocks.find((item) => item.block_id === 'q1_heading_2');
+  assert.ok(block);
+  const words = 'Which sounds most like you?';
+  const html = `${' '.repeat(block.start)}<h2>${words}</h2>`.padEnd(block.end);
+  const typed = buildWordChangeCommand(steps, block, html, 'Who are you?');
+  assert.equal(typed.input.block_id, 'q1_heading_2');
+
+  const sent: unknown[] = [];
+  const deps = { run_command: (command: unknown) => (sent.push(command), engine.word) };
+  const open = { kind: 'step', step_id: 'q1' } as const;
+  const click = { action: 'page.change_text', inputs: { offset: typed.input.offset, old_text: words, new_text: 'Who are you?' } };
+  const outcome = await sendFrameCommand(steps, open, click, {}, deps);
+  assert.ok(outcome.ok);
+  assert.equal(outcome.steps.revision, 3);
+  assert.deepEqual(sent, [typed], 'both send the same command');
+  const style = await sendFrameCommand(steps, open, { ...click, action: 'page.set_style' }, {}, deps);
+  assert.equal(style.ok, false);
+  assert.equal(sent.length, 1, 'a style is not sent to a quiz step');
+});
+
+test('F84-A4: every row of answers ends in Preview where the engine says it ends', () => {
+  const { record, steps, map } = engine.after_add;
+  const data = storedQuizFromRows({ quizId: ENGINE_QUIZ, recordRows: [record], eventRows: [], companyId: 'client-a' });
+  const answers = data?.initial_answers ?? null;
+  assert.ok(answers);
+  const ends: Record<string, string> = { solo: 'audience:solo', creators: 'audience:creators', default: 'default:main' };
+  assert.equal(record.body.answer_paths.length, 24);
+  for (const row of record.body.answer_paths) {
+    let state = initialQuizState({ steps, map, answers, mode: 'preview' });
+    for (const answer of row.answers) {
+      const connection = previewConnections(state).find((item) => item.answer === answer);
+      assert.ok(connection, `${answer} can be chosen`);
+      state = quizReducer(state, { type: 'preview_choose', connection });
+    }
+    const box = previewCurrentBox(state.preview, previewMap(state))?.box_id ?? null;
+    assert.equal(box, ends[row.result], `${row.answers} ends at ${row.result}`);
+    assert.equal(previewIsEnd(steps, previewMap(state), box), true);
+  }
+  const first = initialQuizState({ steps, map, answers, mode: 'preview' });
+  assert.deepEqual(previewConnections(first).map((item) => item.label), ['Answer: I work alone', 'Answer: I make videos']);
+
+  // After a change the old answers are not walked; the newly read ones are.
+  const changed = { ...steps, revision: 3 };
+  let state = initialQuizState({ steps: changed, map, answers });
+  assert.deepEqual(previewConnections(state), []);
+  state = quizReducer(state, { type: 'set_answers', answers: { ...answers, revision: 3 } });
+  assert.equal(previewConnections(state).length, 2);
+});
+
+test('F84-A3: the stored history notes of the quiz page are its history, at the draft revisions', () => {
+  const read = (noteRows: unknown[], companyId = 'client-a') =>
+    storedQuizFromRows({ quizId: ENGINE_QUIZ, recordRows: [{ ...engine.after_add.record, client_id: companyId }], eventRows: [], noteRows, companyId });
+  assert.deepEqual(read(engine.notes)?.initial_history, [
+    { revision: 2, at: engine.notes[0].body.at, by: 'owner_chat', description: engine.notes[0].body.description },
+  ], 'page revision 3 made quiz revision 2; page revision 4 came after this draft');
+  assert.deepEqual(read(engine.notes, 'client-b')?.initial_history, [], 'notes of another company are not shown');
+  const other = { ...engine.notes[0], record_id: 'run-a:solo:A:r3' };
+  assert.deepEqual(read([other])?.initial_history, [], 'notes of another page are not shown');
 });

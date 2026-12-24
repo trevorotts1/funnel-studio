@@ -19,9 +19,12 @@ export default async function PageEditorRoute({
   params: Promise<{ campaign: string; page: string }>;
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { campaign, page } = await params;
+  const parts = await params;
+  const campaign = decodeURIComponent(parts.campaign);
+  const page = decodeURIComponent(parts.page);
   const query = (await searchParams) ?? {};
   const rawRevision = Array.isArray(query.revision) ? query.revision[0] : query.revision;
   const revision = parseRevisionParam(rawRevision);
-  return <EditorHost campaign={campaign} page={page} revision={revision} />;
+  // Another page or version starts with nothing of the last one's history or saved mark.
+  return <EditorHost key={`${campaign}:${page}`} campaign={campaign} page={page} revision={revision} />;
 }
