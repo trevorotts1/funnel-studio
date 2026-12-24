@@ -19,6 +19,7 @@ for path in (str(REPO_ROOT), str(TESTS_DIR)):
         sys.path.insert(0, path)
 
 from engine import fetch_pack as fp  # noqa: E402
+from engine.host.toolbox.pack import SKILLS  # noqa: E402
 import standin_pack  # noqa: E402
 
 SKILL_ROOTS = {
@@ -79,9 +80,9 @@ class FetchPackMixin(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="f95-fetch-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def good_pack(self, name: str = "good") -> dict:
+    def good_pack(self, name: str = "good", files=None) -> dict:
         out = self.tmp / name
-        info = standin_pack.write_standin_pack(out)
+        info = standin_pack.write_standin_pack(out, files=files)
         pin = standin_pack.write_pin(self.tmp / f"{name}.pin.json", info)
         return {"info": info, "pin": pin, "dir": out}
 
@@ -275,7 +276,11 @@ class TestTheAppsBuildFetchesThePack(FetchPackMixin):
     """scripts/prepare-engine.mjs as Vercel runs it, with only GitHub's API address replaced."""
 
     def build(self, tag: str, **settings) -> tuple:
-        made = self.good_pack()
+        files = standin_pack.standin_files()
+        for spec in SKILLS.values():  # the build lists the packed skills, so the stand-in holds each one's checked files
+            for rel in (spec["version_file"], *spec["entry_points"]):
+                files[f"{spec['folder']}/{rel}"] = (b"1\n" if rel.endswith((".txt", ".py")) else b"#!/bin/sh\n", "100644")
+        made = self.good_pack(files=files)
         github = _PlayedGitHub(Path(made["info"]["archive"]).read_bytes(), tag, Path(made["info"]["archive"]).name, "read-only")
         self.addCleanup(github.close)
         root = self.tmp / "checkout"
@@ -297,6 +302,8 @@ class TestTheAppsBuildFetchesThePack(FetchPackMixin):
                 done, skill, asked = self.build(tag, UFA_PACK_TOKEN="read-only")
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertTrue(skill.is_file())
+                listed = json.loads((skill.parents[2] / "skills.json").read_text(encoding="utf-8"))
+                self.assertEqual([row["skill"] for row in listed], [spec["folder"] for spec in SKILLS.values()])
                 self.assertEqual(asked[-1], ("/signed-file", None), "the key never reaches the file host")
                 self.assertNotIn("read-only", done.stdout + done.stderr)
                 shutil.rmtree(self.tmp / "checkout")
