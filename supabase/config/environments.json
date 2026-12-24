@@ -25,6 +25,7 @@
     "UFA_PAGE_WORKER_WRITER_ROUTE": "the page job, inside its sandbox",
     "UFA_PAGE_WORKER_CHECKER_ROUTE": "the page job, inside its sandbox",
     "UFA_PAGE_WORKER_AUTHOR_SESSION": "the page job, inside its sandbox",
+    "SKILL71_REVIEWER_MODEL": "the page job, inside its sandbox, when one model both writes and reviews",
     "UFA_SKILL71_ROOT": "the page job, inside its sandbox; empty means the pack's own Skill 71",
     "SKILL71_ROOT": "the page job, inside its sandbox; empty means the pack's own Skill 71"
   },
