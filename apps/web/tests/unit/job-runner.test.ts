@@ -16,6 +16,7 @@ import {
   createJob,
   easternDay,
   keeperRun,
+  REASON_DATABASE_BUSY,
   requestJobStop,
   resumeWaitingJob,
   type InMemoryJobStore,
@@ -23,6 +24,7 @@ import {
   type JobRow,
 } from '../../src/lib/jobs';
 import type { SandboxCreateParams, SandboxLike } from '../../src/lib/sandbox';
+import { SupabaseDoorStore } from '../../src/lib/doors';
 import { createSessionThreadDeps, sendOwnerMessage } from '../../src/lib/thread';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -53,6 +55,7 @@ class StandInDatabase {
   tables: Record<string, Row[]> = {};
   rpcs: Array<{ fn: string; args: Row }> = [];
   jobLogin: string | null = JOB_LOGIN;
+  jobLoginError: Row = { message: 'planted-database-words' };
   secrets: Record<string, string> = {
     [`${A}|MODEL_A`]: MODEL_KEY,
     [`${B}|MODEL_B`]: OTHER_KEY,
@@ -67,7 +70,7 @@ class StandInDatabase {
 
   async rpc(fn: string, args: Row) {
     this.rpcs.push({ fn, args });
-    if (fn === 'app_open_job_login') return { data: this.jobLogin, error: this.jobLogin ? null : { message: 'planted-database-words' } };
+    if (fn === 'app_open_job_login') return { data: this.jobLogin, error: this.jobLogin ? null : this.jobLoginError };
     const name = args.p_name ?? args.p_secret_name;
     return { data: this.secrets[`${args.p_company_id}|${name}`] ?? null, error: null };
   }
@@ -96,7 +99,8 @@ class StandInDatabase {
         return query;
       },
       update: (values: Row) => ((patch = values), query),
-      eq: (column: string, value: unknown) => (tests.push((row) => row[column] === value), query),
+      // Also PostgREST's paths into a JSON column, such as state->outcome->>approval_id.
+      eq: (column: string, value: unknown) => (tests.push((row) => column.split(/->>?/).reduce<any>((at, key) => at?.[key], row) === value), query),
       is: (column: string, value: unknown) => (tests.push((row) => (row[column] ?? null) === value), query),
       in: (column: string, values: unknown[]) => (tests.push((row) => values.includes(row[column])), query),
       order: (column: string, how: { ascending?: boolean } = {}) => ((sort = { column, ascending: how.ascending !== false }), query),
@@ -174,7 +178,7 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as Row;
     calls.push({ url: String(url), authorization: new Headers(init.headers).get('authorization'), body });
-    const given = answer(body);
+    const given = await answer(body);
     return given instanceof Response ? given : Response.json(given);
   }) as unknown as typeof fetch;
   const makeRunner = () =>
@@ -282,25 +286,126 @@ test('a queued turn goes to the engine once with its chat, its model and its key
   for (const secret of [MODEL_KEY, OTHER_KEY, ENGINE_SECRET]) assert.ok(!stored.includes(secret), 'no secret in a job row');
 });
 
-test('a turn that asks for an approval waits, and is over once the owner has decided', async () => {
-  const waiting = { state: 'waiting', waiting_on: 'approval', reason: "Waiting for the owner's yes to page.publish.", approval_id: 'approval_1' };
-  const h = harness(() => waiting);
-  h.db.tables.approvals.push(
-    { company_id: B, approval_id: 'approval_1', status: 'approved' },
-    { company_id: A, approval_id: 'approval_1', status: 'pending' },
-  );
+const APPROVAL = {
+  approval_id: 'approval_1', location_id: 'loc_1', run_id: RUN, publish_detail: null,
+  request: {
+    kind: 'plan_build', action: 'campaign.build', object: { kind: 'campaign', id: RUN }, plan: 'Build it.',
+    audience: 'Solo owners', amount: null, expires_at: '2026-12-24T18:00:00Z', undo: 'Nothing has gone live.',
+  },
+};
+const UNDECIDED = { ...APPROVAL, status: 'pending', decided_by: null, decided_at: null, decided_in: null };
+const YES = { status: 'approved', decided_by: { kind: 'owner', id: OWNER }, decided_at: T, decided_in: 'app' };
+
+// The engine as the conductor keeps it: a turn that stopped answers its stored
+// ending again, until the owner's decision takes that ending off.
+function engineThatAsks(whileItWorks: (state: Row, approvals: Row[]) => void = () => undefined) {
+  const h: ReturnType<typeof harness> = harness((body) => {
+    if (body.op !== 'turn') return { records: [] };
+    const kept = h.db.tables.turn_states.find((row) => row.company_id === body.company_id);
+    if (kept) return kept.state.outcome ?? { state: 'done' };
+    const outcome = { state: 'waiting', waiting_on: 'approval', reason: "Waiting for the owner's yes to campaign.build.", approval_id: 'approval_1' };
+    const result = { state: 'done', details: { approval_id: 'approval_1', status: 'pending' } };
+    const row: Row = {
+      company_id: A, state_key: `${A}:turn:${TURN_2}`,
+      state: { turn_id: TURN_2, steps: [{ call_id: 'c1', name: 'approval.ask', arguments: {}, result }], done: true, outcome },
+    };
+    h.db.tables.turn_states.push(row);
+    whileItWorks(row, h.db.tables.approvals);
+    return outcome;
+  });
+  h.db.tables.turn_states = [];
+  h.db.tables.approvals = [{ company_id: B, ...APPROVAL, ...YES }, { company_id: A, ...UNDECIDED }];
+  return h;
+}
+const turnCalls = (h: ReturnType<typeof harness>) => h.calls.filter((call) => call.body.op === 'turn').length;
+
+test('a turn that asks for an approval waits, and the keeper takes it up again once the owner has decided', async () => {
+  const h = engineThatAsks();
   const job = await queueTurn(h.jobs);
   await h.keep(false);
+  await h.keep(false);
   const waited = await h.jobs.getJob(job.job_id);
-  assert.equal(waited?.state, 'waiting');
-  assert.equal(waited?.waiting_on, 'approval');
-  assert.equal(waited?.reason, waiting.reason);
+  assert.deepEqual([waited?.state, waited?.waiting_on, waited?.attempts], ['waiting', 'approval', 1], "company B's yes is not this one");
+  assert.equal(waited?.reason, "Waiting for the owner's yes to campaign.build.");
   assert.equal(h.db.tables.chats[0].state, 'waiting');
 
-  h.db.tables.approvals[1].status = 'approved';
-  await resumeWaitingJob(h.jobs, job.job_id, A, h.now());
+  // The yes is saved, and the door fell over before it woke anything.
+  Object.assign(h.db.tables.approvals[1], YES);
   await h.keep(false);
   assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal(turnCalls(h), 2);
+  assert.equal(h.db.tables.turn_states[0].state.steps[0].result.details.status, 'approved', 'the agent hears the answer');
+  await h.keep(false);
+  assert.equal((await h.jobs.listJobs({ kind: 'light' })).length, 1, 'what the yes allows is queued once');
+  assert.equal(turnCalls(h), 2);
+});
+
+test('a decision made before the job is saved as waiting still wakes the turn, whichever of the two is stored first', async () => {
+  for (const heardAlready of [false, true]) {
+    const h = engineThatAsks((row, approvals) => {
+      Object.assign(approvals[1], YES);
+      if (heardAlready) Object.assign(row.state, { done: false, outcome: null });
+    });
+    const job = await queueTurn(h.jobs);
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, 'waiting');
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+    assert.equal(turnCalls(h), 2);
+    assert.equal((await h.jobs.listJobs({ kind: 'light' })).length, 1);
+  }
+});
+
+test('the door finds the question a turn stopped at, with its choices, until it is answered', async () => {
+  const h = harness(() => ({ state: 'waiting', waiting_on: 'owner', reason: 'Which class?', question_id: 'q_1', choices: ['Morning', 'Evening'] }));
+  await queueTurn(h.jobs);
+  await h.keep(false);
+  // The door reads the same row in the database.
+  h.db.tables.jobs = (await h.jobs.listJobs()).map((job) => ({ ...job, id: job.job_id, sort_seq: 1 }));
+  const door = new SupabaseDoorStore(h.db as unknown as SupabaseClient);
+  assert.deepEqual(await door.getWaitingQuestion(A, CHAT), { question_id: 'q_1', choices: ['Morning', 'Evening'] });
+  assert.equal(await door.getWaitingQuestion(B, CHAT), null);
+  await door.clearWaitingQuestion(B, CHAT);
+  assert.equal(h.db.tables.jobs[0].state, 'waiting', 'another company ends nothing here');
+  await door.clearWaitingQuestion(A, CHAT);
+  assert.deepEqual([h.db.tables.jobs[0].state, h.db.tables.jobs[0].waiting_on], ['done', null]);
+  assert.equal(await door.getWaitingQuestion(A, CHAT), null, 'answered once');
+});
+
+test('a turn that outlives its keeper call is not started again while the engine may still work on it', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const h = harness(() => new Promise(() => undefined)); // the engine is still working when the call ends
+  const job = await queueTurn(h.jobs);
+  const settle = async () => {
+    for (let turn = 0; turn < 50; turn += 1) await new Promise((done) => setImmediate(done));
+  };
+  const beat = async () => {
+    h.later(30_000);
+    t.mock.timers.tick(30_000);
+    await settle();
+  };
+  const runner = h.makeRunner();
+  assert.ok(runner);
+  h.later(450_000); // the turn is one of the last this call starts
+  void keeperRun({ store: h.jobs, runner, timedEngine: false, now: h.now });
+  await settle();
+  assert.equal(h.calls.length, 1);
+  const lease = async () => Date.parse((await h.jobs.getJob(job.job_id))?.lease_expires_at ?? '') - h.now().getTime();
+
+  await beat();
+  assert.equal(await lease(), 90_000, 'in the middle of a call a stopped keeper is noticed soon');
+  for (let at = 480; at < 780; at += 30) await beat();
+  t.mock.timers.reset(); // Vercel ends the call at 800 seconds; nothing beats any more
+  t.mock.timers.enable({ apis: ['setInterval'] });
+
+  h.later(450_000); // 1,230 seconds: the engine may work until 1,250
+  void h.keep(false); // not awaited: a turn started here would never end
+  await settle();
+  assert.equal(h.calls.length, 1, 'not started a second time');
+  h.later(60_000);
+  void h.keep(false);
+  await settle();
+  assert.equal(h.calls.length, 2, 'taken up again once the engine is surely over');
 });
 
 test('an answer to a question starts the next turn and ends the turn that asked', async () => {
@@ -636,6 +741,43 @@ test('a job whose own database login cannot be made fails before a sandbox start
   await h.keep(false);
   assert.equal((await h.jobs.getJob(broken.job_id))?.state, 'failed');
   assert.deepEqual(h.db.rpcs.at(-1), { fn: 'app_close_job_logins', args: { p_role: JOB_LOGIN } });
+});
+
+test('a page job that finds the database busy waits for the next keeper, and is counted once however often it waits', async () => {
+  const h = harness(() => ({}));
+  h.db.jobLogin = null;
+  const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
+  const later = await queue(h.jobs, 'heavy', 'heavy_2', { command: ['python3'] }, { run_id: RUN });
+  const keep = async (jobs: number, sandboxSeconds: number | null = null) => {
+    const runner = h.makeRunner();
+    assert.ok(runner);
+    const dailyCaps = () => ({ jobs, sandbox_seconds: sandboxSeconds });
+    return keeperRun({ store: h.jobs, runner, timedEngine: false, now: h.now, dailyCaps });
+  };
+  for (const error of [
+    { code: 'P0001', message: 'the tables of the job logins are busy' },
+    { code: '55P03', message: 'canceling statement due to lock timeout' },
+    { code: '57014', message: 'canceling statement due to statement timeout' },
+  ]) {
+    h.db.jobLoginError = error;
+    const { started } = await keep(1); // the daily limit is this one job
+    assert.deepEqual(started.map((row) => [row.job_id, row.state]), [[job.job_id, 'queued']], 'it is tried, and nothing overtakes it');
+    const waits = await h.jobs.getJob(job.job_id);
+    assert.deepEqual([waits?.state, waits?.reason, waits?.lease_expires_at], ['queued', REASON_DATABASE_BUSY, null]);
+    const used = await h.jobs.getDailyUsage(A, easternDay(NOW));
+    assert.deepEqual([used.jobs_started, used.sandbox_seconds], [1, 0]);
+  }
+  assert.equal(h.sandboxes.length, 0);
+  assert.equal(h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret').length, 0, 'no sign-in is read for a job that cannot start');
+
+  h.db.jobLogin = JOB_LOGIN;
+  assert.equal((await keep(1, 0)).started.length, 0, 'the sandbox time limit still holds');
+  assert.equal((await h.jobs.getJob(job.job_id))?.reason, REASON_DATABASE_BUSY, 'and does not make it count again');
+  await keep(1);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal(h.sandboxes.length, 1);
+  assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).jobs_started, 1);
+  assert.equal((await h.jobs.getJob(later.job_id))?.state, 'queued', 'another job is over the limit as ever');
 });
 
 test('a heavy job with no Convert & Flow link waits for the sign-in, and starts one sandbox once it is linked', async () => {

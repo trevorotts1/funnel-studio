@@ -122,6 +122,7 @@ export const DEFAULT_LEASE_SECONDS = 90;
 export const REASON_FIRST_HEAVY = 'waiting for the first to finish';
 export const REASON_FREE_BUILDER = 'waiting for a free builder';
 export const REASON_PICKED_UP = 'picked up after a restart';
+export const REASON_DATABASE_BUSY = 'waiting for the database, which is busy';
 export const DAILY_LIMIT_LINE = "You have reached today's limit. It resets at midnight Eastern.";
 export const TIMED_ENGINE_PREFIX = 'engine_tick:';
 // The engine's own table (its scheduler's schedule.json) has a check every 15 minutes; its
@@ -151,12 +152,15 @@ export type JobOutcome =
   | { state: 'done'; reason?: string | null }
   | { state: 'stopped'; reason?: string | null }
   | { state: 'failed'; reason: string }
-  | { state: 'waiting'; waiting_on: WaitingOn; reason: string }
+  // payload: what the waiting job must keep about its wait, in place of the job's payload.
+  | { state: 'waiting'; waiting_on: WaitingOn; reason: string; payload?: Record<string, unknown> }
+  | { state: 'queued'; reason: typeof REASON_DATABASE_BUSY } // it could not begin: the next keeper starts it
   | { state: 'running' };
 
 export type JobRunContext = {
   now: () => Date;
-  heartbeat: () => Promise<JobRow>;
+  // A longer lease than usual keeps the job from being started again for that long.
+  heartbeat: (leaseSeconds?: number) => Promise<JobRow>;
   shouldStop: () => Promise<boolean>;
 };
 
@@ -391,6 +395,7 @@ export async function finishJob(
       reason: oneLine(outcome.reason, 'waiting reason'),
       lease_expires_at: null,
       updated_at: at,
+      ...(outcome.payload ? { payload: checkPayload(outcome.payload) } : {}),
     });
   }
   if (outcome.state === 'failed') {
@@ -583,7 +588,8 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
   const day = easternDay(clock());
 
   const markWaiting = async (job: JobRow, reason: string): Promise<void> => {
-    if (job.reason !== reason) {
+    // A job that found the database busy keeps saying so: its start is counted already.
+    if (job.reason !== reason && job.reason !== REASON_DATABASE_BUSY) {
       const at = utcSeconds(clock());
       const updated = await store.transition(
         job.job_id,
@@ -595,7 +601,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     result.waiting.push({ job_id: job.job_id, company_id: job.company_id, reason });
   };
 
-  const dailyCapReached = async (companyId: string, kind: JobKind): Promise<boolean> => {
+  const dailyCapReached = async (companyId: string, kind: JobKind, counted: boolean): Promise<boolean> => {
     let caps = capsCache.get(companyId);
     if (caps === undefined) {
       caps = deps.dailyCaps ? await deps.dailyCaps(companyId) : null;
@@ -607,7 +613,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       usage = await store.getDailyUsage(companyId, day);
       usageCache.set(companyId, usage);
     }
-    if (caps.jobs != null && usage.jobs_started >= caps.jobs) return true;
+    if (!counted && caps.jobs != null && usage.jobs_started >= caps.jobs) return true;
     if (kind === 'heavy' && caps.sandbox_seconds != null && usage.sandbox_seconds >= caps.sandbox_seconds) return true;
     return false;
   };
@@ -631,7 +637,8 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
 
     // The app's own timed work uses up none of the owner's daily jobs and does not stop at their limit.
     const timed = isTimedEngineJob(job);
-    if (!timed && (await dailyCapReached(job.company_id, job.kind))) {
+    const counted = job.reason === REASON_DATABASE_BUSY;
+    if (!timed && (await dailyCapReached(job.company_id, job.kind, counted))) {
       await markWaiting(job, DAILY_LIMIT_LINE);
       continue;
     }
@@ -685,7 +692,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       companyHeavy.add(claimed.company_id);
       runningHeavy += 1;
     }
-    if (!timed) {
+    if (!timed && !counted) {
       await store.bumpDailyUsage(claimed.company_id, day, { jobs: 1 });
       const cachedUsage = usageCache.get(claimed.company_id);
       if (cachedUsage) cachedUsage.jobs_started += 1;
@@ -695,8 +702,11 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     try {
       const ctx: JobRunContext = {
         now: () => clock(),
-        heartbeat: async () => {
-          const renewed = await heartbeatJob(store, claimed.job_id, claimed.company_id, claimed.attempts, deps);
+        heartbeat: async (longer = 0) => {
+          const renewed = await heartbeatJob(store, claimed.job_id, claimed.company_id, claimed.attempts, {
+            ...deps,
+            leaseSeconds: Math.max(longer, leaseSeconds),
+          });
           if (!renewed) throw new Error('The job lease was lost.');
           return renewed;
         },
@@ -715,7 +725,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       }
       if (claimed.kind === 'heavy' && finalState !== 'running') {
         runningHeavy = Math.max(0, runningHeavy - 1);
-        if (finalState !== 'waiting') companyHeavy.delete(claimed.company_id);
+        if (finalState !== 'waiting' && finalState !== 'queued') companyHeavy.delete(claimed.company_id);
       }
       result.started.push({ job_id: claimed.job_id, kind: claimed.kind, state: finalState });
     } catch (error) {

@@ -15,6 +15,7 @@ import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 
 import * as adminRoute from '../../src/app/admin/actions/[...action]/route';
 import AdminPage from '../../src/app/admin/page';
+import HealthPage from '../../src/app/health/page';
 import * as chatsRoute from '../../src/app/api/chats/route';
 import * as sessionRoute from '../../src/app/api/session/route';
 import { SecondStepForm, SignInForm } from '../../src/app/sign-in/sign-in-form';
@@ -224,14 +225,17 @@ async function action(headers: Record<string, string>, method: 'GET' | 'POST', p
 }
 
 // The real page, with the request Next.js would hand it.
-async function adminPage(headers: Record<string, string>): Promise<string> {
+async function drawPage(route: string, Page: () => Promise<unknown>, headers: Record<string, string>): Promise<string> {
   const list = new Headers(headers);
   const store = { type: 'request', phase: 'render', headers: list, cookies: new RequestCookies(list) };
-  const page = await workAsyncStorage.run({ route: '/admin' } as never, () =>
-    workUnitAsyncStorage.run(store as never, () => AdminPage()),
+  const page = await workAsyncStorage.run({ route } as never, () =>
+    workUnitAsyncStorage.run(store as never, () => Page()),
   );
   return renderToStaticMarkup(page as ReactElement);
 }
+
+const adminPage = (headers: Record<string, string>) => drawPage('/admin', AdminPage, headers);
+const healthPage = (headers: Record<string, string>) => drawPage('/health', HealthPage, headers);
 
 const WINDOW = '22222222-2222-4222-8222-222222222222';
 const EVERY_ACTION: Array<['GET' | 'POST', string, object?]> = [
@@ -365,6 +369,27 @@ test('ADMINDOOR: a framed session is refused on the page and on every action, an
     (await middleware(new NextRequest(`${APP}${path}`, { headers: { cookie } }))).headers.get('content-security-policy');
   assert.equal(await rule('/embed'), 'frame-ancestors https://cc-a.example.com');
   assert.equal(await rule('/admin'), "frame-ancestors 'none'");
+  assert.equal(await rule('/health'), "frame-ancestors 'none'");
+});
+
+test('MOVEIN: a support person without a company opens /health, and nobody else does', async () => {
+  const shut = async (headers: Record<string, string>, who: string) => {
+    const html = await healthPage(headers);
+    assert.match(html, /data-health-state="(signed_out|forbidden)"/, who);
+    assert.equal(html.includes('data-keeper-state'), false, who);
+  };
+  const waiting = (await emailStep('support@example.test')).json.second_step.token;
+  await shut({ cookie: cookieFor(waiting) }, 'before the second step');
+  const cookie = await signIn('support@example.test');
+  assert.match(await healthPage({ cookie }), /data-health-state="ready"[^>]*data-keeper-state=/);
+
+  await shut({}, 'nobody');
+  await shut({ cookie: (await emailStep('owner@example.test')).cookie as string }, 'a client owner');
+  await shut({ cookie: cookieFor(issue(people[2], 'aal2').access_token) }, 'an unnamed account');
+  await shut({ cookie, 'x-fs-frame': '1' }, 'a frame');
+  await shut({ cookie, 'sec-fetch-dest': 'iframe' }, 'a browser frame');
+  process.env.BLACKCEO_SUPPORT_ACCOUNTS = SECOND_SUPPORT;
+  await shut({ cookie }, 'a name taken off the list');
 });
 
 test('ADMINDOOR: a name taken off the list is refused at the next request', async () => {
@@ -386,6 +411,8 @@ test('ADMINDOOR: the frame draws /admin for a person with no company, and never 
   assert.equal(/<nav|Your agent|Sign in to continue/.test(html), false, 'no client menu or agent');
   assert.equal(draw({ frame: true }).includes('Console stand-in'), false);
   assert.equal(draw({ pathname: '/team' }).includes('Console stand-in'), false);
+  assert.ok(draw({ pathname: '/health' }).includes('Console stand-in'));
+  assert.equal(draw({ pathname: '/health', frame: true }).includes('Console stand-in'), false);
 });
 
 test('ADMINDOOR: the second step has a labelled field, a described picture, a key to type, and fits a phone', () => {

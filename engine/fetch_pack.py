@@ -40,6 +40,8 @@ PACK_NAME = "ultimate-funnel-ai"
 PACK_FORMAT = 1
 CHUNK = 1024 * 1024
 TOKEN_ENV = "UFA_PACK_TOKEN"
+GITHUB_API = "https://api.github.com"
+RELEASE_FILE_RE = re.compile(r"^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/([^/]+)$")
 
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -101,10 +103,10 @@ def load_pin(path: Optional[os.PathLike | str] = None) -> Pin:
 
 
 def default_release_urls(pin: Pin, repo: str = DEFAULT_ONBOARDING_REPO) -> List[str]:
-    """The release asset addresses F114 publishes, the tag form first and the commit form second."""
+    """The release asset addresses F114 publishes, the exact commit first: a version's tag can hold an older pack."""
     name = archive_name(pin)
     base = f"https://github.com/{repo}/releases/download"
-    return [f"{base}/ufa-pack-v{pin.version}/{name}", f"{base}/ufa-pack-{pin.commit[:12]}/{name}"]
+    return [f"{base}/ufa-pack-{pin.commit[:12]}/{name}", f"{base}/ufa-pack-v{pin.version}/{name}"]
 
 
 def _sha256_file(path: Path) -> str:
@@ -115,6 +117,26 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _github_request(url: str, token: str, accept: str) -> urllib.request.Request:
+    request = urllib.request.Request(url, headers={"User-Agent": "ufa-fetch-pack/1", "Accept": accept})
+    # Unredirected: GitHub sends the file from another host, which must not get the key and refuses a second sign-in.
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
+def _request_for(source: str, token: Optional[str], timeout: float) -> urllib.request.Request:
+    """The request for one address.  The key goes to GitHub's API only, the one door of a private repository's release."""
+    release = RELEASE_FILE_RE.match(source)
+    if token and release:
+        repo, tag, name = release.groups()
+        listing = _github_request(f"{GITHUB_API}/repos/{repo}/releases/tags/{tag}", token, "application/vnd.github+json")
+        with urllib.request.urlopen(listing, timeout=timeout) as response:
+            source = next(asset["url"] for asset in json.load(response)["assets"] if asset["name"] == name)
+    if token and source.startswith(f"{GITHUB_API}/"):
+        return _github_request(source, token, "application/octet-stream")
+    return urllib.request.Request(source, headers={"User-Agent": "ufa-fetch-pack/1"})
+
+
 def _download_to(source: str, dest_dir: Optional[str], token: Optional[str], timeout: float) -> Path:
     """Copy one local archive or stream one URL into a temporary file.  Returns its path."""
     parsed = urllib.parse.urlparse(source)
@@ -123,11 +145,7 @@ def _download_to(source: str, dest_dir: Optional[str], token: Optional[str], tim
     temp_path = Path(temp_name)
     try:
         if parsed.scheme in ("http", "https"):
-            headers = {"User-Agent": "ufa-fetch-pack/1"}
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-            request = urllib.request.Request(source, headers=headers)
-            with urllib.request.urlopen(request, timeout=timeout) as response, temp_path.open("wb") as out:
+            with urllib.request.urlopen(_request_for(source, token, timeout), timeout=timeout) as response, temp_path.open("wb") as out:
                 shutil.copyfileobj(response, out, CHUNK)
         elif parsed.scheme == "file":
             local = Path(urllib.request.url2pathname(parsed.path))
@@ -139,7 +157,7 @@ def _download_to(source: str, dest_dir: Optional[str], token: Optional[str], tim
                 shutil.copyfileobj(fh, out, CHUNK)
     except Exception as exc:
         temp_path.unlink(missing_ok=True)
-        raise PackError(f"the pack archive {Path(parsed.path).name or 'archive'} could not be fetched: {type(exc).__name__}") from None
+        raise PackError(f"the pack archive {Path(parsed.path).name or 'archive'} could not be fetched: {type(exc).__name__} {getattr(exc, 'code', '')}".rstrip()) from None
     return temp_path
 
 
@@ -163,7 +181,7 @@ def download_archive(pin: Pin, source: Optional[str] = None, *, repo: str = DEFA
                 f"expected sha256 {pin.sha256}, got {actual}; nothing was unpacked"
             )
         return temp_path
-    raise PackError(str(last) if last else f"the pack archive {archive_name(pin)} was not found")
+    raise PackError(f"{last}; see 'The engine pack' in docs/RELEASING.md")
 
 
 def safe_member_name(name: Any) -> str:
