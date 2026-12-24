@@ -13,6 +13,7 @@ import { ThreadSteps } from '../../src/components/steps/ThreadSteps';
 import {
   makeEventsHandlers,
   makeSupabaseEventsStore,
+  type EventsDeps,
   type EventsStore,
   type StoredEventRow,
 } from '../../src/components/steps/events-server';
@@ -175,6 +176,10 @@ class MemoryEventsStore implements EventsStore {
   async linkRun(chatId: string, runId: string): Promise<void> {
     this.linkCalls.push({ chat_id: chatId, run_id: runId });
     this.addLink(chatId, runId);
+  }
+
+  async listTurns() {
+    return [];
   }
 
   async listEvents(): Promise<StoredEventRow[]> {
@@ -354,7 +359,7 @@ function seedStoreB(): MemoryEventsStore {
   return store;
 }
 
-function makeHarness(options: { storeA?: MemoryEventsStore; storeB?: MemoryEventsStore; deps?: boolean } = {}) {
+function makeHarness(options: { storeA?: MemoryEventsStore; storeB?: MemoryEventsStore; deps?: boolean; files?: EventsDeps['files'] } = {}) {
   const storeA = options.storeA ?? seedStoreA();
   const storeB = options.storeB ?? seedStoreB();
   const verifier = new StandInVerifier();
@@ -367,6 +372,7 @@ function makeHarness(options: { storeA?: MemoryEventsStore; storeB?: MemoryEvent
       : {
           verifier,
           storeFor: (session) => (session.companyId === COMPANY_A ? storeA : storeB),
+          files: options.files,
         },
   );
   return { storeA, storeB, verifier, handlers };
@@ -1297,6 +1303,38 @@ test('ANSWERS: the question the engine stores as a named event reaches the quest
   assert.equal(findQuestionCardInEvents(events, 'q_2'), null, "another chat's question stays out");
 });
 
+test("F76-A2: the engine's own steps, which name no turn, count only in the owner turn they were made during", async () => {
+  const db = new FakeSupabase();
+  db.seed('chats', { id: CHAT_ROW_A, company_id: COMPANY_A, title: 'Own chat' });
+  // The first turn is stored within the second the engine stamps on its step.
+  const turns = [
+    ['turn_1', 'owner', '2026-12-23T12:00:00.900Z'],
+    ['turn_1_answer', 'agent', '2026-12-23T12:00:20Z'],
+    ['turn_2', 'owner', '2026-12-23T12:05:00Z'],
+  ];
+  turns.forEach(([id, role, created_at], index) =>
+    db.seed('turns', { id, company_id: COMPANY_A, chat_id: CHAT_ROW_A, seq: index + 1, role, text: 'Words', created_at }));
+  const made: Array<[string, string, StepState]> = [
+    ['s1', '2026-12-23T12:00:00Z', 'now'],
+    ['s2', '2026-12-23T12:00:30Z', 'done'],
+    ['s3', '2026-12-23T12:05:01Z', 'now'],
+  ];
+  made.forEach(([event_id, occurred_at, state], index) => {
+    const step = stepEvent({ event_id, run_id: RUN_LINKED, occurred_at, state, step: 'page.words', line: `Line ${event_id}`, origin: origin(`studio:${CHAT_ROW_A}`) });
+    assert.equal('turn_id' in step, false, "the engine's step contract has no turn");
+    db.seed('events', { client_id: COMPANY_A, event_id, run_id: RUN_LINKED, kind: 'step_event', seq: index + 1, text: JSON.stringify(step) });
+  });
+  const verifier = new StandInVerifier();
+  verifier.register(TOKEN_A, COMPANY_A, USER_A);
+  const { get } = makeEventsHandlers(() => ({ verifier, storeFor: (session) => makeSupabaseEventsStore(db as unknown as SupabaseClient, session) }));
+  const fetchRoute = ((path: string) => get(new Request(`${APP}${path}`, { headers: { [SESSION_HEADER]: TOKEN_A } }))) as typeof fetch;
+  const { events } = await fetchChatEvents({ chat_id: CHAT_ROW_A }, fetchRoute);
+  const first = summarizeSteps(events, `studio:${CHAT_ROW_A}`, 'turn_1');
+  const second = summarizeSteps(events, `studio:${CHAT_ROW_A}`, 'turn_2');
+  assert.deepEqual([first.headline, first.mine.map((step) => step.event_id)], ['Done in 2 steps', ['s1', 's2']]);
+  assert.deepEqual([second.headline, second.mine.map((step) => step.event_id)], ['Working, step 1', ['s3']]);
+});
+
 test('F76 store: company from the verified session, filters on every query, rogue rows refused', async () => {
   const db = new FakeSupabase();
   const stored = asRecord(
@@ -1480,4 +1518,40 @@ test('CHATLIVE: steps that stopped asking show the waiting step once the open ch
       else globals[key] = value;
     }
   }
+});
+
+test('F113: ?run_id= answers every step event of one campaign, any chat, only for its own company', async () => {
+  const h = makeHarness();
+  const ask = async (runId: string, token: string) =>
+    readJson(await h.handlers.get(makeRequest('GET', `${EVENTS_ROUTE}?run_id=${encodeURIComponent(runId)}`, { token })));
+  const mine = (await ask(RUN_LINKED, TOKEN_A)).events as ChatEvent[];
+  // ev_3 has no origin and ev_4 is another chat's: the board shows both. ev_2 is a card.
+  assert.deepEqual(mine.map((event) => event.event_id), ['ev_1', 'ev_3', 'ev_4']);
+  assert.deepEqual((await ask(RUN_LINKED, TOKEN_B)).events, [], 'another company gets nothing');
+  assert.equal((await ask('not a run', TOKEN_A)).refusal, 'bad_request');
+});
+
+test('F113-A1: ?run_id= names the run files that open, only from the company\'s own run folder', async () => {
+  const good = `runs/${COMPANY_A}/${RUN_LINKED}/plan/page-plan.json`;
+  const empty = `runs/${COMPANY_A}/${RUN_LINKED}/ads/empty.json`;
+  const missing = `runs/${COMPANY_A}/${RUN_LINKED}/pictures/missing.json`;
+  const foreign = `runs/${COMPANY_B}/${RUN_LINKED}/plan/page-plan.json`;
+  const storeA = seedStoreA();
+  [good, empty, missing, foreign, 'https://example.com/live'].forEach((result_ref, index) =>
+    storeA.addEvent(20 + index, asRecord(stepEvent({
+      event_id: `ev_result_${index}`, run_id: RUN_LINKED, step: 'pages.plan', state: 'done', line: 'Done.',
+      stage: 'plan', stage_state: 'done', result_ref,
+    }))),
+  );
+  const kept = new Map([
+    [`companies/${COMPANY_A}/runs/${RUN_LINKED}/plan/page-plan.json`, new Uint8Array([1])],
+    [`companies/${COMPANY_A}/runs/${RUN_LINKED}/ads/empty.json`, new Uint8Array()],
+    [`companies/${COMPANY_B}/runs/${RUN_LINKED}/plan/page-plan.json`, new Uint8Array([1])],
+  ]);
+  const ask = async (files?: EventsDeps['files']) =>
+    (await readJson(await makeHarness({ storeA, files }).handlers.get(
+      makeRequest('GET', `${EVENTS_ROUTE}?run_id=${RUN_LINKED}`, { token: TOKEN_A }),
+    ))).open_results;
+  assert.deepEqual(await ask({ get: async (path) => kept.get(path) ?? null }), [good]);
+  assert.deepEqual(await ask(), [], 'with no file store no run file counts as open');
 });

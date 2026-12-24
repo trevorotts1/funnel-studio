@@ -42,6 +42,7 @@ import {
 import {
   emptyThreadView,
   mergeThreadEvents,
+  agentWordsForTurn,
   normalizeThreadEvent,
   type AnswerMarkView,
   type Chat,
@@ -284,6 +285,7 @@ export type TurnRevisionRecord = {
   description: string;
   turn_id: string;
   created_at: string;
+  change_kind?: string; // the engine's own word: an undo or a redo is a step along the page's line, not new work
 };
 
 export interface RevisionSource {
@@ -1038,7 +1040,7 @@ function linkedRunsFor(rows: readonly StoredEngineEvent[], chatId: string, linke
 // The engine's own events and records never name a chat turn (its contract allows
 // no extra field), so what it made belongs to the owner turn it was made during.
 // Engine times are whole seconds, so a turn counts from the start of its second.
-function turnIdAt(turns: readonly TurnRecord[], at: unknown): string | null {
+export function turnIdAt(turns: readonly TurnRecord[], at: unknown): string | null {
   const ms = typeof at === 'string' ? Date.parse(at) : Number.NaN;
   if (!Number.isFinite(ms)) return null;
   let found: TurnRecord | null = null;
@@ -1089,7 +1091,8 @@ function isScreenRead(event: Record<string, unknown>): boolean {
 const PAGE_CARD_STATES: Record<string, string> = { live: 'live', waiting_on_owner: 'waiting_for_yes' };
 
 // The engine's page and quiz cards name their stored record; the card on screen
-// needs that record's name, layout and look.
+// needs that record's name, layout and look. Its audience card also needs to know
+// whether the owner has confirmed the set since.
 async function withRecordPayloads(
   client: SupabaseClient,
   companyId: string,
@@ -1099,6 +1102,9 @@ async function withRecordPayloads(
     if (event.payload !== undefined) return null;
     const page = event.card_kind === 'page' ? enginePageOf(event) : null;
     if (page) return { kind: 'page_revision', id: page.page, revision: page.revision };
+    if (event.card_kind === 'audience_plan' && isRecord(event.record) && typeof event.record.id === 'string') {
+      return { kind: 'audience_set', id: event.record.id, revision: event.record.revision };
+    }
     const record = event.card_kind === 'quiz' && isRecord(event.record) ? event.record : null;
     if (record?.kind !== 'quiz' || typeof record.id !== 'string') return null;
     return { kind: 'quiz', id: record.id, revision: record.revision ?? 'newest' };
@@ -1113,21 +1119,27 @@ async function withRecordPayloads(
     .schema(ENGINE_SCHEMA).from('records')
     .select('client_id, kind, record_id, revision, text')
     .eq('client_id', companyId)
-    .in('kind', ['page_revision', 'quiz'])
+    .in('kind', ['page_revision', 'quiz', 'audience_set'])
     .in('record_id', [...ids])
     .order('revision', { ascending: true });
-  if (error) throw new Error('page and quiz records could not be read');
+  if (error) throw new Error('page, quiz and audience records could not be read');
   const bodies = new Map<string, Record<string, unknown>>();
+  const confirmedAt = new Map<string, number>();
   for (const row of Array.isArray(data) ? data : []) {
-    if (row.client_id !== companyId) throw new Error('page or quiz record belongs to another company');
+    if (row.client_id !== companyId) throw new Error('page, quiz or audience record belongs to another company');
     const envelope: unknown = JSON.parse(row.text);
     if (!isRecord(envelope) || !isRecord(envelope.body)) continue;
     bodies.set(`${row.kind}|${row.record_id}|${row.revision}`, envelope.body);
     bodies.set(`${row.kind}|${row.record_id}|newest`, envelope.body);
+    if (row.kind === 'audience_set' && envelope.body.status === 'confirmed') confirmedAt.set(row.record_id, Number(row.revision));
   }
   return events.map((event) => {
     const record = recordOf(event);
     if (!record) return event;
+    if (record.kind === 'audience_set') {
+      if (!isRecord(event.content)) return event;
+      return { ...event, payload: { ...event.content, confirmed: (confirmedAt.get(record.id) ?? 0) >= Number(record.revision ?? 1) } };
+    }
     const body = bodies.get(`${record.kind}|${record.id}|${record.revision}`) ?? {};
     const isQuiz = record.kind === 'quiz';
     const holder = isQuiz && isRecord(body.design) ? body.design : body;
@@ -1278,7 +1290,7 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
         .order('seq', { ascending: true });
       if (error) throw new Error('page revisions could not be read');
       // When and why a revision was made: the engine's page_history note, else its page card.
-      const madeBy = new Map<string, { at: unknown; description: unknown }>();
+      const madeBy = new Map<string, { at: unknown; description: unknown; change_kind?: unknown }>();
       const otherChats = new Set<string>();
       const originTag = originTagForChat(chatId);
       for (const { event } of rows) {
@@ -1311,7 +1323,7 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
         const note: unknown = JSON.parse(String(raw.text));
         if (!isRecord(note) || !isRecord(note.body)) throw new Error('page history row is malformed');
         const page = String(raw.record_id).replace(/:r\d+$/, '');
-        madeBy.set(`${page}|${note.body.revision}`, { at: note.body.at, description: note.body.description });
+        madeBy.set(`${page}|${note.body.revision}`, note.body as { at: unknown; description: unknown; change_kind?: unknown });
       }
       for (const raw of recordRows) {
         if (!isRecord(raw)) throw new Error('page revision row is malformed');
@@ -1362,6 +1374,7 @@ function makeSupabaseRevisionSource(client: SupabaseClient, store: ThreadStore):
             rawDescription !== null && rawDescription.trim().length > 0 ? rawDescription : `Revision ${revision}`,
           turn_id: turn.data,
           created_at: typeof rawTime === 'string' ? rawTime : '',
+          ...(typeof made?.change_kind === 'string' ? { change_kind: made.change_kind } : {}),
         });
       }
       for (const revision of revisions) {
@@ -1769,6 +1782,7 @@ export type PromotedMessage = {
 
 // F75-A3: when the running turn ends, the oldest queued message becomes one
 // turn and one job, in order. Calling it with a job still active changes nothing.
+// The turn is dated now, not when it was typed: work is filed by time, and until now it was the running turn's.
 export async function promoteQueuedAfterTurn(
   deps: ThreadDeps,
   ctx: ThreadContext,
@@ -1804,7 +1818,7 @@ export async function promoteQueuedAfterTurn(
         request_key: next.request_key,
         edited_from_id: null,
         origin_tag: originTag,
-        created_at: next.created_at,
+        created_at: atRaw,
       });
       turn = inserted.turn;
       insertedCreated = inserted.created;
@@ -1819,7 +1833,7 @@ export async function promoteQueuedAfterTurn(
       request_key: null,
       edited_from_id: null,
       origin_tag: originTag,
-      created_at: next.created_at,
+      created_at: atRaw,
     });
     turn = inserted.turn;
     insertedCreated = inserted.created;
@@ -1870,16 +1884,35 @@ export async function stopTurn(
   const companyId = requireId(ctx.companyId, 'company_id');
   requireId(ctx.userId, 'user_id');
   const id = requireId(chatId, 'chat_id');
-  await requireChat(deps, companyId, id);
+  const chat = await requireChat(deps, companyId, id);
   const jobs = await chatJobs(deps, companyId, id);
   const active = activeTurnJob(jobs);
   if (!active) return { stopped: false, already: false, job: null };
-  if (active.stop_requested) {
-    return { stopped: true, already: true, job: { ...toJobState(active), stop_requested: true } };
-  }
-  const updated = await requestJobStop(deps.jobs, active.job_id, companyId, clockOf(deps)());
+  const already = active.stop_requested;
+  const now = clockOf(deps)();
+  const updated = already ? active : await requestJobStop(deps.jobs, active.job_id, companyId, now);
   if (!updated) throw new ThreadRefusal('job_not_found', 'That job could not be stopped.', 404);
-  return { stopped: true, already: false, job: { ...toJobState(updated), stop_requested: updated.stop_requested } };
+  // The engine stops the campaign's own work and stores the one stopped card; pressing Stop twice queues it once.
+  const runId = active.run_id ?? toChatContract(chat, await deps.store.listLinks(id, companyId)).campaign_run_ids[0];
+  if (runId) {
+    await createJob(
+      deps.jobs,
+      {
+        company_id: companyId,
+        kind: 'light',
+        request_key: `stop_${active.job_id}`,
+        chat_id: id,
+        run_id: runId,
+        payload: {
+          command: { name: 'campaign.stop', input: { run_id: runId } },
+          asked_by: ctx.userId,
+          origin_tag: originTagForChat(id),
+        },
+      },
+      now,
+    );
+  }
+  return { stopped: true, already, job: { ...toJobState(updated), stop_requested: updated.stop_requested } };
 }
 
 // ---------------------------------------------------------------------------
@@ -2030,6 +2063,8 @@ export async function loadThreadView(
     }
   } else if (latest && latest.state === 'failed') {
     notice = latest.reason ?? 'The turn failed.';
+  } else if (latest && latest.state === 'stopped') {
+    notice = 'The agent was stopped.';
   }
 
   // From the waiting job, not the events: a poll reads only new events, and an old question stays among them.
@@ -2081,6 +2116,7 @@ function parseRevision(raw: unknown): TurnRevisionRecord | null {
     description,
     turn_id: turnId.data,
     created_at: createdAt,
+    ...(typeof record.change_kind === 'string' ? { change_kind: record.change_kind } : {}),
   };
 }
 
@@ -2104,30 +2140,46 @@ async function revisionsAfter(
   companyId: string,
   chatId: string,
   turnId: string,
-): Promise<{ target: TurnRecord; revisions: TurnRevisionRecord[] }> {
+): Promise<{ revisions: TurnRevisionRecord[]; newest: Map<string, number> }> {
   const target = await requireTurn(deps, companyId, chatId, turnId);
   const turns = await deps.store.listTurns(chatId, companyId);
   const seqOf = new Map(turns.map((turn) => [turn.id, turn.seq]));
   const raw = deps.revisions ? await deps.revisions.listRevisions(companyId, chatId) : [];
-  const revisions: TurnRevisionRecord[] = [];
+  const found: TurnRevisionRecord[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
     const parsed = parseRevision(item);
     if (!parsed) continue;
-    const seq = seqOf.get(parsed.turn_id);
-    if (seq === undefined || seq <= target.seq) continue;
     const key = `${parsed.page}|${parsed.revision}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    revisions.push(parsed);
+    found.push(parsed);
   }
+  // As the engine's own undo reads a page: an undo takes the last change off the line and a redo puts it back,
+  // so work that is undone already is never listed, or undone, a second time.
+  const newest = new Map<string, number>();
+  const lines = new Map<string, { kept: TurnRevisionRecord[]; undone: TurnRevisionRecord[] }>();
+  for (const revision of found.sort((a, b) => a.revision - b.revision)) {
+    newest.set(revision.page, revision.revision);
+    const line = lines.get(revision.page) ?? { kept: [], undone: [] };
+    lines.set(revision.page, line);
+    if (revision.change_kind === 'undo') line.undone.push(...line.kept.splice(-1));
+    else if (revision.change_kind === 'redo') line.kept.push(...line.undone.splice(-1));
+    else {
+      line.kept.push(revision);
+      line.undone = [];
+    }
+  }
+  const revisions = [...lines.values()]
+    .flatMap((line) => line.kept)
+    .filter((revision) => (seqOf.get(revision.turn_id) ?? 0) > target.seq);
   revisions.sort((a, b) => {
     const time = Date.parse(a.created_at) - Date.parse(b.created_at);
     if (time !== 0) return time;
     if (a.page !== b.page) return a.page.localeCompare(b.page);
     return a.revision - b.revision;
   });
-  return { target, revisions };
+  return { revisions, newest };
 }
 
 export type UndoPreview = {
@@ -2188,12 +2240,16 @@ export async function confirmUndoAfter(
   if (confirmed !== true) {
     throw new ThreadRefusal('confirmation_required', 'Confirm before undoing the work after this turn.', 409);
   }
-  const { revisions } = await revisionsAfter(deps, companyId, chat, turn);
+  const { revisions, newest } = await revisionsAfter(deps, companyId, chat, turn);
   const now = clockOf(deps)();
   const queued: UndoConfirm['queued'] = [];
   const originTag = originTagForChat(chatRow.id);
-  for (const revision of revisions) {
-    const command = undoCommandFor(revision.page, revision.revision);
+  // The engine undoes only a page's newest revision, and each undo saves one more: newest first, one number up each.
+  // shortcut: a page changed elsewhere before the keeper gets to it is refused as changed, not undone;
+  // work the numbers out in the runner if that happens often.
+  for (const revision of [...revisions].reverse()) {
+    const present = newest.get(revision.page) ?? revision.revision;
+    const command = undoCommandFor(revision.page, present);
     const requestKey = undoRequestKey(companyId, chat, turn, revision.page, revision.revision);
     const { job, created } = await createJob(
       deps.jobs,
@@ -2203,10 +2259,11 @@ export async function confirmUndoAfter(
         request_key: requestKey,
         chat_id: chat,
         run_id: null,
-        payload: { command, origin_tag: originTag, turn_id: turn },
+        payload: { command, asked_by: ctx.userId, origin_tag: originTag, turn_id: turn },
       },
       now,
     );
+    if (created || ACTIVE_JOB_STATES.includes(job.state)) newest.set(revision.page, present + 1);
     queued.push({ job_id: job.job_id, request_key: requestKey, created, command, job: toJobState(job) });
   }
   return {
@@ -2272,14 +2329,26 @@ export async function newChatFromHere(
     await deps.store.addLink(newChat.id, companyId, link.run_id, at);
   }
   const originTag = originTagForChat(newChat.id);
-  for (const source of sourceTurns) {
+  // The agent's answers are stored events, not turns: each one is copied in as the turn that answers its question.
+  const events = ((await deps.events?.listEvents(companyId, oldId)) ?? [])
+    .map((raw) => normalizeThreadEvent(raw, oldId))
+    .filter((event): event is ThreadEvent => event !== null);
+  const copies = sourceTurns.flatMap((source) => {
+    const own = { ...source, copy_key: copyKeyFor(source.id) };
+    const answered = allTurns.find((turn) => turn.seq > source.seq)?.role === 'agent';
+    const answer = source.role === 'owner' && !answered ? agentWordsForTurn(events, source.id) : '';
+    if (!answer) return [own];
+    const reply = { ...source, role: 'agent' as const, text: answer.slice(0, MAX_TEXT), page_ref: null };
+    return [own, { ...reply, copy_key: `${copyKeyFor(source.id)}:answer` }];
+  });
+  for (const source of copies) {
     const inserted = await deps.store.insertTurn({
       company_id: companyId,
       chat_id: newChat.id,
       role: source.role,
       text: source.text,
       page_ref: source.page_ref,
-      request_key: copyKeyFor(source.id),
+      request_key: source.copy_key,
       edited_from_id: null,
       origin_tag: originTag,
       created_at: source.created_at,

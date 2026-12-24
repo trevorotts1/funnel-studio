@@ -480,6 +480,7 @@ async function auditKeyboard(
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      if (!node.checkVisibility()) continue; // an item of a closed menu still has a size
       // Tab stops once in a radio group, on the chosen or first one; arrow keys reach the rest.
       if (node instanceof HTMLInputElement && node.type === 'radio' && node.name) {
         const group = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
@@ -850,7 +851,8 @@ test('F65-A4: the phone drawer shows the account chip whole', async ({ page, bas
 // states a screen has with no data. Every screen S0 to S11 must be in the
 // parts list or hosted by a folded screen whose host carries its slot; a
 // missing screen fails here. S5 (working steps and question card) is opened
-// with stand-in stored events; S10 (the map) is hosted inside the quiz view.
+// with stand-in stored events; S10 (the map) is opened from the quiz view, and
+// S6 (the editor) with a stored page.
 // ---------------------------------------------------------------------------
 
 test('F93-A7: every screen S0 to S11 is in the parts list or hosted by a folded screen', async () => {
@@ -917,6 +919,122 @@ for (const width of WIDTHS) {
       expect(errors, 'S5 raises no script error').toEqual([]);
     });
   }
+}
+
+// Stand-in page data for S6, S9 and S10, answered in the shapes the engine gives.
+const fixture = (name: string) => JSON.parse(readFileSync(join(process.cwd(), `tests/fixtures/${name}.json`), 'utf8'));
+const DEMO_QUIZ = fixture('quiz-steps');
+const DEMO_MAP = fixture('map');
+const DEMO_PAGE_REF = 'campaign:page';
+const DEMO_HEADING = '<h1>Evening classes for solo owners</h1>';
+const DEMO_BUTTON = '<a href="#join">Join the class</a>';
+const DEMO_HTML = `<!doctype html><html><body>${DEMO_HEADING}${DEMO_BUTTON}</body></html>`;
+
+function demoBlock(block_id: string, kind: string, part: string): Record<string, unknown> {
+  const start = DEMO_HTML.indexOf(part);
+  return { block_id, kind, parent_id: null, start, end: start + part.length };
+}
+
+async function installPageStandIn(page: Page) {
+  const details: Record<string, unknown> = {
+    'quiz.step_pages': DEMO_QUIZ,
+    'map.read': DEMO_MAP,
+    'page.block_map': {
+      page: DEMO_PAGE_REF,
+      revision: 1,
+      blocks: [demoBlock('heading_1', 'heading', DEMO_HEADING), demoBlock('button_1', 'button', DEMO_BUTTON)],
+    },
+  };
+  await page.route('**/api/command', async (route) => {
+    const { command } = route.request().postDataJSON() as { command: { action: string } };
+    const found = details[command.action];
+    await route.fulfill({ json: found ? { ok: true, state: 'done', details: found } : { ok: false, state: 'failed', message: 'No stand-in answer.' } });
+  });
+  await page.route('**/api/preview**', (route) =>
+    new URL(route.request().url()).searchParams.get('part') === 'checks'
+      ? route.fulfill({ json: { ok: true, checks: null } })
+      : route.fulfill({ contentType: 'text/html', body: DEMO_HTML }),
+  );
+  await page.route('**/q/*/steps', (route) =>
+    route.fulfill({ json: { ok: true, data: { initial_steps: DEMO_QUIZ, initial_map: DEMO_MAP } } }),
+  );
+}
+
+for (const width of WIDTHS) {
+  for (const look of LOOKS) {
+    test(`F93-A7: S10 the funnel map opens from the quiz with stand-in data: ${width}px ${look}`, async ({ page, baseURL }) => {
+      const base = baseURL ?? 'http://127.0.0.1:3100';
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(String(error)));
+      await installPageStandIn(page);
+      const frame = await openPart(page, base, `/q/${DEMO_QUIZ.quiz_id}`, width, look, 'top');
+      await waitReady(frame, width, look, 'top');
+
+      const mapButton = frame.locator('[data-mode-button="map"]');
+      // The stored quiz is on screen first: a map opened before it arrives would be closed by it.
+      await expect(frame.getByText(DEMO_QUIZ.steps[0].step_name).first()).toBeVisible();
+      await mapButton.click();
+      await expect(mapButton).toHaveAttribute('aria-pressed', 'true');
+      await expect(frame.locator('a.fs-map-box')).toHaveCount(DEMO_MAP.boxes.length);
+      await expect(frame.locator('.fs-map-box-name')).toHaveText(DEMO_MAP.boxes.map((box: { box_name: string }) => box.box_name));
+      await expect(frame.locator('[data-edge-label]')).toHaveCount(DEMO_MAP.connections.length);
+
+      const world = frame.locator('.fs-map-world');
+      await expect(world).not.toHaveAttribute('data-zoom', '1'); // the map fits itself to the screen first
+      const zoom = Number(await world.getAttribute('data-zoom'));
+      await frame.locator('.fs-map-canvas').focus();
+      await page.keyboard.press('+');
+      await expect.poll(async () => Number(await world.getAttribute('data-zoom')), { message: 'plus zooms the map' }).toBeGreaterThan(zoom);
+
+      await expectNoSidewaysScroll(frame, 'S10 map');
+      await auditKeyboard(page, frame);
+      expect(errors, 'S10 raises no script error').toEqual([]);
+    });
+
+    test(`F93-A7: S6 the page editor with a stored page: ${width}px ${look}`, async ({ page, baseURL }) => {
+      const base = baseURL ?? 'http://127.0.0.1:3100';
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(String(error)));
+      await installPageStandIn(page);
+      const frame = await openPart(page, base, '/p/campaign/page', width, look, 'top');
+      await waitReady(frame, width, look, 'top');
+
+      // The page is drawn in its locked frame with the engine's own block marks on it.
+      const stored = frame.frameLocator('[data-preview-frame]');
+      await expect(stored.locator('[data-fs-block-id="heading_1"]')).toContainText('Evening classes for solo owners');
+      await expect(stored.locator('[data-fs-block-id="button_1"]')).toBeVisible();
+
+      await expectNoSidewaysScroll(frame, 'S6 stored page');
+      await auditKeyboard(page, frame);
+      expect(errors, 'S6 raises no script error').toEqual([]);
+    });
+  }
+}
+
+for (const width of WIDTHS) {
+  test(`F113: the board strip stands above the open campaign's page: ${width}px`, async ({ page, baseURL }) => {
+    const base = baseURL ?? 'http://127.0.0.1:3100';
+    await page.setViewportSize({ width, height: 800 });
+    await installStandIn(page);
+    const sample = JSON.parse(
+      readFileSync(join(process.cwd(), 'src/components/board-strip/board-strip-events.sample.json'), 'utf8'),
+    ) as unknown[];
+    await page.route(/\/api\/events\?run_id=/, (route) => route.fulfill({ json: { ok: true, events: sample, open_results: ['runs/company_placeholder/run_demo_1/plan/page-plan.json'] } }));
+    await seedTopSession(page, base);
+    await page.goto(`${base}/p/${DEMO_RUN}/page`, { waitUntil: 'domcontentloaded' });
+    await waitReady(page.mainFrame(), width, 'dark', 'top');
+    const stages = page.locator('[data-slot="board-strip"] li');
+    await expect(stages).toHaveText([
+      'PlanDone',
+      'AdsReview',
+      'PicturesBlockedwe need something from you',
+      'PagesBlockedour side',
+      'Follow-up and trackingIn Progress',
+    ]);
+    const lefts = await stages.evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().left)));
+    expect(new Set(lefts).size, 'one column on a phone, one row on a wide screen').toBe(width < 768 ? 1 : 5);
+    await expectNoSidewaysScroll(page.mainFrame(), 'board strip');
+  });
 }
 
 test('F93-A7: the frame shows its loading state, and signed out holds no data', async ({ browser, baseURL }) => {

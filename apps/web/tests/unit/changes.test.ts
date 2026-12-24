@@ -50,6 +50,8 @@ import {
   type ChangesOverview,
   type PageUndoCommand,
 } from '../../src/lib/changes';
+import { SupabaseApprovalsStore } from '../../src/lib/approvals';
+import { decideThroughApprovals } from '../../src/lib/changes-feed';
 import type { StoreSession } from '../../src/lib/store';
 
 const APP = 'https://app.example.test';
@@ -522,6 +524,14 @@ function marker(over: Partial<ChangeMarker> = {}): ChangeMarker {
 // Harness and request helpers
 // ---------------------------------------------------------------------------
 
+// F107's own decision over the stand-in database; only the approved action and the event are left out.
+const decideOver = (db: FakeSupabase) =>
+  decideThroughApprovals(() => ({
+    store: new SupabaseApprovalsStore(db as unknown as SupabaseClient),
+    runApprovedAction: () => true,
+    approvalEvents: null,
+  }));
+
 function harness(options: { db?: FakeSupabase; changes?: ChangeRecord[]; feed?: FakeFeed } = {}) {
   const db = options.db ?? new FakeSupabase();
   if (db.rows('chats').length === 0) seedChats(db);
@@ -533,7 +543,7 @@ function harness(options: { db?: FakeSupabase; changes?: ChangeRecord[]; feed?: 
   verifier.register(TOKEN_BAD_CLAIMS, 'company-a', USER_BAD, 'owner');
   const handlers: ChangesHandlers = makeChangesHandlers(() => ({
     verifier,
-    storeFor: (session) => makeSupabaseChangesStore(db as unknown as SupabaseClient, session, feed),
+    storeFor: (session) => makeSupabaseChangesStore(db as unknown as SupabaseClient, session, feed, decideOver(db)),
     now: () => new Date(NOW_ISO),
   }));
   return { db, feed, verifier, handlers };
@@ -687,7 +697,7 @@ test('F79-A1 the count and list equal the stored changes since the last accept o
   // Each line opens what it names, by an app-relative path.
   const pageLineA = overview.lines[0];
   assert.equal(pageLineA.href, pageChangeHref(PAGE_A, 3));
-  assert.equal(pageLineA.href, '/p/run_demo_1/solo?version=A&revision=3');
+  assert.equal(pageLineA.href, '/p/run_demo_1/run_demo_1%3Asolo%3AA?revision=3');
   assert.equal(overview.lines[2].href, quizHref('quiz_demo_1'));
   assert.equal(overview.lines[3].href, experimentHref('experiment_demo_1'));
   assert.equal(overview.lines[4].href, pictureHref(CHAT_A, 'media_pic_1'));
@@ -873,6 +883,11 @@ test('F79-A2 the confirmation sheet shows every go-live item with its approval o
   assert.ok(html.includes('Make a page live') && html.includes('AM Eastern'), 'plain words and Eastern time');
   assert.ok(html.includes('https://www.example.com/solo'), 'the exact address it goes live on');
   assert.ok(html.includes('Solo owners page'));
+  const unknown = JSON.parse(JSON.stringify(overview)) as typeof overview;
+  for (const item of goLiveSheet(unknown).items) for (const page of item.approval.publish_detail?.pages ?? []) page.address = null;
+  const unknownHtml = renderBar({ chat_id: CHAT_A, overview: unknown, initial_view: 'accept_sheet', initial_open: true });
+  assert.ok(unknownHtml.includes('The live address is not known yet.'), 'an address nobody knows yet is said so');
+  assert.ok(!unknownHtml.includes('Goes live at'));
   assert.ok(html.includes('Even split, 50 percent each'));
   assert.ok(html.includes('Version A: Look: passed'));
   assert.ok(html.includes('Version B: Look: round 2 of 3'));
@@ -1356,7 +1371,7 @@ test('F79-A5 the bar is keyboard reachable and announces its count to screen rea
   assert.equal((listHtml.match(/class="fs-changes-undo"/g) ?? []).length, 3, 'each line has its own Undo');
   assert.ok(listHtml.includes('aria-label="Undo Changed the headline on'));
   assert.ok(listHtml.includes('title="Undo is for page changes"'));
-  assert.ok(listHtml.includes('href="/p/run_demo_1/solo?version=A&amp;revision=3"'), 'each line opens what it names');
+  assert.ok(listHtml.includes('href="/p/run_demo_1/run_demo_1%3Asolo%3AA?revision=3"'), 'each line opens what it names');
   assert.ok(listHtml.includes('data-by="agent"'));
   assert.ok(listHtml.includes('data-maker="agent">agent</span>'));
   assert.ok(listHtml.includes('data-by="you"'));
@@ -1657,7 +1672,7 @@ test('F79-A6 Undo on one line names later lines first, queues one F69 undo for t
   res = await h.handlers.post(
     makeRequest('POST', CHANGES_ROUTE, {
       token: TOKEN_A,
-      body: { action: 'undo_line', chat_id: CHAT_A, change_id: 'a2', confirmed: true, request_key: 'req_undo_1' },
+      body: { action: 'undo_line', chat_id: CHAT_A, change_id: 'a2', confirmed: true, later_change_ids: ['a3'], request_key: 'req_undo_1' },
     }),
   );
   assert.equal(res.status, 200);
@@ -1826,6 +1841,7 @@ test('Supabase changes store: a yes to an approval that ran out is refused and s
     db as unknown as SupabaseClient,
     { userId: USER_A, companyId: COMPANY_A, role: 'owner' },
     new FakeFeed(),
+    decideOver(db),
   );
   await assert.rejects(
     () => store.decideApproval({ approval_id: pub.approval_id, decision: 'approved', decided_by: USER_A, decided_at: pub.request.expires_at }),
@@ -1844,6 +1860,7 @@ test('Supabase changes store: approvals stay inside the company and only the own
     db as unknown as SupabaseClient,
     { userId: USER_A, companyId: COMPANY_A, role: 'owner' },
     feed,
+    decideOver(db),
   );
 
   const listed = await storeA.listApprovals([pub.approval_id, 'approval_missing']);

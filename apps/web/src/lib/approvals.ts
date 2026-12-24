@@ -127,7 +127,7 @@ function parseApprovalRecord(value: unknown): ApprovalRecord {
 export const storedPublishPageSchema = z.strictObject({
   page_id: idSchema,
   page_name: lineSchema,
-  address: httpsUrlSchema,
+  address: httpsUrlSchema.nullable(),
   split: lineSchema.nullable(),
   versions: z.array(approvalVersionSchema).min(1).max(2),
 });
@@ -158,6 +158,44 @@ export class MemoryPublishRecordSource implements PublishRecordSource {
 // and publish records, and Skill 71's page revisions (look and pictures).
 const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision', 'page_checks']);
 
+// The page's test and its split, as the engine keeps them: ufa/experiments/native_split, and the finish of
+// ufa/experiments/finish, which writes `test_finish` and never `split_finish`.
+const SPLIT_KINDS = ['experiment', 'split_run', 'split_finish', 'test_finish'];
+
+// A finish that was begun and never confirmed: sent with no answer yet, no answer at all, or handed to the owner to do by hand.
+const FINISH_NOT_CONFIRMED = ['stopping', 'unknown', 'operator_required'];
+// The other finisher, split.finish (ufa/experiments/native_split), stores no record unless the stop is confirmed, so
+// its own stored command is read: the engine store's `commands` rows, whose texts are JSON with sorted keys and no spaces.
+const SPLIT_FINISH_COMMANDS = '%"action":"split.finish"%';
+
+function storedJsonObject(text: unknown): Record<string, unknown> {
+  try {
+    const parsed = typeof text === 'string' ? (JSON.parse(text) as unknown) : null;
+    return isObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+// A split.finish of this test that was begun and has no result, or whose result is neither done nor a refusal:
+// Skill 6 was asked to stop the split and nobody stored how far it came. A refusal sent nothing; a done either
+// stored the stop (`split_finish`) or only handed over the by-hand step.
+function splitFinishNotSettled(commands: readonly unknown[], experimentId: unknown): boolean {
+  return commands.some((row) => {
+    if (!isObject(row)) return false;
+    const command = storedJsonObject(row.command_text);
+    if (command.action !== 'split.finish' || !isObject(command.inputs) || command.inputs.experiment_id !== experimentId) {
+      return false;
+    }
+    return !['done', 'refused'].includes(String(storedJsonObject(row.result_text).state));
+  });
+}
+const SPLIT_NOT_SETTLED =
+  'Not settled: a finish of this test was begun and is not confirmed, so the split may be running or stopped; read the live page';
+
+// Where each page of the campaign lives (ufa/core/contracts/schemas/destination.json): its pages hold their own address.
+const DESTINATION_KIND = 'destination';
+
 function storedLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const clean = value.replace(/[\r\n]+/g, ' ').trim();
@@ -187,6 +225,88 @@ function storedLookValue(receipt: Record<string, unknown> | null): 'passed' | 'r
   return 'blocked';
 }
 
+// The newest revision of every whole record of these kinds, by `kind|record_id`.
+function latestRecords(
+  rows: readonly unknown[],
+  kinds: readonly string[],
+  locationId: string,
+  runId: string,
+): Map<string, Record<string, unknown>> {
+  const latest = new Map<string, Record<string, unknown>>();
+  for (const raw of rows) {
+    if (!isObject(raw) || typeof raw.text !== 'string' || !kinds.includes(String(raw.kind))) continue;
+    let record: unknown = null;
+    try {
+      record = JSON.parse(raw.text);
+    } catch {
+      record = null;
+    }
+    if (!isObject(record)) {
+      throw new ApprovalsError('publish_records_missing', 409, 'The stored page records could not be read.');
+    }
+    if (record.location_id !== locationId || record.run_id !== runId) continue;
+    const key = `${raw.kind}|${raw.record_id}`;
+    if (Number(record.revision) >= Number(latest.get(key)?.revision ?? 0)) latest.set(key, record);
+  }
+  return latest;
+}
+
+// The page's own Convert & Flow address, from the stored destinations. Null when none holds one, or when two disagree.
+function storedLiveAddress(rows: readonly unknown[], locationId: string, runId: string, pageKey: string): string | null {
+  const found = new Set<string>();
+  for (const destination of latestRecords(rows, [DESTINATION_KIND], locationId, runId).values()) {
+    for (const page of Array.isArray(destination.pages) ? destination.pages : []) {
+      if (!isObject(page) || page.page_key !== pageKey) continue;
+      const address = httpsUrlSchema.safeParse(page.address);
+      if (address.success) found.add(address.data);
+    }
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+// The split of one page, from its one open test. A verified or restored test, or a stopped split, is over;
+// a test closed to analysis still splits visitors until a finish stops it, and a finish Skill 6 refused leaves it running.
+// An unresolved test, or a finish that is not confirmed, is neither: nobody knows until the live page is read.
+function storedSplit(
+  rows: readonly unknown[],
+  commands: readonly unknown[],
+  locationId: string,
+  runId: string,
+  pageKey: string,
+): string | null {
+  const latest = latestRecords(rows, SPLIT_KINDS, locationId, runId);
+  const open = [...latest]
+    .filter(([key]) => key.startsWith('experiment|'))
+    .map(([, record]) => record)
+    .filter((test) => isObject(test.route) && test.route.page_key === pageKey)
+    .filter((test) => !['none', 'verified', 'restored'].includes(String(test.state)))
+    .at(-1);
+  if (!open) return null;
+  const bodyOf = (kind: string): Record<string, unknown> => {
+    const body = latest.get(`${kind}|${runId}:${open.experiment_id}`)?.body;
+    return isObject(body) ? body : {};
+  };
+  if (bodyOf('split_finish').stopped === true) return null;
+  const finish = bodyOf('test_finish');
+  // Skill 6 answers failed only once its recipe ran and stopped part way; a refusal sent nothing.
+  const failedAfterSending = finish.state === 'failed' && finish.child_state !== 'refused';
+  if (
+    open.state === 'unresolved' ||
+    FINISH_NOT_CONFIRMED.includes(String(finish.state)) ||
+    failedAfterSending ||
+    splitFinishNotSettled(commands, open.experiment_id)
+  ) {
+    return SPLIT_NOT_SETTLED;
+  }
+  const { control_traffic: a, variant_traffic: b } = bodyOf('split_run');
+  if (typeof a === 'number' && typeof b === 'number') {
+    return `Running now: version A gets ${a} percent, version B gets ${b} percent`;
+  }
+  return open.state === 'planned'
+    ? 'Test planned between version A and version B; it starts only with its own yes'
+    : 'A test is open on this page, but its split is not stored';
+}
+
 // The look of a stored receipt, and the lines that failed, as the owner reads them.
 export function storedLook(value: unknown): { look: ReturnType<typeof storedLookValue>; look_lines: string[] } {
   const receipt = isObject(value) ? value : null;
@@ -214,12 +334,14 @@ export function storedMeasuredChecks(value: unknown): Array<{ check_name: string
 
 // Reads stored page publication records (the engine's `records` rows) and
 // copies their fields into the publish detail unchanged. Records of another
-// company are refused; records of another location are skipped.
+// company are refused; records of another location are skipped. `commands` are
+// the campaign's stored split.finish commands (the engine's `commands` rows).
 export function publishPagesFromStoredRecords(
   rows: readonly unknown[],
   companyId: string,
   locationId: string,
   runId: string,
+  commands: readonly unknown[] = [],
 ): StoredPublishPage[] {
   type Latest = { revision: number; body: Record<string, unknown> };
   const latest = new Map<string, Latest>();
@@ -349,7 +471,6 @@ export function publishPagesFromStoredRecords(
     }
     if (versions.length === 0) continue;
     const fromCurrent = page.versions.get('A')?.current ?? page.versions.get('B')?.current ?? {};
-    const fromRevision = page.versions.get('A')?.revisionBody ?? page.versions.get('B')?.revisionBody ?? {};
     const fromPublished = page.versions.get('A')?.published ?? page.versions.get('B')?.published ?? {};
     const seo = isObject(fromCurrent.seo) ? fromCurrent.seo : null;
     const pageName =
@@ -358,17 +479,14 @@ export function publishPagesFromStoredRecords(
       storedLine(fromCurrent.funnel_name) ??
       storedLine(seo?.title) ??
       page.pageKey;
-    const addressCandidates = [fromPublished.address, fromCurrent.preview_address, fromCurrent.address];
-    const address = addressCandidates.find(
-      (value): value is string => typeof value === 'string' && httpsUrlSchema.safeParse(value).success,
-    );
-    const split =
-      storedLine(fromCurrent.split) ?? storedLine(fromPublished.split) ?? storedLine(fromRevision.split);
+    // The preview address is the draft's own link, never where the page goes live.
+    const readBack = httpsUrlSchema.safeParse(fromPublished.address);
+    const address = readBack.success ? readBack.data : storedLiveAddress(rows, locationId, runId, page.pageKey);
     const parsed = storedPublishPageSchema.safeParse({
       page_id: `${runId}:${page.pageKey}`,
       page_name: pageName,
       address,
-      split,
+      split: storedSplit(rows, commands, locationId, runId, page.pageKey),
       versions,
     });
     if (!parsed.success) {
@@ -388,12 +506,22 @@ export class SupabasePublishRecordSource implements PublishRecordSource {
       .select('client_id, kind, record_id, revision, seq, run_id, text')
       .eq('client_id', companyId)
       .eq('run_id', runId)
-      .in('kind', [...PAGE_PUBLICATION_KINDS])
+      .in('kind', [...PAGE_PUBLICATION_KINDS, ...SPLIT_KINDS, DESTINATION_KIND])
       .order('seq', { ascending: true });
-    if (error) {
+    const finishes = await this.client
+      .schema(ENGINE_SCHEMA).from('commands')
+      .select('command_text, result_text')
+      .eq('client_id', companyId)
+      .eq('run_id', runId)
+      .like('command_text', SPLIT_FINISH_COMMANDS)
+      .order('seq', { ascending: true });
+    // Without the commands nobody can say a split is running, so the detail is refused, not guessed.
+    if (error || finishes.error) {
       throw new ApprovalsError('publish_records_missing', 409, 'The stored page records are not available.');
     }
-    return publishPagesFromStoredRecords(Array.isArray(data) ? data : [], companyId, locationId, runId);
+    return publishPagesFromStoredRecords(
+      Array.isArray(data) ? data : [], companyId, locationId, runId, Array.isArray(finishes.data) ? finishes.data : [],
+    );
   }
 }
 
@@ -659,7 +787,7 @@ export function approvalDisplay(input: unknown): ApprovalDisplay {
   const goesLive: string[] = [];
   for (const page of pages) {
     goesLive.push(
-      `Goes live: ${page.page_name} (${page.page_id}) at ${page.address}. Split: ${page.split ?? 'none'}.`,
+      `Goes live: ${page.page_name} (${page.page_id}) at ${page.address ?? 'a live address that is not known yet'}. Split: ${page.split ?? 'none'}.`,
     );
     for (const version of page.versions) {
       const lookLine = version.look_lines.length > 0 ? `${version.look} - ${version.look_lines.join(' ')}` : version.look;

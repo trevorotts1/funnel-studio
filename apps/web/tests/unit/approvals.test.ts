@@ -1016,7 +1016,7 @@ function publicationRows(): Array<Record<string, unknown>> {
       funnel_id: 'funnel_1',
       funnel_name: 'Solo owners page',
       page_id: 'page_a',
-      preview_address: 'https://www.example.com/solo',
+      preview_address: 'https://app.example.com/preview/page_a',
       pictures: [],
       look_passed: true,
       seo: { title: 'Solo page' },
@@ -1028,13 +1028,47 @@ function publicationRows(): Array<Record<string, unknown>> {
       funnel_id: 'funnel_1',
       funnel_name: 'Solo owners page',
       page_id: 'page_b',
-      preview_address: 'https://www.example.com/solo',
+      preview_address: 'https://app.example.com/preview/page_b',
       pictures: [],
       look_passed: true,
       seo: { title: 'Solo page' },
     }),
+    destinationRow('https://www.example.com/solo'),
   ];
 }
+
+// Where the page lives, as the engine keeps it (ufa/core/contracts/schemas/destination.json): a record with no body.
+function destinationRow(address: string | null, revision = 1, id = 'destination-1', locationId = LOCATION): Record<string, unknown> {
+  const text = {
+    schema_version: '1.0', client_id: COMPANY_A, workspace_id: 'workspace_demo', location_id: locationId, run_id: RUN,
+    destination_id: id, revision, default_page_key: 'solo',
+    pages: [
+      { page_key: 'solo', address, rules: {}, state: 'draft', versions: [{ version: 'A', revision: 3, page_id: 'page_a' }] },
+      { page_key: 'other', address: 'https://www.example.com/other', rules: {}, state: 'draft', versions: [] },
+    ],
+  };
+  return { ...storedEnvelope('destination', id, revision, {}), text: JSON.stringify(text) };
+}
+
+// The split of one page, in the shapes the engine writes: ufa/core/contracts/schemas/experiment.json (a record
+// with no body) and the split_run and split_finish bodies of ufa/experiments/native_split/split.py.
+function experimentRow(state: string, revision: number, pageKey = 'solo'): Record<string, unknown> {
+  const row = storedEnvelope('experiment', 'experiment-1', revision, {});
+  const text = {
+    schema_version: '1.0', client_id: COMPANY_A, workspace_id: 'workspace_demo', location_id: LOCATION, run_id: RUN,
+    experiment_id: 'experiment-1', revision, state, route: { destination_id: 'destination-1', page_key: pageKey },
+    baseline: { version: 'A', revision: 1 }, challenger: { version: 'B', revision: 1 },
+  };
+  return { ...row, text: JSON.stringify(text) };
+}
+
+const SPLIT_RUN_ROW = storedEnvelope('split_run', `${RUN}:experiment-1`, 1, {
+  experiment_id: 'experiment-1', page_key: 'solo', page_ids: { A: 'page_a', B: 'page_b' },
+  allocation: 'even', control_traffic: 50, variant_traffic: 50, started_at: NOW, source: 'convert_and_flow',
+});
+const SPLIT_FINISH_ROW = storedEnvelope('split_finish', `${RUN}:experiment-1`, 1, {
+  experiment_id: 'experiment-1', kept: 'A', stopped: true, stopped_at: NOW, page_id: 'page_a',
+});
 
 function expectedPublicationPage(): StoredPublishPage {
   return {
@@ -1121,6 +1155,10 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
         state.filters.push([col, { $in: values }]);
         return api;
       },
+      like(col: string, pattern: string) {
+        state.filters.push([col, { $like: pattern }]);
+        return api;
+      },
       order(col: string, options?: { ascending?: boolean }) {
         state.orders.push({ col, ascending: options?.ascending ?? true });
         return api;
@@ -1149,6 +1187,10 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
       return state.filters.every(([col, value]) => {
         if (value && typeof value === 'object' && '$in' in (value as Record<string, unknown>)) {
           return ((value as { $in: unknown[] }).$in).includes(valueAt(row, col));
+        }
+        if (value && typeof value === 'object' && '$like' in (value as Record<string, unknown>)) {
+          // Only the form the reader sends: the text between two % signs must be in the column.
+          return String(valueAt(row, col)).includes((value as { $like: string }).$like.replace(/^%|%$/g, ''));
         }
         return valueAt(row, col) === value;
       });
@@ -1218,9 +1260,9 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
     return api;
   }
 
-  // Engine tables (events, records) are in schema ufa; the app's own tables stay in public.
+  // Engine tables (events, records, commands) are in schema ufa; the app's own tables stay in public.
   const from = (engine: boolean) => (name: string) => {
-    assert.equal(engine, name === 'events' || name === 'records', `${name} is read in its own schema`);
+    assert.equal(engine, ['events', 'records', 'commands'].includes(name), `${name} is read in its own schema`);
     return builder(name);
   };
   const schema = (name: string) => {
@@ -1341,6 +1383,98 @@ test('FA-1: the approval card is mounted in the thread UI, and a decision goes t
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
   assert.deepEqual(await loadThreadViewer(sessionFetch), { id: OWNER_A, role: 'owner' });
+});
+
+test('F107-A4: a publish approval shows the split the engine stored for that page', async () => {
+  const planned = 'Test planned between version A and version B; it starts only with its own yes';
+  const running = 'Running now: version A gets 50 percent, version B gets 50 percent';
+  const cases: Array<[string, Array<Record<string, unknown>>, string | null]> = [
+    ['no test', [], null],
+    ['planned', [experimentRow('planned', 1)], planned],
+    ['running', [experimentRow('planned', 1), experimentRow('collecting', 2), SPLIT_RUN_ROW], running],
+    ['analysis closed, split still on', [experimentRow('closed_to_analysis', 3), SPLIT_RUN_ROW], running],
+    ['stopped', [experimentRow('closed_to_analysis', 3), SPLIT_RUN_ROW, SPLIT_FINISH_ROW], null],
+    ['promoted', [experimentRow('verified', 4), SPLIT_RUN_ROW], null],
+    ['another page', [experimentRow('collecting', 2, 'other'), SPLIT_RUN_ROW], null],
+  ];
+  for (const [name, rows, split] of cases) {
+    const fake = makeFakeSupabase({ records: [...publicationRows(), ...rows] });
+    const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
+    assert.deepEqual(await source.loadPublishPages(COMPANY_A, LOCATION, RUN), [{ ...expectedPublicationPage(), split }], name);
+  }
+});
+
+// engine/tests/F107/finish_records.json holds what the engine's own split and finish code leave in its store after
+// each ending; engine/tests/F107/finish_records.py runs that code to write it. Nothing in it is typed by hand.
+test('F107-A4: after every ending of the real finish code the split reads as running, stopped or not settled', async () => {
+  const kept = JSON.parse(readFileSync(join(repoRoot, 'engine/tests/F107/finish_records.json'), 'utf8')) as {
+    company_id: string; location_id: string; run_id: string;
+    cases: Array<{
+      name: string; reads: string; records: Array<{ kind: string; record: Record<string, any> }>;
+      commands?: Array<{ request_key: string; run_id: string; command_text: string; result_state: string | null; result_text: string | null }>;
+    }>;
+  };
+  const reads: Record<string, string | null> = {
+    running: 'Running now: version A gets 50 percent, version B gets 50 percent',
+    stopped: null,
+    'not settled':
+      'Not settled: a finish of this test was begun and is not confirmed, so the split may be running or stopped; read the live page',
+  };
+  assert.deepEqual(new Set(kept.cases.map((entry) => entry.reads)), new Set(Object.keys(reads)));
+  // The page itself is this file's own stored page, put in the company, location and campaign of the engine's records.
+  const page = JSON.parse(
+    JSON.stringify(publicationRows())
+      .replaceAll(COMPANY_A, kept.company_id).replaceAll(LOCATION, kept.location_id).replaceAll(RUN, kept.run_id),
+  ) as Array<Record<string, unknown>>;
+  for (const entry of kept.cases) {
+    const rows = entry.records.map(({ kind, record }, index) => ({
+      client_id: record.client_id, kind, record_id: record.record_id ?? record.experiment_id,
+      revision: record.revision, seq: 100 + index, run_id: record.run_id, text: JSON.stringify(record),
+    }));
+    // A begun command with no result of another action, another campaign and another test sits beside each and must change nothing.
+    const others = (entry.commands ?? []).map((row) => ({ ...row, result_state: null, result_text: null })).flatMap((row) => [
+      // An ask for the owner's yes to a split.finish names that action inside its request; it is not a split.finish.
+      { ...row, request_key: `${row.request_key}:ask`, command_text: JSON.stringify({ action: 'approval.ask', inputs: { experiment_id: 'experiment-1', request: { action: 'split.finish' } } }) },
+      { ...row, request_key: `${row.request_key}:run`, run_id: 'run-other' },
+      { ...row, request_key: `${row.request_key}:test`, command_text: row.command_text.replace('"experiment_id":"experiment-1"', '"experiment_id":"experiment-9"') },
+    ]);
+    const fake = makeFakeSupabase({ records: [...page, ...rows], commands: [...(entry.commands ?? []), ...others] });
+    const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
+    const pages = await source.loadPublishPages(kept.company_id, kept.location_id, kept.run_id);
+    assert.deepEqual(pages.map((shown) => [shown.page_id, shown.split]), [[`${kept.run_id}:solo`, reads[entry.reads]]], entry.name);
+  }
+});
+
+test('F107-A4: a publish approval shows the live address or says it is not known, never the draft preview link', async () => {
+  const live = 'https://www.example.com/solo';
+  const drafts = publicationRows().filter((row) => row.kind !== 'destination');
+  const published = storedEnvelope('skill06_publish', `${RUN}:solo:A:r3`, 1, { page_key: 'solo', version: 'A', address: 'https://live.example.com/solo' });
+  const cases: Array<[string, Array<Record<string, unknown>>, string | null]> = [
+    ['stored on the destination', [destinationRow(live)], live],
+    ['the newest revision of the destination', [destinationRow('https://www.example.com/old'), destinationRow(live, 2)], live],
+    ['read back from an earlier publish', [destinationRow(live), published], 'https://live.example.com/solo'],
+    ['no destination', [], null],
+    ['a destination with no address yet', [destinationRow(null)], null],
+    ['another location', [destinationRow(live, 1, 'destination-1', 'location_other')], null],
+    ['two destinations that disagree', [destinationRow(live), destinationRow('https://www.example.com/two', 1, 'destination-2')], null],
+  ];
+  for (const [name, rows, address] of cases) {
+    const fake = makeFakeSupabase({ records: [...drafts, ...rows] });
+    const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
+    assert.deepEqual(await source.loadPublishPages(COMPANY_A, LOCATION, RUN), [{ ...expectedPublicationPage(), address }], name);
+  }
+
+  // The first publish can still be asked, and every place that shows it says the address is not known.
+  const world = makeWorld({ withStoredPages: false });
+  world.deps.publishRecords = new SupabasePublishRecordSource(makeFakeSupabase({ records: drafts }).client as unknown as SupabaseClient);
+  const asked = await askViaRoute(world, { approval_id: 'approval_no_address', request: publishRequest() });
+  assert.equal(asked.res.status, 201);
+  const record = approvalSchema.parse(asked.json.approval);
+  const card = renderToStaticMarkup(createElement(ApprovalCardView, { approval: record, viewer: { id: OWNER_A, role: 'owner' } }));
+  assert.match(card, /The live address is not known yet\./);
+  const lines = approvalDisplay(record).goes_live.join(' ');
+  assert.match(lines, /at a live address that is not known yet\./);
+  assert.doesNotMatch(card + lines, /preview\/page_/);
 });
 
 test('FA-2: the publish detail source reads stored page records and a publish ask never silently gets []', async () => {

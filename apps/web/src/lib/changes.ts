@@ -16,10 +16,9 @@
 // through F69's revision chain and names every later line of the same page
 // that goes with it.
 //
-// The app has no table of its own for the change list or the last accept or
-// discard mark yet (F79 owns no migration). The stored feed is connected at
-// fold-in through connectChangesFeed; approvals are read and decided on F94's
-// approvals table (the same record F107 will own), guarded to the owner.
+// The stored feed (changes-feed.ts) is connected through connectChangesFeed;
+// approvals are read on F94's approvals table and decided through F107's one
+// decision, handed in by the route because this file also runs in the browser.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -99,6 +98,7 @@ export const changeMarkerSchema = z
     through_seq: z.number().int().min(0),
     cleared_change_ids: z.array(idSchema),
     put_back_change_ids: z.array(idSchema).optional(), // lines whose undo failed later: listed again
+    item_seqs: z.record(idSchema, z.number().int().min(1)).optional(), // by item: the last change accepted or discarded here
     at: timeSchema,
     action: z.enum(['accept', 'discard', 'undo_line']),
     request_key: idSchema.nullable(),
@@ -152,6 +152,8 @@ export type ChangesRefusalCode =
   | 'confirmation_required'
   | 'decision_conflict'
   | 'approval_unavailable'
+  | 'approval_expired'
+  | 'action_failed'
   | 'changes_unavailable';
 
 export class ChangesError extends Error {
@@ -185,11 +187,12 @@ export function splitPageId(pageId: string): { run_id: string; page_key: string;
   return { run_id: runId, page_key: pageKey, version };
 }
 
+// The editor is addressed by the whole page id, version included, as every list does (pageEditorHref).
 export function pageChangeHref(pageId: string, revision?: number | null): string {
   const parsed = splitPageId(pageId);
   if (!parsed) return `/pages?page=${encodeURIComponent(pageId)}`;
-  const query = `?version=${parsed.version}${revision != null ? `&revision=${revision}` : ''}`;
-  return `/p/${encodeURIComponent(parsed.run_id)}/${encodeURIComponent(parsed.page_key)}${query}`;
+  const query = revision != null ? `?revision=${revision}` : '';
+  return `/p/${encodeURIComponent(parsed.run_id)}/${encodeURIComponent(pageId)}${query}`;
 }
 
 export function quizHref(quizId: string): string {
@@ -349,7 +352,8 @@ function lineFromRecord(record: ChangeRecord, approval: ApprovalRecord | null, u
 // longer pending (approved, approved in chat or Telegram, changes requested,
 // revoked, superseded, expired) is never listed again (F79-A4). A change that
 // needs a yes is listed under "Needs your yes, goes live" with its approval's
-// own record; every other listed change is a draft.
+// own record; every other listed change is a draft, one whose request ran out
+// unanswered included: that request can take nothing live any more.
 export function buildChangesOverview(input: {
   chat_id: string;
   company_id: string;
@@ -357,6 +361,7 @@ export function buildChangesOverview(input: {
   marker: ChangeMarker | null;
   approvals: readonly ApprovalRecord[];
   undo_open?: boolean;
+  now?: string;
 }): ChangesOverview {
   const { chat_id, company_id } = input;
   if (input.marker !== null && input.marker.chat_id !== chat_id) {
@@ -397,7 +402,11 @@ export function buildChangesOverview(input: {
           'An approval for these changes could not be read right now.',
         );
       }
-      if (found.status === 'pending') approval = found;
+      // A request that ran out takes nothing live: its change is a draft again.
+      const ranOut = input.now !== undefined && Date.parse(found.request.expires_at) <= Date.parse(input.now);
+      if (found.status === 'pending' || found.status === 'expired') {
+        approval = ranOut || found.status === 'expired' ? null : found;
+      }
       // Already accepted or approved in chat or Telegram: not listed again. A discard answers
       // the request with changes_requested; when its undo failed, the change is a draft again.
       else if (!(undoFailed && found.status === 'changes_requested')) continue;
@@ -498,7 +507,7 @@ export type ApprovalWords = {
   follow_up: string | null;
   pages: Array<{
     page_name: string;
-    address: string;
+    address: string | null;
     split: string | null;
     versions: Array<{
       version: string;
@@ -642,10 +651,15 @@ export function markerAfterAcceptOrDiscard(input: {
     const seq = seqs.get(id);
     return seq !== undefined && seq > through;
   });
+  const itemSeqs = { ...input.marker?.item_seqs };
+  for (const { item_id, seq } of input.changes) {
+    if (seq <= through) itemSeqs[item_id] = Math.max(itemSeqs[item_id] ?? 0, seq);
+  }
   return changeMarkerSchema.parse({
     chat_id: input.chat_id,
     through_seq: through,
     cleared_change_ids: cleared,
+    item_seqs: itemSeqs,
     at: input.at,
     action: input.action,
     request_key: input.request_key,
@@ -667,6 +681,7 @@ export function markerAfterUndoLine(input: {
     through_seq: input.marker?.through_seq ?? 0,
     cleared_change_ids: cleared,
     put_back_change_ids: putBack,
+    item_seqs: input.marker?.item_seqs,
     at: input.at,
     action: 'undo_line',
     request_key: input.request_key,
@@ -704,6 +719,9 @@ export type ApprovalDecisionInput = {
   decided_by: string;
   decided_at: string;
 };
+
+// F107's one decision (lib/approvals.ts decideApproval), connected on the server.
+export type ApprovalDecider = (session: StoreSession, input: ApprovalDecisionInput) => Promise<ApprovalRecord>;
 
 export type ChangesStore = {
   getChat(chatId: string): Promise<{ chat_id: string; company_id: string }>;
@@ -754,13 +772,13 @@ function approvalFromRow(row: SupabaseApprovalRow, companyId: string): ApprovalR
   return parsed;
 }
 
-// The production adapter: chats and approvals on F94's tables (the approvals
-// record is the one F107 owns; a decision here writes the same record with
-// decided_in "app"), and the stored change feed connected at fold-in.
+// The production adapter: chats and approvals read on F94's tables, a decision
+// made by F107's own path, and the stored change feed.
 export function makeSupabaseChangesStore(
   client: SupabaseClient,
   session: StoreSession,
   feed: ChangesFeed | null = currentChangesFeed(),
+  decide: ApprovalDecider | null = null,
 ): ChangesStore {
   const bound = validateSession(session);
   const store = createStore(client, bound);
@@ -771,17 +789,6 @@ export function makeSupabaseChangesStore(
       throw new ChangesError('changes_unavailable', 503, 'Changes are not available right now.');
     }
     return feed;
-  }
-
-  async function readApproval(approvalId: string): Promise<ApprovalRecord | null> {
-    const { data, error } = await client
-      .from('approvals')
-      .select('*')
-      .eq('company_id', bound.companyId)
-      .eq('approval_id', approvalId)
-      .maybeSingle();
-    if (error) throw new Error('an approval could not be read');
-    return data ? approvalFromRow(data as SupabaseApprovalRow, bound.companyId) : null;
   }
 
   return {
@@ -828,35 +835,10 @@ export function makeSupabaseChangesStore(
       if (input.decided_by !== bound.userId) {
         throw new ChangesError('owner_only', 403, 'Only the signed-in owner can decide an approval.');
       }
-      const decidedAt = contractTime(input.decided_at);
-      if (input.decision === 'approved') {
-        const asked = await readApproval(input.approval_id);
-        if (asked?.status === 'pending' && Date.parse(asked.request.expires_at) <= Date.parse(decidedAt)) {
-          throw new ChangesError('decision_conflict', 409, 'This approval has run out.');
-        }
+      if (!decide) {
+        throw new ChangesError('approval_unavailable', 503, 'Approvals are not available right now.');
       }
-      const { data, error } = await client
-        .from('approvals')
-        .update({
-          status: input.decision,
-          decided_by: { kind: 'owner', id: bound.userId },
-          decided_at: decidedAt,
-          decided_in: 'app',
-        })
-        .eq('company_id', bound.companyId)
-        .eq('approval_id', input.approval_id)
-        .eq('status', 'pending')
-        .select('*')
-        .maybeSingle();
-      if (error) throw new Error('the approval decision could not be saved');
-      if (data) return approvalFromRow(data as SupabaseApprovalRow, bound.companyId);
-      // A second decision gets the first decision back and touches nothing.
-      const existing = await readApproval(input.approval_id);
-      if (!existing) {
-        throw new ChangesError('approval_unavailable', 404, 'That approval is not in this company.');
-      }
-      if (existing.status === 'pending') throw new Error('the pending approval was not decided');
-      return existing;
+      return decide(bound, input);
     },
 
     async queueUndo(command, changeIds) {
@@ -877,6 +859,7 @@ async function loadChanges(
   store: ChangesStore,
   session: StoreSession,
   chatId: string,
+  nowIso: string,
 ): Promise<{ overview: ChangesOverview; changes: ChangeRecord[]; marker: ChangeMarker | null }> {
   const chat = await store.getChat(chatId);
   if (!chat || chat.chat_id !== chatId || chat.company_id !== session.companyId) {
@@ -931,6 +914,7 @@ async function loadChanges(
     marker,
     approvals,
     undo_open: await store.undoIsOpen?.(chatId),
+    now: nowIso,
   });
   return { overview, changes, marker };
 }
@@ -966,7 +950,7 @@ async function runAccept(
   nowIso: string,
   requestKey: string | null,
 ): Promise<{ result: ChangesActionResult; overview: ChangesOverview }> {
-  const loaded = await loadChanges(store, session, chatId);
+  const loaded = await loadChanges(store, session, chatId, nowIso);
   const before = loaded.overview;
   const sheet = goLiveSheet(before);
 
@@ -993,26 +977,30 @@ async function runAccept(
         'confirmation_required',
         409,
         'Say yes on the confirmation sheet before anything goes live.',
-        { sheet },
+        { sheet, overview: before },
       );
     }
-    for (const item of sheet.items) {
-      const approval = await store.decideApproval({
-        approval_id: item.approval_id,
-        decision: 'approved',
-        decided_by: session.userId,
-        decided_at: nowIso,
-      });
-      if (approval.status !== 'approved') {
-        throw new ChangesError(
-          'decision_conflict',
-          409,
-          'One approval was already answered and was left as it is.',
-          { sheet: goLiveSheet(before), approval },
-        );
-      }
-      decided.push(item.approval_id);
+  }
+  // Every yes that was given is carried to F107, one that is no longer on the sheet too: a request that ran out
+  // is refused, and one already answered keeps that answer; its action is set going if it could not run before.
+  const linked = new Set(loaded.changes.map((change) => change.approval_id));
+  for (const approvalId of decisionMap.keys()) {
+    if (!linked.has(approvalId)) continue;
+    const approval = await store.decideApproval({
+      approval_id: approvalId,
+      decision: 'approved',
+      decided_by: session.userId,
+      decided_at: nowIso,
+    });
+    if (approval.status !== 'approved') {
+      throw new ChangesError(
+        'decision_conflict',
+        409,
+        'One approval was already answered and was left as it is.',
+        { sheet: goLiveSheet(before), approval },
+      );
     }
+    if (sheet.items.some((item) => item.approval_id === approvalId)) decided.push(approvalId);
   }
 
   const accepted = before.count;
@@ -1030,7 +1018,7 @@ async function runAccept(
     request_key: requestKey,
   });
   await store.saveMarker(marker);
-  const fresh = await loadChanges(store, session, chatId);
+  const fresh = await loadChanges(store, session, chatId, nowIso);
   return {
     result: { action: 'accept', accepted, decided, go_live: sheet.count },
     overview: fresh.overview,
@@ -1044,7 +1032,7 @@ async function runDiscard(
   nowIso: string,
   requestKey: string | null,
 ): Promise<{ result: ChangesActionResult; overview: ChangesOverview }> {
-  const loaded = await loadChanges(store, session, chatId);
+  const loaded = await loadChanges(store, session, chatId, nowIso);
   const before = loaded.overview;
   if (before.count === 0) {
     return {
@@ -1092,7 +1080,7 @@ async function runDiscard(
     request_key: requestKey,
   });
   await store.saveMarker(marker);
-  const fresh = await loadChanges(store, session, chatId);
+  const fresh = await loadChanges(store, session, chatId, nowIso);
   return {
     result: {
       action: 'discard',
@@ -1111,18 +1099,25 @@ async function runUndoLine(
   chatId: string,
   changeId: string,
   confirmed: boolean,
+  shownLaterIds: readonly string[],
   nowIso: string,
   requestKey: string | null,
 ): Promise<
   | { ok: true; result: ChangesActionResult; overview: ChangesOverview }
-  | { ok: false; preview: UndoLinePreview }
+  | { ok: false; message: string; preview: UndoLinePreview; overview: ChangesOverview }
 > {
-  const loaded = await loadChanges(store, session, chatId);
+  const loaded = await loadChanges(store, session, chatId, nowIso);
   const preview = planUndoLine(loaded.overview, changeId);
+  const laterIds = preview.later_lines.map((line) => line.change_id);
   if (!confirmed) {
-    return { ok: false, preview };
+    return { ok: false, message: 'Confirm the undo before it is queued.', preview, overview: loaded.overview };
   }
-  const cleared = [preview.line.change_id, ...preview.later_lines.map((line) => line.change_id)];
+  // The owner says yes to the lines that were named, so a line made since then asks again.
+  if ([...laterIds].sort().join(' ') !== [...new Set(shownLaterIds)].sort().join(' ')) {
+    const message = 'The later changes on this page are not the ones you were shown. Look at them and confirm again.';
+    return { ok: false, message, preview, overview: loaded.overview };
+  }
+  const cleared = [preview.line.change_id, ...laterIds];
   await store.queueUndo(preview.command, cleared);
   const marker = markerAfterUndoLine({
     marker: loaded.marker,
@@ -1132,13 +1127,13 @@ async function runUndoLine(
     request_key: requestKey,
   });
   await store.saveMarker(marker);
-  const fresh = await loadChanges(store, session, chatId);
+  const fresh = await loadChanges(store, session, chatId, nowIso);
   return {
     ok: true,
     result: {
       action: 'undo_line',
       undone_change_ids: cleared,
-      later_change_ids: preview.later_lines.map((line) => line.change_id),
+      later_change_ids: laterIds,
       command: preview.command,
     },
     overview: fresh.overview,
@@ -1288,6 +1283,7 @@ const changesActionSchema = z.discriminatedUnion('action', [
     chat_id: idSchema,
     change_id: idSchema,
     confirmed: z.boolean().optional(),
+    later_change_ids: z.array(idSchema).optional(), // the later lines the owner was shown
     request_key: idSchema.optional(),
   }),
 ]);
@@ -1314,7 +1310,8 @@ export function makeChangesHandlers(getDeps: () => ChangesDeps | null): ChangesH
     if (!chatId || !ID_PATTERN.test(chatId)) return badRequest('A chat_id is needed.');
     try {
       const store = auth.deps.storeFor(auth.session);
-      const loaded = await loadChanges(store, auth.session, chatId);
+      const now = auth.deps.now ?? (() => new Date());
+      const loaded = await loadChanges(store, auth.session, chatId, utcSeconds(now()));
       return localResponse({ ok: true, overview: loaded.overview });
     } catch (error) {
       return changesErrorResponse(error);
@@ -1354,6 +1351,7 @@ export function makeChangesHandlers(getDeps: () => ChangesDeps | null): ChangesH
         input.chat_id,
         input.change_id,
         input.confirmed === true,
+        input.later_change_ids ?? [],
         nowIso,
         input.request_key ?? null,
       );
@@ -1362,8 +1360,9 @@ export function makeChangesHandlers(getDeps: () => ChangesDeps | null): ChangesH
           {
             ok: false,
             refusal: 'confirmation_required',
-            message: 'Confirm the undo before it is queued.',
+            message: outcome.message,
             preview: outcome.preview,
+            overview: outcome.overview,
           },
           409,
         );
@@ -1490,7 +1489,7 @@ export async function undoChangeLine(
   chatId: string,
   changeId: string,
   confirmed: boolean,
-  options: { request_key?: string } = {},
+  options: { request_key?: string; later_change_ids?: string[] } = {},
 ): Promise<ChangesClientResult> {
   return parseChangesAnswer(
     await changesRequest('POST', CHANGES_ROUTE, {
@@ -1498,6 +1497,7 @@ export async function undoChangeLine(
       chat_id: chatId,
       change_id: changeId,
       confirmed,
+      later_change_ids: options.later_change_ids,
       request_key: options.request_key ?? newChangeRequestKey(),
     }),
   );
