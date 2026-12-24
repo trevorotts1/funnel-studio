@@ -796,6 +796,28 @@ begin
 end
 $$;
 
+-- 1b. LIVETEST: a real Supabase project hands anon and authenticated rights no
+-- migration names. 0021 takes them back.
+savepoint supabase_defaults;
+do $$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; end $$;
+grant all on all tables in schema public to anon;
+grant truncate, references, trigger on all tables in schema public to authenticated;
+grant delete on public.approvals to authenticated;
+\ir ../migrations/0021_only_named_grants.sql
+select wall_test.audit();
+do $$
+declare t record;
+begin
+  for t in select oid, relname from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'v') loop
+    perform wall_test.require(not has_table_privilege('anon'::name, t.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'), format('anon has no right on %s', t.relname));
+    perform wall_test.require(not has_table_privilege('authenticated'::name, t.oid, 'TRUNCATE, REFERENCES, TRIGGER'), format('authenticated cannot truncate %s', t.relname));
+  end loop;
+  perform wall_test.require(has_table_privilege('authenticated'::name, 'public.chats', 'SELECT, INSERT'), 'authenticated keeps the rights its row rules name');
+  perform wall_test.ok('rights Supabase adds by itself are taken back');
+end
+$$;
+rollback to savepoint supabase_defaults;
+
 -- 2. F94-A1: each company's signed-in session tries every table and view.
 select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
 set local role authenticated;

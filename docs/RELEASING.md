@@ -159,6 +159,15 @@ check file lacks a pull-request trigger, when a pull-request trigger filters
 by path, or when any workflow sets `continue-on-error` (F110-A4). When F95
 adds `engine-pin.yml`, the same test covers it automatically.
 
+## Putting a build on Test
+
+Vercel refuses a deployment that starts by itself from a push when the author of
+the commit has no GitHub account that Vercel knows, and it may count the first
+one as Production. So "create deployments from pushes" is off in the project
+`funnel-studio`. A named person sends the files of one commit as a **Preview**
+deployment instead, with "include files outside the root directory" on, and
+points the Test address at it.
+
 ## The secret search
 
 `.github/workflows/secret-search.yml` checks out the change with full history
@@ -303,6 +312,16 @@ from and never to an address typed in `UFA_PACK_SOURCE`.
 python3 engine/fetch_pack.py --dest <new folder outside the repository>
 engine/image/build.sh <that folder> <image name>
 ```
+
+**With no Docker** (this is how Test got its image on 23 December 2026): GitHub's
+`worker-image` workflow builds the same image after each change in `engine/` on
+`ufa-app/build`, and keeps it three days as the file `worker-image` on that run.
+A named person downloads it, puts it in Vercel's registry
+(`vcr.vercel.com/<team>/funnel-studio/ufa-worker:<first 12 letters of the pin's
+commit>`, with any tool that can copy an OCI file to a registry), waits until
+Vercel shows the image as Ready, types `ufa-worker:<those letters>` as
+`UFA_SANDBOX_IMAGE`, and redeploys. When `engine/pin.json` moves, the pack and
+the image move together.
 
 While the repository is private, first run `read -rs UFA_PACK_TOKEN && export
 UFA_PACK_TOKEN` in the same window and paste the key: it is not shown and not
