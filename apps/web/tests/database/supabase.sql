@@ -53,3 +53,18 @@ alter table storage.objects owner to migrator;
 alter table storage.objects enable row level security;
 grant usage on schema storage to anon, authenticated;
 grant select, insert, update on storage.objects to anon, authenticated;
+
+-- Supabase lets the migrations' user put policies on these two tables but not change them: they belong to its own
+-- services, their row rules are already on, and "alter table" stops the whole migration, even when nothing changes.
+alter table realtime.messages enable row level security;
+create function public.not_the_owner() returns event_trigger language plpgsql as $$
+declare
+  v_table text;
+begin
+  select object_identity into v_table from pg_event_trigger_ddl_commands() where object_identity in ('realtime.messages', 'storage.objects');
+  if found then
+    raise exception 'must be owner of table %', v_table using errcode = '42501';
+  end if;
+end
+$$;
+create event trigger not_the_owner on ddl_command_end when tag in ('ALTER TABLE') execute function public.not_the_owner();
