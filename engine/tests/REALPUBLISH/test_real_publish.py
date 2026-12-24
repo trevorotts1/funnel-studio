@@ -158,7 +158,7 @@ class Played(BaseHTTPRequestHandler):
 
 
 def ready():
-    if not (join.DSN and join.ADMIN and AGENT_BROWSER and SHELL and importlib.util.find_spec("playwright")) or not join.has_composition():
+    if not (join.DSN and join.ADMIN and join.ARCHIVE and AGENT_BROWSER and SHELL and importlib.util.find_spec("playwright")):
         return False
     with tarfile.open(join.ARCHIVE) as pack:
         return any(name.startswith("06-ghl-install-pages/") for name in pack.getnames())
