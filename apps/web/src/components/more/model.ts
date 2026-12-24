@@ -6,7 +6,7 @@
 
 import { z } from 'zod';
 import { apiFetch } from '../../lib/auth/client';
-import { ID_PATTERN, lineSchema, timeSchema } from '../../lib/contract/common';
+import { ID_PATTERN, httpsUrlSchema, lineSchema, timeSchema } from '../../lib/contract/common';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -81,6 +81,7 @@ export const adViewSchema = z.strictObject({
   campaign_id: z.string().regex(ID_PATTERN),
   campaign_name: lineSchema,
   media_ref: z.string().regex(ID_PATTERN).nullable(),
+  media_url: httpsUrlSchema.nullish(),
   numbers: adNumbersSchema.nullable(),
 });
 

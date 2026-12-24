@@ -6,6 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
+import { FakeElement, installFakeDom } from '../setup/fake-dom';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { ThreadSteps } from '../../src/components/steps/ThreadSteps';
 import {
   makeEventsHandlers,
@@ -1138,6 +1141,7 @@ class FakeSupabase {
   calls: Call[] = [];
   dropCompanyFilter = false;
   insertError: { message: string; code?: string } | null = null;
+  readError: { message: string; code?: string } | null = null;
 
   seed(table: string, row: Row): void {
     this.tables[table] = this.tables[table] ?? [];
@@ -1226,6 +1230,7 @@ class FakeQuery implements PromiseLike<QueryResult> {
       filters: this.filters.map((filter) => ({ ...filter })),
       payload: null,
     });
+    if (this.db.readError) return { data: null, error: this.db.readError };
     const rows = (this.db.tables[this.table] = this.db.tables[this.table] ?? []);
     const selected = rows.filter((row) => this.matches(row)).map((row) => ({ ...row }));
     if (this.orderBy) {
@@ -1370,6 +1375,15 @@ test('F76 store: company from the verified session, filters on every query, rogu
   );
   db.insertError = null;
 
+  // Before the engine's first use its events table is not there: nobody has an event yet. Any other fault is one.
+  for (const code of ['PGRST205', '42P01']) {
+    db.readError = { message: 'no such table', code };
+    assert.deepEqual(await store.listEvents(), []);
+  }
+  db.readError = { message: 'database down', code: '08006' };
+  await assert.rejects(store.listEvents(), /could not be read/);
+  db.readError = null;
+
   // Every read carried the company from the session.
   for (const call of db.calls.filter((item) => item.op === 'select')) {
     if (call.table === 'chats') {
@@ -1428,4 +1442,42 @@ test('F76 parsing: step and card events are checked against the pack shapes; oth
   assert.deepEqual(selected.mine.map((step) => step.event_id), ['a']);
   assert.deepEqual(selected.outside.map((step) => step.event_id), ['b']);
   assert.equal(eventOriginRef(selected.mine[0]), ORIGIN_A);
+});
+
+test('CHATLIVE: steps that stopped asking show the waiting step once the open chat has a new event', async () => {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const saved = { document: globals.document, window: globals.window, act: globals.IS_REACT_ACT_ENVIRONMENT };
+  const { document, window } = installFakeDom();
+  Object.assign(globals, { document, window, IS_REACT_ACT_ENVIRONMENT: true });
+  const asked: Array<string | null | undefined> = [];
+  const answers = [
+    [stepEvent({ event_id: 'ev_1', run_id: RUN_LINKED, turn_id: 'turn_1', origin: origin(ORIGIN_A), step: 'campaign.start', state: 'done', line: 'Started' })],
+    [stepEvent({ event_id: 'ev_2', run_id: RUN_LINKED, turn_id: 'turn_1', origin: origin(ORIGIN_A), step: 'page.build', state: 'waiting', line: 'Asked' })],
+  ];
+  const fetcher = async (query: { after?: string | null }): Promise<EventsAnswer> => {
+    asked.push(query.after);
+    const events = answers.shift() ?? [];
+    return { ok: true, chat_id: CHAT_A, origin_tag: ORIGIN_A, events, next_after: events.at(-1)?.event_id ?? null, running: false };
+  };
+  const container = document.createElement('div') as FakeElement;
+  document.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  const show = (newest_event_id: string) =>
+    act(async () =>
+      root.render(createElement(ThreadSteps, { chat_id: CHAT_A, origin_tag: ORIGIN_A, turn_id: 'turn_1', newest_event_id, fetcher })));
+  try {
+    await show('ev_1');
+    assert.match(container.textContent ?? '', /Done in 1 steps/);
+    await show('ev_1');
+    assert.deepEqual(asked, [null], 'no new event asks nothing');
+    await show('ev_2');
+    assert.deepEqual(asked, [null, 'ev_1']);
+    assert.match(container.textContent ?? '', /Waiting at step 2/);
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, value] of [['document', saved.document], ['window', saved.window], ['IS_REACT_ACT_ENVIRONMENT', saved.act]] as const) {
+      if (value === undefined) delete globals[key];
+      else globals[key] = value;
+    }
+  }
 });

@@ -7,6 +7,8 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { getAdsRouteDeps, makeAdsRoute } from '../../src/app/api/ads/route';
+import { ConversationScreen } from '../../src/components/thread/ConversationScreen';
+import { emptyThreadView, type ThreadSlots, type ThreadTransport } from '../../src/components/thread/view';
 import { HomeHost } from '../../src/components/home/HomeHost';
 import type { AdPicker } from '../../src/components/picker/AdPicker';
 import type { AdView } from '../../src/lib/ads';
@@ -77,6 +79,7 @@ function draft(ref: string, saved_at: string, creatives: Json[], channel = 'meta
 
 const RECORDS: Json[] = [
   { schema_version: '1.0', client_id: COMPANY, run_id: 'run_spring', offer_revision: 1, offer_name: 'Spring offer' },
+  { schema_version: '1.0', client_id: COMPANY, run_id: 'run_spring', kind: 'binding', channel: 'meta', ad_account_id: 'account_1' },
   draft('draft_live', '2026-12-01T10:00:00Z', [creative('cr_1', 'Bloom\nthis spring')]),
   draft('draft_later', '2026-12-02T10:00:00Z', [creative('cr_1', 'Bloom again'), creative('cr_2', 'Second ad', false)], 'tiktok'),
   stored('plai_launch', 'launch_1', { draft_ref: 'draft_live', platform_status: 'live' }),
@@ -121,8 +124,10 @@ test('HOME: the production ads route answers this company\'s ads from the engine
     const asked = JSON.parse(String(calls[0].init.body)) as Json;
     assert.equal(asked.op, 'records');
     assert.equal(asked.company_id, COMPANY, 'the company comes from the session, never the address');
+    assert.ok((asked.kinds as string[]).includes('binding'), 'the linked ad accounts are read too');
 
-    const { ads } = (await response.json()) as { ads: AdView[] };
+    const { ads, unlinked_platforms } = (await response.json()) as { ads: AdView[]; unlinked_platforms: string[] };
+    assert.deepEqual(unlinked_platforms, ['Google Search', 'YouTube', 'TikTok']);
     assert.deepEqual(ads, [
       {
         ad_id: 'cr_1',
@@ -251,7 +256,7 @@ test('HOME: the first-campaign line shows only with no campaign, read from the c
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      assert.deepEqual(calls.map((call) => call.url), ['/api/chats']);
+      assert.deepEqual(calls.map((call) => call.url).sort(), ['/api/chats', '/api/connect']);
       const words = container.textContent ?? '';
       await act(async () => root.unmount());
       return words;
@@ -266,6 +271,47 @@ test('HOME: the first-campaign line shows only with no campaign, read from the c
     const failed = await homeWith(() => new Response('no', { status: 503 }));
     assert.ok(failed.includes(FIRST_CAMPAIGN_LINE), 'a failed read keeps the safe line');
   } finally {
+    for (const [key, value] of [['document', saved.document], ['window', saved.window], ['IS_REACT_ACT_ENVIRONMENT', saved.act]] as const) {
+      if (value === undefined) delete globals[key];
+      else globals[key] = value;
+    }
+  }
+});
+
+test('CHATLIVE: an open chat shows the message just sent, and an answer that comes late never replaces a newer one', async () => {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const saved = { document: globals.document, window: globals.window, act: globals.IS_REACT_ACT_ENVIRONMENT };
+  const { document, window } = installFakeDom();
+  Object.assign(globals, { document, window, IS_REACT_ACT_ENVIRONMENT: true });
+  const view = (notice: string) => ({ ...emptyThreadView([]), notice });
+  const waiting: Array<(notice: string) => void> = [];
+  const transport = {
+    load: () => new Promise((resolve) => waiting.push((notice) => resolve(view(notice)))),
+  } as unknown as ThreadTransport;
+  let sent: (chatId: string) => void = () => undefined;
+  const slots: ThreadSlots = {
+    composer: (props) => {
+      sent = props.on_sent ?? sent;
+      return null;
+    },
+  };
+  const container = document.createElement('div') as FakeElement;
+  document.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  const answer = (index: number, notice: string) => act(async () => waiting[index](notice));
+  try {
+    await act(async () => root.render(createElement(ConversationScreen, { chatId: 'chat_1', transport, slots })));
+    await answer(0, 'as opened');
+    assert.match(container.textContent ?? '', /as opened/);
+    await act(async () => sent('chat_2'));
+    assert.equal(waiting.length, 1, 'a message to another chat asks for nothing here');
+    await act(async () => sent('chat_1'));
+    await act(async () => sent('chat_1'));
+    await answer(2, 'with the message');
+    await answer(1, 'late and old');
+    assert.match(container.textContent ?? '', /with the message/);
+  } finally {
+    await act(async () => root.unmount());
     for (const [key, value] of [['document', saved.document], ['window', saved.window], ['IS_REACT_ACT_ENVIRONMENT', saved.act]] as const) {
       if (value === undefined) delete globals[key];
       else globals[key] = value;

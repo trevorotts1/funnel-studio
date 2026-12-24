@@ -338,17 +338,19 @@ export type PrefsPatch = {
   look?: Look;
   menu_width?: MenuWidth;
   dismissed_tips?: string[];
+  report_read?: true;
 };
 
 export type PrefsPatchResult =
   | { ok: true; patch: PrefsPatch }
   | { ok: false; message: string };
 
-// Settings changes only these three preferences. Any other field — a provider,
+// Settings changes only these three preferences; report_read is the setup step a
+// report card marks when this person has it on the screen. Any other field — a provider,
 // a secret or a bill among them — is refused before anything is written.
 export function parsePrefsPatch(raw: unknown): PrefsPatchResult {
   if (!isRecord(raw)) return { ok: false, message: 'Send a JSON object.' };
-  const allowed = ['look', 'menu_width', 'dismissed_tips'];
+  const allowed = ['look', 'menu_width', 'dismissed_tips', 'report_read'];
   for (const key of Object.keys(raw)) {
     if (allowed.includes(key)) continue;
     if (key === 'company_id' || key === 'user_id') {
@@ -380,7 +382,11 @@ export function parsePrefsPatch(raw: unknown): PrefsPatchResult {
     }
     patch.dismissed_tips = tips;
   }
-  if (patch.look === undefined && patch.menu_width === undefined && patch.dismissed_tips === undefined) {
+  if ('report_read' in raw) {
+    if (raw.report_read !== true) return { ok: false, message: 'report_read can only be true.' };
+    patch.report_read = true;
+  }
+  if (Object.keys(patch).length === 0) {
     return { ok: false, message: 'Send a preference to change.' };
   }
   return { ok: true, patch };
@@ -505,6 +511,16 @@ export async function saveScreenPrefs(patch: PrefsPatch, fetchImpl: SetupFetch =
   if (!response.ok || !data || data.ok !== true) throw answerError(response, data, 'Your preferences could not be saved.');
   if (!isRecord(data.prefs)) throw new Error('Your preferences could not be saved.');
   return normalizeScreenPrefs(data.prefs);
+}
+
+let reportRead: Promise<unknown> | null = null;
+
+// A report card is on this person's screen: setup step 8. Saved once a page
+// load; a failed save is tried again by the next report card.
+export function markReportRead(): void {
+  reportRead ??= saveScreenPrefs({ report_read: true }).catch(() => {
+    reportRead = null;
+  });
 }
 
 export function isSafeId(value: unknown): value is string {

@@ -21,6 +21,7 @@ import {
   initialPageChooserState,
   sendVersionsList,
   versionBSummaryFromRecords,
+  versionPageRef,
   chooseVersion,
   type HistoryCommandRunner,
   type VersionChoice,
@@ -140,9 +141,10 @@ export function PageChooser({
   const base = pageBase(page_ref);
   const chosen = state.chosen && pageBase(state.chosen.page_ref) === base ? state.chosen : null;
   const chosenVersion = chosen && list ? list.versions.find((v) => v.version_id === chosen.version_id) ?? null : null;
-  const openVersion = chosenVersion ?? openVersionFor(list, revision);
-  const effectiveRevision = chosen ? chosen.revision : revision;
   const bRecords = recordsGiven ? version_b_records : state.version_b_records;
+  const drafts = (bRecords as { drafts?: Record<string, string> } | null)?.drafts;
+  const openVersion = chosenVersion ?? openVersionFor(list, revision, page_ref, drafts);
+  const effectiveRevision = chosen ? chosen.revision : revision;
   const bSummary = versionBSummaryFromRecords(bRecords);
 
   const openTag = openVersion ? TAG_LABELS[openVersion.tag] : null;
@@ -154,8 +156,10 @@ export function PageChooser({
       : NOT_SAVED_YET_LABEL;
 
   function choose(version: VersionEntry) {
-    const choice = chooseVersion(page_ref, version, on_choose_version, on_load_revision);
-    dispatch({ type: 'choose', choice });
+    // Another version is another page: its revision number means nothing on this one.
+    const elsewhere = on_choose_version !== undefined && versionPageRef(page_ref, version, drafts) !== page_ref;
+    const choice = chooseVersion(page_ref, version, on_choose_version, elsewhere ? undefined : on_load_revision, drafts);
+    dispatch(elsewhere ? { type: 'close' } : { type: 'choose', choice });
   }
 
   return (

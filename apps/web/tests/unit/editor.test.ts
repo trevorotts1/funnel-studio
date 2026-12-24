@@ -582,7 +582,9 @@ test('F80 top bar: back, settings, checks, chooser, saved mark, devices, modes, 
   for (const slot of ['editor-page-chooser', 'editor-saved-mark', 'editor-history']) {
     const call = seen.find((entry) => entry.slot === slot);
     assert.ok(call, `${slot} mounted`);
-    assert.deepEqual(call?.props, { page_ref: PAGE_REF, revision: REVISION });
+    const { on_view_revision, ...props } = call?.props ?? {};
+    assert.deepEqual(props, { page_ref: PAGE_REF, revision: REVISION });
+    assert.equal(typeof on_view_revision, slot === 'editor-history' ? 'function' : 'undefined', 'only the history can show an older revision');
   }
   const selection = seen.find((entry) => entry.slot === 'editor-selection');
   assert.ok(selection);

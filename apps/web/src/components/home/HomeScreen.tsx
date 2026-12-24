@@ -210,7 +210,7 @@ export function HomeScreen({
   load_has_campaign,
   working_mode = 'do_it_for_me',
   campaign_run_id = null,
-  model_connections = [],
+  model_connections,
   linked_tools = {},
   strip_dismissed = false,
   initial_state,
