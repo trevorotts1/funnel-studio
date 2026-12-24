@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { ID_PATTERN, idSchema, revisionSchema } from './contract/common';
 import { styleChangeSchema, stylePropertySchema } from './contract/commands';
 import { blockMapSchema, type Block, type BlockMap } from './contract/blocks';
-import { charCount, decodeEntities } from './select';
+import { blockAttributes, charCount, decodeEntities } from './select';
 
 export const WORD_CHANGE_ACTION = 'page.change_text';
 export const SET_STYLE_ACTION = 'page.set_style';
@@ -441,6 +441,60 @@ export type AppliedStyle = Partial<{
   colour: string;
   link: string;
 }>;
+
+// The engine's own rule for a page's colours (F68), so a colour offered here is
+// one it takes: every colour in the page's CSS, and the brand's.
+export function pagePalette(html: string, brandColours: readonly string[] = []): string[] {
+  const css = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>|\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
+    .map((match) => match[1] ?? match[2] ?? match[3])
+    .join('\n');
+  const found = new Set<string>();
+  for (const [, long, short, ...rgb] of css.matchAll(
+    /#(?:([0-9a-f]{6})|([0-9a-f]{3}))(?![0-9a-f])|rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\b/gi,
+  )) {
+    if (long) found.add(`#${long.toLowerCase()}`);
+    else if (short) found.add(`#${short.toLowerCase().replace(/./g, '$&$&')}`);
+    else if (rgb.every((part) => Number(part) <= 255)) {
+      found.add(`#${rgb.map((part) => Number(part).toString(16).padStart(2, '0')).join('')}`);
+    }
+  }
+  return [...new Set([...found, ...brandColours.map((colour) => colour.toLowerCase())])];
+}
+
+// How the engine writes each text size (F68's TEXT_SCALE_VARS and TEXT_SCALE_REM).
+const STORED_TEXT_SIZES: Record<string, TextSize> = {
+  'var(--sl-text-small)': 'xs', '0.75rem': 'xs',
+  'var(--sl-text-body)': 'sm', '0.875rem': 'sm',
+  'var(--sl-text-lead)': 'md', '1rem': 'md',
+  'var(--sl-text-subheading)': 'lg', '1.25rem': 'lg',
+  'var(--sl-text-heading)': 'xl', '1.5rem': 'xl',
+  'var(--sl-text-opening)': '2xl', '2rem': '2xl',
+};
+
+// The styles the engine has written on a block's own tag in this revision.
+export function storedBlockStyle(html: string, block: Block): AppliedStyle {
+  const css: Record<string, string> = {};
+  for (const part of decodeEntities(blockAttributes(html, block).style ?? '').split(';')) {
+    const at = part.indexOf(':');
+    if (at > 0) css[part.slice(0, at).trim().toLowerCase()] = part.slice(at + 1).trim().toLowerCase();
+  }
+  const style: AppliedStyle = {};
+  if (css['font-weight']) style.bold = css['font-weight'] === '700' || css['font-weight'] === 'bold';
+  if (css['font-style']) style.italic = css['font-style'] === 'italic';
+  const lines = css['text-decoration-line'] ?? css['text-decoration'] ?? '';
+  if (lines) {
+    style.underline = lines.includes('underline');
+    style.strike_through = lines.includes('line-through');
+  }
+  const alignment = css['text-align'] === 'center' ? 'centre' : css['text-align'];
+  if (alignment === 'left' || alignment === 'centre' || alignment === 'right') style.alignment = alignment;
+  const size = STORED_TEXT_SIZES[css['font-size'] ?? ''];
+  if (size) style.text_size = size;
+  const token = /^var\((--[a-z0-9-]+)\)$/.exec(css.color ?? '')?.[1];
+  const colour = token ? new RegExp(`${token}\\s*:\\s*(#[0-9a-f]{6})(?![0-9a-f])`, 'i').exec(html)?.[1] : css.color;
+  if (colour?.startsWith('#')) style.colour = colour.toLowerCase();
+  return style;
+}
 
 export type EditingRun = {
   block_id: string;

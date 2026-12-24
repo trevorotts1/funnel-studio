@@ -8,6 +8,7 @@ import { loadEditorPictures, loadVersionRecords } from '../../components/editor/
 import type { EditorSlots } from '../../components/editor/EditorFrame';
 import { openAppHref } from '../../components/frame/open-app';
 import { announceAgentEntry } from '../../lib/blocks';
+import { pagePalette } from '../../lib/edit';
 import type { VersionChoice } from '../../lib/history';
 import { splitPageRef } from '../../lib/preview';
 
@@ -30,6 +31,8 @@ export function makeEditorSlots(): EditorSlots {
         page_ref={props.page_ref}
         revision={props.revision}
         block_map={props.block_map}
+        html={props.html}
+        palette={pagePalette(props.html ?? '', props.brand_colours)}
         run_command={props.run_command}
         on_revision={props.on_revision}
         on_select_block={props.on_select_block}
