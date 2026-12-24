@@ -10,6 +10,11 @@ Model routes come from ``--writer-route``/``--checker-route`` or the
 Skill 71's own files are found at ``--skill-root``, ``UFA_SKILL71_ROOT`` or
 ``UFA_PACK_ROOT``/71-blackceo-signature-page.
 
+Start Skill 71's runner with ``runner_env(...)``: its official review receipt is
+written by the runner, not by this worker, and says "independent" with one model
+unless ``SKILL71_REVIEWER_MODEL`` is set there.  A one-model review is refused
+without it.
+
 Exit codes follow the Skill 71 spawn contract: 0 done, 2 connection failure,
 3 the item could not be made or a read/write was refused.
 """
@@ -621,6 +626,28 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
     return result
 
 
+def _model_independence(writer_route: Optional[Route], reviewer_route: Route) -> str:
+    if writer_route is None:
+        return "unknown"
+    same = " ".join(writer_route.model.lower().split()) == " ".join(reviewer_route.model.lower().split())
+    return "same_model" if same else "independent"
+
+
+def runner_env(environ: Mapping[str, str], writer_route: Route,
+               checker_route: Optional[Route] = None) -> Dict[str, str]:
+    """``environ`` for starting Skill 71's runner, so its receipts tell the truth about the reviewer's model.
+
+    The runner never passes the author's model to ``write_review.py``, so naming the reviewer's
+    makes the receipt say ``independent_review: false``; that is why two models leave it unset.
+    """
+    env = dict(environ)
+    env.pop("SKILL71_REVIEWER_MODEL", None)
+    reviewer = checker_route or writer_route
+    if _model_independence(writer_route, reviewer) != "independent":
+        env["SKILL71_REVIEWER_MODEL"] = reviewer.model
+    return env
+
+
 def _model_stamp(writer_route: Optional[Route], checker_route: Optional[Route], route: Route,
                  session: str, author_session: Optional[str]) -> Dict[str, Any]:
     """The stamp Skill 71's write_review applies to model independence.
@@ -632,12 +659,7 @@ def _model_stamp(writer_route: Optional[Route], checker_route: Optional[Route], 
     """
     author_model = writer_route.model if writer_route is not None else None
     reviewer_model = route.model
-    if not author_model:
-        state = "unknown"
-    elif " ".join(author_model.lower().split()) == " ".join(reviewer_model.lower().split()):
-        state = "same_model"
-    else:
-        state = "independent"
+    state = _model_independence(writer_route, route)
     same_session = bool(author_session and session == author_session)
     return {
         "author_session": author_session or "unknown-author",
@@ -721,6 +743,10 @@ def run_item(
                 "outputs": [path.relative_to(run).as_posix() for path in written],
                 "note": str(write_guard.note_path),
             }
+        if (_model_independence(writer_route, route) != "independent"
+                and not os.environ.get("SKILL71_REVIEWER_MODEL", "").strip()):
+            raise ItemFailed("this review has no second model, and Skill 71's runner was started without "
+                             "SKILL71_REVIEWER_MODEL, so its receipt would call the review independent")
         scores = _review(route, brief, material, max_tokens, timeout)
         stamp = _model_stamp(writer_route, checker_route, route, session, author_session)
         scores.update(stamp)

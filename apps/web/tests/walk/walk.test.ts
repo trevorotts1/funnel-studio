@@ -1,0 +1,367 @@
+// WALK: one client from start to finish, through the real code, with no stand-in at a join inside the app
+// (tests/walk/stack.ts says what runs and what is stood in for). Each step says which job it needs; a red step
+// with a job in its name waits for that job, a red step without one is a fault.
+//
+//   node --import tsx --test tests/walk/walk.test.ts
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import '../setup/safe-assert';
+import { chromium, type Browser, type Frame, type Page } from '@playwright/test';
+
+import { serializeSessionCookie, type Session } from '../../src/lib/auth/session';
+import { NAV_ENTRIES } from '../../src/lib/nav';
+import { startStack, until, type Box, type ModelCall, type ModelReply, type Stack } from './stack';
+
+const HELLO = 'What can you do for my bakery?';
+const HELLO_ANSWER = 'I can plan a page for your evening class.';
+const PLAN_ASK = 'Make me a page for the evening bread class.';
+const PLAN_LINE = 'One opt-in page for the evening bread class.';
+const WENT_ON = 'You said yes, so I am building the page now.';
+// Joins no job owns yet, found by this walk (see reports/OPUS-WALK.md in the build's records).
+const CALLS = 'a job nobody has: every call in the frame carries the session';
+const ACCOUNT = 'ACCOUNT';
+const TILES = 'a job nobody has: the same numbers can be asked for twice';
+const AGAIN = 'a job nobody has: an open chat shows what is written next';
+const BUILD = 'a job nobody has: a yes to a plan starts its build';
+const RUN_A = 'run-walk-a';
+const RUN_B = 'run-walk-b';
+
+const inOneDay = () => new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+// The model's words. It asks for the owner's yes once, and goes on once a yes is in what the engine gives it back.
+function replyAsModel({ messages, tools }: ModelCall): ModelReply {
+  const lastOwner = messages.map((message) => message.role).lastIndexOf('user');
+  const asked = JSON.stringify(messages[lastOwner]?.content ?? '');
+  if (tools.includes('check_connection')) return { tool: { name: 'check_connection', arguments: { status: 'ok' } } };
+  if (!asked.includes(PLAN_ASK)) return { text: HELLO_ANSWER };
+  const tool = (name: string) => tools.find((known) => known.replace(/[^a-z]+/g, '.') === name) ?? name;
+  const results = messages.slice(lastOwner + 1).filter((message) => message.role === 'tool');
+  if (results.length === 0) return { tool: { name: tool('campaign.start'), arguments: { goal: PLAN_ASK } } };
+  if (results.length === 1) {
+    const run = /"run_id":"([^"]+)"/.exec(String(results[0].content))?.[1] ?? 'run';
+    return {
+      tool: {
+        name: tool('approval.ask'),
+        arguments: {
+          request: {
+            kind: 'plan_build', action: 'page.build', object: { kind: 'campaign', id: run }, plan: PLAN_LINE,
+            audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'Nothing is live yet.',
+          },
+        },
+      },
+    };
+  }
+  return { text: WENT_ON };
+}
+
+// What the support person's authenticator app shows for this key (RFC 6238).
+function authenticatorCode(key: string): string {
+  const bits = [...key.replace(/=+$/, '')].map((letter) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(letter).toString(2).padStart(5, '0')).join('');
+  const raw = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const mark = createHmac('sha1', raw).update(step).digest();
+  return String((mark.readUInt32BE(mark[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+
+type Client = { box: Box; company: string; name: string; code: string; page: Page; frame: Frame; token: string; refused: string[] };
+
+test('WALK: one client from start to finish', async (t) => {
+  const stack: Stack = await startStack(replyAsModel);
+  let browser = null as Browser | null;
+  const clients: Client[] = stack.boxes.map((box, index) => ({ box, name: `Walk Bakery ${index + 1}`, refused: [] }) as unknown as Client);
+  const [a, b] = clients;
+
+  const step = (name: string, needs: string | null, run: () => Promise<void>) =>
+    t.test(needs ? `${name} [needs ${needs}]` : name, { timeout: 300_000 }, run);
+  let supportCookie = serializeSessionCookie(
+    { token: stack.supportToken, expires_at: new Date(Date.now() + 3_600_000).toISOString() } as Session, Date.now(),
+  ).split(';')[0];
+  const support = (path: string, body: unknown) =>
+    stack.call(`${stack.app}/admin/actions/${path}`, { headers: { cookie: supportCookie }, body });
+  // The app's own route, as the signed-in frame of that client calls it.
+  const appCall = (client: Client, path: string, body?: unknown) =>
+    stack.call(`${stack.app}${path}`, { headers: { 'x-ufa-session': client.token, 'x-fs-frame': '1' }, body });
+  const visibleText = (client: Client) => client.frame.locator('body').innerText();
+  const shows = (client: Client, words: string, ms = 30_000) =>
+    client.frame.getByText(words, { exact: false }).last().waitFor({ state: 'visible', timeout: ms }).catch(async () => {
+      assert.fail(`"${words}" is not on the screen.\nRefused: ${client.refused.slice(-6).join(' | ')}\nScreen: ${(await visibleText(client)).slice(-900)}`);
+    });
+  const openMenu = async (client: Client, label: string) => {
+    const entry = NAV_ENTRIES.find((known) => known.label === label);
+    await client.frame.locator(`nav[aria-label="Main menu"] a[href="/embed${entry?.href}"]`).click({ timeout: 10_000 });
+    await client.frame.waitForURL(`${stack.app}/embed${entry?.href}**`, { timeout: 10_000 });
+    await client.frame.locator('.fs-app[data-gate="ok"]').waitFor({ timeout: 10_000 });
+  };
+  const say = async (client: Client, words: string) => {
+    await client.frame.getByRole('textbox', { name: 'Message' }).fill(words);
+    await client.frame.getByRole('button', { name: 'Send', exact: false }).first().click();
+    await until('the message in the database', 30_000, async () =>
+      stack.rows(`select 1 from public.turns where company_id = '${client.company}' and text = '${words}'`).length === 1);
+  };
+  // Vercel's clock, faster, until the newest turn of that client has ended or waits. The keeper answers before its jobs end.
+  const runTurns = async (client: Client) =>
+    until('the end of the turn', 90_000, async () => {
+      const kept = await stack.runKeeper();
+      assert.equal(kept.status, 200, `the keeper answered ${kept.status}: ${kept.text}`);
+      await new Promise((done) => setTimeout(done, 2_000));
+      const [job] = stack.rows(`select state, waiting_on, reason from public.jobs where company_id = '${client.company}'
+        and kind = 'turn' order by created_at desc limit 1`) as Array<{ state: string; waiting_on: string | null; reason: string | null }>;
+      return !['queued', 'running'].includes(job.state) && job;
+    });
+  const openFromCommandCenter = async (client: Client) => {
+    browser ??= await chromium.launch();
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
+    client.page = await context.newPage();
+    client.page.on('response', async (response) => {
+      const url = new URL(response.url());
+      const token = response.request().headers()['x-ufa-session'];
+      if (url.origin !== stack.app) return;
+      if (token) client.token = token;
+      if (url.pathname.startsWith('/api/') && response.status() >= 400) {
+        client.refused.push(`${response.request().method()} ${url.pathname} ${response.status()} ${(await response.text().catch(() => '')).slice(0, 160)}`);
+      }
+    });
+    client.page.on('pageerror', (error) => client.refused.push(`page error: ${error.message}`));
+    await client.page.goto(`${client.box.address}/walk/sign-in`);
+    // A box paired in the last minute may not frame the app yet (src/middleware.ts keeps the paired boxes for 60 seconds),
+    // so the page is opened again, as an owner would.
+    client.frame = await until('the app inside Command Center', 150_000, async () => {
+      await client.page.goto(`${client.box.address}/funnel-studio`);
+      await client.page.waitForTimeout(10_000);
+      return client.page.frames().find((frame) => frame.url().startsWith(`${stack.app}/embed`));
+    });
+    await client.frame.locator('main[data-embed][data-status="signed_in"]').waitFor({ timeout: 120_000 });
+    await client.frame.locator('.fs-app[data-gate="ok"]').waitFor({ timeout: 60_000 });
+  };
+
+  try {
+    await step('support signs in on the app and passes the second step', 'ADMINDOOR', async () => {
+      const sent = await stack.call(`${stack.app}/api/session`, { body: { email: 'support@example.test' } });
+      assert.equal(sent.status, 200, sent.text);
+      const [mail] = stack.rows("select code from auth.sent_mail where email = 'support@example.test' order by sent_at desc limit 1");
+      assert.ok(mail, 'no code was emailed to the named support person');
+      const signedIn = await stack.call(`${stack.app}/api/session`, { body: { email: 'support@example.test', code: mail.code } });
+      assert.equal(signedIn.status, 200, signedIn.text);
+      const { token, setup } = signedIn.json.second_step;
+      stack.secrets.push(setup.secret);
+      const second = await stack.call(`${stack.app}/api/session`, { body: { second_step: token, code: authenticatorCode(setup.secret) } });
+      assert.equal(second.status, 200, second.text);
+      supportCookie = String(second.headers['set-cookie']).split(';')[0];
+      const door = await stack.call(`${stack.app}/admin`, { headers: { cookie: supportCookie } });
+      assert.equal(door.status, 200, 'the support console opens');
+    });
+
+    await step('support makes two companies and their pairing codes', null, async () => {
+      const stranger = await stack.call(`${stack.app}/admin/actions/companies`, { body: { company_name: 'Nobody' } });
+      assert.ok([307, 401].includes(stranger.status), `no session makes no company: ${stranger.status} ${stranger.text}`);
+      assert.deepEqual(stack.rows("select 1 from public.companies where company_name = 'Nobody'"), []);
+      for (const client of clients) {
+        const made = await support('companies', { company_name: client.name });
+        assert.equal(made.status, 201, made.text);
+        client.company = made.json.company.company_id;
+        const on = await support(`companies/${client.company}/app`, { app_on: true });
+        assert.equal(on.status, 200, on.text);
+        const code = await support('pairing-codes', { company_id: client.company, owner_email: client.box.owner });
+        assert.equal(code.status, 201, code.text);
+        client.code = code.json.code;
+      }
+    });
+
+    await step('each box pairs through Command Center with its own key', null, async () => {
+      for (const client of clients) {
+        const signIn = await stack.call(`${client.box.address}/walk/sign-in`);
+        const cookie = String(signIn.headers['set-cookie']).split(';')[0];
+        const pair = (code: string) =>
+          stack.call(`${client.box.address}/api/funnel-studio/pair`, { headers: { cookie }, body: { code } });
+        assert.equal((await stack.call(`${client.box.address}/api/funnel-studio/pair`, { body: { code: client.code } })).status, 403);
+        if (client === b) assert.equal((await pair(a.code)).status, 409, 'a used code pairs no second box');
+        const paired = await pair(client.code);
+        assert.equal(paired.status, 201, paired.text);
+        assert.equal(paired.json.company_id, client.company);
+      }
+    });
+
+    await step('the owner opens the app from Command Center and is signed in', null, async () => {
+      await openFromCommandCenter(a);
+      const session = await appCall(a, '/api/session');
+      assert.equal(session.json?.session?.company_id, a.company, session.text);
+      assert.equal(session.json.session.role, 'owner');
+    });
+
+    await step('every screen opens inside the frame with nothing refused', `JOINS1, ${CALLS}, ${TILES}`, async () => {
+      const wrong: string[] = [];
+      for (const entry of NAV_ENTRIES) {
+        a.refused.length = 0;
+        try {
+          await openMenu(a, entry.label);
+          await a.page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => undefined);
+          const text = await visibleText(a);
+          if (/This page is not here|coming in this build|not available right now|could not be (read|loaded)|is connected\./i.test(text)) {
+            wrong.push(`${entry.label}: ${text.match(/[^\n]*(not here|coming in this build|not available|could not be (?:read|loaded)|is connected\.)[^\n]*/i)?.[0]}`);
+          }
+        } catch (error) {
+          wrong.push(`${entry.label}: ${String(error).split('\n')[0]}`);
+        }
+        wrong.push(...a.refused.map((line) => `${entry.label}: ${line}`));
+      }
+      assert.deepEqual(wrong, []);
+    });
+
+    await step('the owner adds, tests and chooses a model', null, async () => {
+      const added = await appCall(a, '/api/connect', {
+        action: 'add_model', connection_name: 'Walk model', kind: '9router_style', address: stack.modelAddress, model: 'walk-model',
+        key: 'walk-model-key',
+      });
+      assert.equal(added.status, 201, added.text);
+      const connection_id = added.json.connection_id as string;
+      const chosen = await appCall(a, '/api/connect', { action: 'choose_model', connection_id });
+      assert.equal(chosen.status, 200, chosen.text);
+      const tested = await appCall(a, '/api/connect', { action: 'test_model', connection_id });
+      assert.equal(tested.json?.passed, true, tested.text);
+    });
+
+    const sendSignIn = async (client: Client) => {
+      const cookie = String((await stack.call(`${client.box.address}/walk/sign-in`)).headers['set-cookie']).split(';')[0];
+      return stack.call(`${client.box.address}/api/funnel-studio/link`, { headers: { cookie }, body: { owner_approved: true } });
+    };
+    const accountsOf = (client: Client) =>
+      stack.rows(`select distinct on (record_id) text::jsonb as kept from ufa.records where client_id = '${client.company}' and kind = 'binding'
+        order by record_id, revision desc`).map((row) => row.kept);
+
+    await step("the box sends the owner's Convert & Flow sign-in", null, async () => {
+      const sent = await sendSignIn(a);
+      assert.equal(sent.status, 201, sent.text);
+      const report = (await appCall(a, '/api/connect')).json?.report;
+      assert.equal(report?.convert_and_flow?.state, 'linked', JSON.stringify(report));
+    });
+
+    await step("the engine knows the owner's Convert & Flow account", null, async () => {
+      await appCall(a, '/api/ads'); // the engine opens its store at the first question
+      const accounts = accountsOf(a);
+      assert.equal(accounts.length, 1, 'the sign-in is linked, but no code writes the engine\'s account record (binding), so campaign.start is refused');
+      assert.equal(accounts[0].location_name, 'Walk Bakery', 'the account is what Convert & Flow said');
+      assert.notEqual((await sendSignIn(b)).status, 201, 'the second company cannot link the first one\'s account');
+      assert.deepEqual(accountsOf(b), []);
+      assert.deepEqual(stack.rows(`select 1 from public.caf_connections where company_id = '${b.company}' and state = 'linked'`), []);
+    });
+
+    await step('the owner writes in the chat', `JOINS1, ${CALLS}`, async () => {
+      await openMenu(a, 'Your agent');
+      await say(a, HELLO);
+      await shows(a, HELLO);
+      await until('the queued turn', 10_000, async () =>
+        stack.rows(`select 1 from public.jobs where company_id = '${a.company}' and kind = 'turn'`).length === 1);
+    });
+
+    await step('the keeper runs the turn through the engine', null, async () => {
+      const job = await runTurns(a);
+      assert.equal(job.state, 'done', JSON.stringify(job));
+      assert.ok(stack.modelCalls.some((call) => JSON.stringify(call.messages).includes(HELLO)), 'the model got the owner\'s words');
+    });
+
+    await step('the answer appears in the chat', `JOINS1, ${CALLS}`, () => shows(a, HELLO_ANSWER));
+
+    await step('a page is planned and the owner is asked for a yes in the chat', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}`, async () => {
+      a.refused.length = 0;
+      await say(a, PLAN_ASK);
+      const job = await runTurns(a);
+      assert.equal(`${job.state} ${job.waiting_on}`, 'waiting approval', JSON.stringify(job));
+      await shows(a, PLAN_ASK);
+      await a.frame.locator('summary', { hasText: 'Waiting at step' }).last().click({ timeout: 10_000 });
+      await shows(a, 'Your campaign has started.');
+      await shows(a, PLAN_LINE);
+    });
+
+    await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}`, async () => {
+      await shows(a, 'Approve', 10_000);
+      await a.frame.getByRole('button', { name: 'Approve', exact: true }).first().click({ timeout: 10_000 });
+      const [decided] = await until('the stored yes', 30_000, async () => {
+        const rows = stack.rows(`select status, decided_in from public.approvals where company_id = '${a.company}' and status <> 'pending'`);
+        return rows.length > 0 && rows;
+      });
+      assert.deepEqual(decided, { status: 'approved', decided_in: 'app' });
+      const job = await runTurns(a);
+      assert.equal(job.state, 'done', JSON.stringify(job));
+      await shows(a, WENT_ON);
+    });
+
+    await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}, ${BUILD}`, async () => {
+      const yes = stack.rows(`select 1 from public.approvals where company_id = '${a.company}' and status = 'approved'`);
+      assert.equal(yes.length, 1, 'there is no yes to act on yet');
+      const jobs = await until('what the yes started', 90_000, async () => {
+        await stack.runKeeper();
+        const rows = stack.rows(`select kind, state, reason from public.jobs where company_id = '${a.company}' and kind <> 'turn'
+          and coalesce(payload ->> 'engine_tick', '') <> 'true'`) as Array<{ kind: string; state: string; reason: string | null }>;
+        return rows.some((job) => job.kind === 'heavy' || job.state === 'failed') && rows;
+      });
+      assert.ok(jobs.some((job) => job.kind === 'heavy'), JSON.stringify(jobs));
+    });
+
+    await step("the lists and results show the company's own rows", `JOINS1, ${TILES}`, async () => {
+      stack.sandboxWork(a.company, RUN_A);
+      stack.sandboxWork(b.company, RUN_B);
+      a.refused.length = 0;
+      await openMenu(a, 'Pages');
+      await shows(a, RUN_A);
+      await openMenu(a, 'Leads');
+      await shows(a, RUN_A);
+      await openMenu(a, 'Results');
+      await openMenu(a, 'Leads');
+      await openMenu(a, 'Results'); // the same numbers asked for a second time
+      await a.page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => undefined);
+      assert.deepEqual(a.refused, []);
+    });
+
+    await step('unlinked, the campaigns keep their account and the work waits; linking again carries on', null, async () => {
+      const campaigns = () => stack.rows(`select record_id, text from ufa.records where client_id = '${a.company}' and kind = 'campaign' order by record_id, revision`);
+      const before = campaigns();
+      const off = await appCall(a, '/api/connect', { action: 'unlink_caf' });
+      assert.equal(off.status, 200, off.text);
+      assert.deepEqual(stack.rows(`select state from public.caf_connections where company_id = '${a.company}'`), [{ state: 'not_linked' }]);
+      assert.deepEqual(stack.rows(`select state from public.jobs where company_id = '${a.company}' and kind = 'heavy' and state in ('queued', 'running')`), []);
+      assert.equal(accountsOf(a).length, 1);
+      assert.equal((await sendSignIn(a)).status, 201);
+      assert.deepEqual(accountsOf(a).map((kept) => kept.revision), [2]);
+      assert.deepEqual(campaigns(), before);
+    });
+
+    await step('a second company opens the app and sees none of it', null, async () => {
+      await openFromCommandCenter(b);
+      const theirs = [HELLO, HELLO_ANSWER, PLAN_ASK, PLAN_LINE, WENT_ON, RUN_A, a.company, a.name];
+      for (const entry of NAV_ENTRIES) {
+        await openMenu(b, entry.label);
+        await b.page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => undefined);
+        const html = await b.frame.content();
+        assert.deepEqual(theirs.filter((words) => html.includes(words)), [], entry.label);
+      }
+      const chats = stack.rows(`select id from public.chats where company_id = '${a.company}'`);
+      assert.ok(chats.length > 0, 'the first company has a chat to look for');
+      for (const { id } of chats) {
+        for (const path of [`/api/message?chat_id=${id}`, `/api/chats/${id}`, `/api/events?chat_id=${id}`]) {
+          const mine = await appCall(a, path);
+          const answer = await appCall(b, path);
+          assert.notEqual(answer.status, 200, `${path} answered the second company`);
+          assert.deepEqual(theirs.filter((words) => answer.text.includes(words)), [], path);
+          if (path.startsWith('/api/message')) assert.equal(mine.status, 200, `the control: the first company reads ${path}: ${mine.text}`);
+        }
+      }
+    });
+
+    await step("a second company's lists show its own rows only", null, async () => {
+      await openMenu(b, 'Pages');
+      await shows(b, RUN_B);
+      assert.equal((await visibleText(b)).includes(RUN_A), false);
+    });
+
+    await step('no key, code or pass is left in a log', null, async () => {
+      const logs = stack.logs(Infinity);
+      for (const held of stack.secrets) assert.equal(logs.includes(held), false, 'a secret value is in a log');
+    });
+  } finally {
+    if (process.env.WALK_LOGS) console.log(stack.logs(3_000));
+    await browser?.close();
+    await stack.stop();
+  }
+});

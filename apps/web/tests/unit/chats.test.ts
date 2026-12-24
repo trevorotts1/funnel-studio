@@ -528,6 +528,26 @@ test('F73-A1 title rule: a new chat is named after the first message, shortened 
   assert.equal(normalizeChatTitle('x'.repeat(201)), null);
 });
 
+test("F73-A1 Today is the viewer's own day, not the UTC day", () => {
+  const before = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    // Winter: 8:00 PM Eastern on Dec 23 is already Dec 24 in UTC.
+    const evening = Date.parse('2026-12-24T01:00:00Z');
+    assert.equal(chatAgeGroup('2026-12-23T18:00:00Z', evening), 'today', '1:00 PM the same day');
+    assert.equal(chatAgeGroup('2026-12-23T05:00:00Z', evening), 'today', 'local midnight');
+    assert.equal(chatAgeGroup('2026-12-23T04:59:59Z', evening), 'last_30_days', 'one second before local midnight');
+    // The next morning, last evening's chat is no longer Today.
+    assert.equal(chatAgeGroup('2026-12-24T01:00:00Z', Date.parse('2026-12-24T14:00:00Z')), 'last_30_days');
+    // Summer time moves local midnight to 04:00 UTC.
+    assert.equal(chatAgeGroup('2026-07-01T04:00:00Z', Date.parse('2026-07-02T00:30:00Z')), 'today');
+    assert.equal(chatAgeGroup('2026-07-01T03:59:59Z', Date.parse('2026-07-02T00:30:00Z')), 'last_30_days');
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+});
+
 test('F73-A1 grouping: Today, Last 30 days and Older by last activity, newest first, hidden left out', () => {
   const chats = [
     ...companyAChats(),
@@ -554,10 +574,7 @@ test('F73-A1 grouping: Today, Last 30 days and Older by last activity, newest fi
   );
   assert.equal(JSON.stringify(groups).includes('Hidden spring notes'), false);
 
-  // Boundaries: same UTC day is Today; exactly thirty days back is Last 30 days;
-  // one second earlier is Older.
-  assert.equal(chatAgeGroup('2026-12-23T00:00:00Z', NOW), 'today');
-  assert.equal(chatAgeGroup('2026-12-22T23:59:59Z', NOW), 'last_30_days');
+  // Boundaries: exactly thirty days back is Last 30 days; one second earlier is Older.
   assert.equal(chatAgeGroup('2026-11-23T12:00:00Z', NOW), 'last_30_days');
   assert.equal(chatAgeGroup('2026-11-23T11:59:59Z', NOW), 'older');
 

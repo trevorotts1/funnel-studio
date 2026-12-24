@@ -71,7 +71,7 @@ async function seedQueued(
   return job;
 }
 
-type Claims = { company_id: string; owner_id: string; role: 'owner' | 'member'; expires_at: string };
+type Claims = { company_id: string; owner_id: string; role: 'owner' | 'member'; expires_at: string; app_on?: boolean };
 
 function verifierFor(claimsByToken: Record<string, Claims>): SessionVerifier {
   return {
@@ -248,8 +248,9 @@ test('today\'s limits route: the company comes from the session only, the plain 
   const day = easternDay(at(0));
   await store.bumpDailyUsage(A, day, { jobs: 1, sandbox_seconds: 300, pictures: 2 });
   const verifier = verifierFor({
-    tok_a: { company_id: A, owner_id: 'owner_a', role: 'owner', expires_at: utcSeconds(at(3600)) },
-    tok_b: { company_id: B, owner_id: 'owner_b', role: 'owner', expires_at: utcSeconds(at(3600)) },
+    tok_a: { company_id: A, owner_id: 'owner_a', role: 'owner', expires_at: utcSeconds(at(3600)), app_on: true },
+    tok_b: { company_id: B, owner_id: 'owner_b', role: 'owner', expires_at: utcSeconds(at(3600)), app_on: true },
+    tok_frozen: { company_id: A, owner_id: 'owner_a', role: 'owner', expires_at: utcSeconds(at(3600)), app_on: false },
   });
   const handler = makeTodayLimitsHandler({
     verifier,
@@ -294,7 +295,10 @@ test('today\'s limits route: the company comes from the session only, the plain 
   assert.equal(badSession.status, 401);
   assert.equal(((await badSession.json()) as { ok: boolean }).ok, false);
 
+  assert.equal((await handler(getRequest('tok_frozen'))).status, 404, 'a frozen company\'s live session is refused');
+
   const unconfigured = makeTodayLimitsHandler({ verifier: null, store: null });
+  assert.equal((await unconfigured(getRequest())).status, 401, 'no session is refused before the settings are read');
   assert.equal((await unconfigured(getRequest('tok_a'))).status, 503);
 });
 

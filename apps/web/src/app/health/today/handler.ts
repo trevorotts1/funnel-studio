@@ -4,8 +4,9 @@
 // use, the company's caps, the rows to draw, and the plain line when a cap is
 // reached.
 
-import { authenticateRequest, jsonResponse } from '../../../lib/auth/http';
+import { jsonResponse, requireSession } from '../../../lib/auth/http';
 import type { SessionVerifier } from '../../../lib/auth/issuer';
+import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
 import { easternDay, type JobStore } from '../../../lib/jobs';
 import {
   RESET_LINE,
@@ -22,13 +23,14 @@ export type TodayLimitsDeps = {
 
 export function makeTodayLimitsHandler(deps: TodayLimitsDeps): (request: Request) => Promise<Response> {
   return async (request: Request): Promise<Response> => {
+    if (!readSessionHeader(request) && !readSessionCookieToken(request)) {
+      return jsonResponse({ ok: false, refusal: 'no_session', message: 'A session is needed.' }, 401);
+    }
     if (!deps.verifier || !deps.store) {
       return jsonResponse({ ok: false, message: "Today's limits are not available right now." }, 503);
     }
-    const found = await authenticateRequest(request, deps.verifier, { allowCookie: true });
-    if (!found.ok) {
-      return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
-    }
+    const found = await requireSession(request, deps.verifier);
+    if (!found.ok) return found.response;
     try {
       const now = (deps.now ?? (() => new Date()))();
       const day = easternDay(now);

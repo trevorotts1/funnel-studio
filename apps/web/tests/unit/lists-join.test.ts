@@ -267,6 +267,49 @@ test('each list renders one stored row of its own company and none of another', 
   }
 });
 
+test('SEEIT: a stored page shows its phone and desktop picture and its look, and none of another company', async () => {
+  for (const [company, run] of [[A, 'run-a'], [B, 'run-b']]) {
+    const folder = `runs/${company}/${run}/solo/A`;
+    Object.assign(engine[company].page_revision[0].body, {
+      pictures: [{ view: 'phone', file: `${folder}/r1-phone.png` }, { view: 'desktop', file: `${folder}/r1-desktop.png` }],
+      look_receipt: { status: 'failed', round: 2, failing_lines: [`The button of ${run} is hard to see.`] },
+      design_record: { layout: 'Split hero', direction: 'Warm paper' },
+    });
+  }
+  const body = await (await get('pages')).json();
+  const html = renderToStaticMarkup(createElement(ListScreen, { kind: 'pages', company_id: A, records: body }));
+  assert.ok(html.includes(`data-picture-ref="${PAGE}:r1:phone"`));
+  assert.ok(html.includes(`data-picture-ref="${PAGE}:r1:desktop"`));
+  for (const words of ['Look: round 2 of 3', 'The button of run-a is hard to see.', 'Split hero', 'Warm paper', '>Blocked<']) {
+    assert.ok(html.includes(words), words);
+  }
+  assert.ok(!html.includes('run-b'));
+
+  const foreign = renderToStaticMarkup(
+    createElement(ListScreen, { kind: 'pages', company_id: A, records: { records: engine[B].page_revision } }),
+  );
+  assert.ok(!foreign.includes('data-picture-ref') && !foreign.includes('run-b'));
+
+  delete engine[A].page_revision[0].body.pictures;
+  const bare = renderToStaticMarkup(
+    createElement(ListScreen, { kind: 'pages', company_id: A, records: { records: engine[A].page_revision } }),
+  );
+  assert.ok(bare.includes('No phone picture stored.') && !bare.includes('data-picture-ref'));
+});
+
+test('SEEIT: a look blocked by an automatic fail alone shows its reason on the Pages screen', async () => {
+  engine[A].page_revision[0].body.look_receipt = {
+    status: 'blocked',
+    round: 3,
+    failing_lines: [],
+    automatic_fails: ['look 1: a face is distorted'],
+  };
+  const body = await (await get('pages')).json();
+  const html = renderToStaticMarkup(createElement(ListScreen, { kind: 'pages', company_id: A, records: body }));
+  assert.ok(html.includes('Look: blocked'));
+  assert.ok(html.includes('look 1: a face is distorted'));
+});
+
 test('the four pages mount the screen that reads the stored records', async () => {
   for (const [Page, kind] of [[PagesPage, 'pages'], [QuizzesPage, 'quizzes'], [TestsPage, 'tests'], [LeadsPage, 'leads']] as const) {
     const screen = await Page({});

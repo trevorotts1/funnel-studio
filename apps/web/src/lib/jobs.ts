@@ -117,7 +117,7 @@ export interface JobStore {
   // The caps set in the admin console; null is not set.
   getDailyCaps(companyId: string): Promise<DailyCaps>;
   deleteFinishedTimedJobs(companyId: string, before: string): Promise<void>;
-  // When the keeper last ran, kept apart from the jobs: an empty queue has no job to show it.
+  // One time for the whole app: when the keeper last ran. Null: never.
   recordKeeperBeat(at: string): Promise<void>;
   lastKeeperBeat(): Promise<string | null>;
 }
@@ -508,6 +508,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
   const leaseSeconds = Math.max(1, Math.floor(deps.leaseSeconds ?? DEFAULT_LEASE_SECONDS));
   const globalCap = Math.max(0, Math.floor(deps.globalSandboxCap ?? DEFAULT_GLOBAL_SANDBOX_CAP));
   const { store } = deps;
+  await store.recordKeeperBeat(utcSeconds(clock())).catch(() => undefined); // the work goes on even when this write fails
 
   // 1. Timed engine work: one clock for a company with the app on. Companies
   // with the app off get no timed work queued, whatever a schedule says.
@@ -760,6 +761,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
 // ---------------------------------------------------------------------------
 
 export class InMemoryJobStore implements JobStore {
+  private keeperBeat: string | null = null;
   private readonly rows = new Map<string, JobRow>();
   private readonly seqOf = new Map<string, number>();
   private readonly uniqueKeyOf = new Map<string, string>();
@@ -771,12 +773,19 @@ export class InMemoryJobStore implements JobStore {
   }> = [];
   private readonly usageRows = new Map<string, DailyUsageRow>();
   private nextSeq = 1;
-  private keeperBeat: string | null = null;
   readonly dailyCaps = new Map<string, DailyCaps>();
   companies: CompanyAppFlag[];
 
   constructor(options: { companies?: CompanyAppFlag[] } = {}) {
     this.companies = (options.companies ?? []).map((company) => ({ ...company }));
+  }
+
+  async recordKeeperBeat(at: string): Promise<void> {
+    this.keeperBeat = at;
+  }
+
+  async lastKeeperBeat(): Promise<string | null> {
+    return this.keeperBeat;
   }
 
   async listCompanies(): Promise<CompanyAppFlag[]> {
@@ -943,14 +952,6 @@ export class InMemoryJobStore implements JobStore {
 
   async getDailyCaps(companyId: string): Promise<DailyCaps> {
     return { ...this.dailyCaps.get(companyId) };
-  }
-
-  async recordKeeperBeat(at: string): Promise<void> {
-    this.keeperBeat = at;
-  }
-
-  async lastKeeperBeat(): Promise<string | null> {
-    return this.keeperBeat;
   }
 
   heartbeatsFor(jobId: string): Array<{ company_id: string; job_id: string; beat_at: string; lease_expires_at: string }> {
@@ -1254,12 +1255,12 @@ export class SupabaseJobStore implements JobStore {
 
   async recordKeeperBeat(at: string): Promise<void> {
     const { error } = await this.client.rpc('app_record_keeper_beat', { p_beat_at: at });
-    if (error) throw new Error(`could not store the keeper's beat: ${error.message}`);
+    if (error) throw new Error(`could not record the keeper run: ${error.message}`);
   }
 
   async lastKeeperBeat(): Promise<string | null> {
     const { data, error } = await this.client.rpc('app_last_keeper_beat');
-    if (error) throw new Error(`could not read the keeper's beat: ${error.message}`);
+    if (error) throw new Error(`could not read the last keeper run: ${error.message}`);
     return contractTime(data as string | null);
   }
 }
