@@ -554,7 +554,7 @@ test('F96-A3: the framed path sets and reads no cookie; every framed answer has 
   assert.match(frameSource, /httpsOrigin\(event\.origin\)/, 'frame accepts only an https parent origin');
   assert.match(frameSource, /setMemorySession\(/, 'the traded session is shared with the app');
   assert.match(frameSource, /requestPassMessage\(/, 'frame asks for a fresh pass');
-  assert.match(frameSource, /useRef<Session/, 'session lives in page memory');
+  assert.match(frameSource, /getMemorySession\(\)/, 'session lives in page memory');
   assert.match(frameSource, /window\.parent\.postMessage/, 'frame talks to Command Center');
   const embedPage = readFileSync(join(appDir, 'embed/[[...path]]/page.tsx'), 'utf8');
   assert.equal(/cookies\s*\(/.test(embedPage), false, 'embed page reads no cookie');
