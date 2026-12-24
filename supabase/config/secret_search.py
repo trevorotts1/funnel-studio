@@ -126,10 +126,9 @@ RULES: tuple[Rule, ...] = (
         "long-value-for-key-name",
         re.compile(
             r"(?i)\b[A-Za-z0-9_.-]*"
-            r"(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?token|auth[_-]?token|"
-            r"private[_-]?key|service[_-]?role[_-]?key|client[_-]?secret|"
-            r"signing[_-]?secret|webhook[_-]?secret|password|passwd)"
-            r"[A-Za-z0-9_.-]*\s*[:=]\s*[\"']?([A-Za-z0-9+/=_-]{32,})[\"']?"
+            r"(?:api[_-]?key|apikey|secret|token|private[_-]?key|"
+            r"service[_-]?role[_-]?key|password|passwd)"
+            r"[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9+/=_-]{32,})[\"']?"
         ),
         _looks_like_a_value,
     ),

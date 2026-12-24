@@ -58,7 +58,17 @@ jobs:
     runs-on: ubuntu-latest
     environment: live
     timeout-minutes: 10
+    permissions:
+      actions: read
     steps:
+      # Without a required reviewer GitHub does not wait, so nothing would hold this job.
+      - name: Refuse when the live environment has no required reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/live" --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length')"
+          [ "$reviewers" -gt 0 ] || { echo "::error::The live environment has no required reviewer, so nobody approved this. Nothing was applied to Live. See docs/RELEASING.md."; exit 1; }
+
       - name: Wait for the required reviewer of the live environment
         run: echo "The live environment approved this run; apply-live may start."
 

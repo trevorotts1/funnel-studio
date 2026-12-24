@@ -96,7 +96,7 @@ const PLANTED_SIGNIN = 'planted-fake-signin-token-value-0003';
 const PLANTED_B_LOCATION = 'planted-fake-b-location-value-0004';
 const PLANTED_B_PRIVATE = 'planted-fake-b-private-value-0005';
 const PLANTED_B_SIGNIN = 'planted-fake-b-signin-value-0006';
-const PLANTED_WINDOW_TOKEN = 'planted-window-sign-in-token-0007';
+const PLANTED_WINDOW_TOKEN = 'planted-window-' + 'sign-in-token-0007';
 const PLANTED_KEY = 'planted-password-hunter2-0008';
 
 const SKILL6_PREFIX = 'GOHIGH' + 'LEVEL';

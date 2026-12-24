@@ -170,8 +170,9 @@ It fails on anything shaped like a key: private-key blocks, cloud access key
 ids, GitHub and GitLab tokens, Slack, Stripe, SendGrid, npm, PyPI and Hugging
 Face tokens, model-provider keys (`sk-` shapes), Google API keys and OAuth
 secrets, Supabase secret and access keys, Telegram bot tokens, JWT-shaped
-strings, and any long mixed value assigned to a key-like name (for example an
-API key, secret, token or password). Findings name only the file, the line and
+strings, and any value of 32 characters or more with letters and digits given
+to a name that contains secret, token, password or a kind of key (API, private,
+service role), also in JSON. Findings name only the file, the line and
 the rule; the matching value is never printed (F110-A1).
 
 When it fails, remove the key from the change. If the key was ever real,
@@ -210,6 +211,14 @@ GitHub's environment settings. GitHub holds the job until that reviewer
 approves. The job that applies the change, `apply-live`, declares
 `needs: [approve-live]`, carries the same `live` environment, and is the only
 job that receives `LIVE_SUPABASE_DB_URL` (F110-A3).
+
+**Not possible yet on this repository.** GitHub offers required reviewers on a
+private repository only on its Enterprise plan; on Free, Pro and Team they
+exist for public repositories only, and this repository is private on Pro.
+Without a reviewer GitHub does not wait for anybody, so `approve-live` asks
+GitHub whether `live` has one and fails when it does not: **Release applies
+nothing to Live until Trevor chooses** a plan that has required reviewers for
+private repositories, or another approval step in its place.
 
 To apply to Live (only on Trevor's word): open Actions, choose **Release**,
 choose **Run workflow**, and select `live`. Nothing starts until the required
