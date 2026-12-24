@@ -56,6 +56,7 @@ function pageMap(revision: number): BlockMap {
   };
 }
 
+const SESSION = 'framed-session';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const done = (details: unknown) => json({ state: 'done', message: 'Done.', details });
 const refused = () => json({ state: 'refused', message: 'Not here.' });
@@ -65,6 +66,7 @@ type Screen = {
   container: FakeElement;
   sent: Sent[];
   requests: string[];
+  tokens: Array<string | null>; // the framed session each request carried, in the order of requests
   find: (test: (element: FakeElement) => boolean) => FakeElement | undefined;
   press: (label: string) => Promise<void>;
   message: (data: unknown) => Promise<void>;
@@ -96,6 +98,7 @@ async function withScreen(
   });
   const sent: Sent[] = [];
   const requests: string[] = [];
+  const tokens: Array<string | null> = [];
   Object.assign(globals, {
     document,
     window,
@@ -103,6 +106,7 @@ async function withScreen(
     fetch: async (input: unknown, init: RequestInit = {}) => {
       const url = String(input);
       requests.push(`${init.method ?? 'GET'} ${url}`);
+      tokens.push(new Headers(init.headers).get(SESSION_HEADER));
       const command = init.body ? (JSON.parse(String(init.body)).command as Sent) : null;
       if (command) sent.push(command);
       return answer(url, command);
@@ -115,6 +119,7 @@ async function withScreen(
     (node.children as FakeElement[]).flatMap((child) => [child, ...all(child)]);
   const find = (matches: (element: FakeElement) => boolean) => all(container).find(matches);
   const root = createRoot(container as unknown as Element);
+  setMemorySession({ token: SESSION });
   try {
     await act(async () => root.render(element));
     await settle();
@@ -122,6 +127,7 @@ async function withScreen(
       container,
       sent,
       requests,
+      tokens,
       find,
       press: async (label) => {
         const button = find(
@@ -140,8 +146,11 @@ async function withScreen(
         await settle();
       },
     });
+    // Inside Command Center there is no cookie: a request without the session is refused.
+    assert.deepEqual(requests.filter((_request, at) => tokens[at] !== SESSION), [], 'every request carries the framed session');
   } finally {
     await act(async () => root.unmount());
+    setMemorySession(null);
     for (const [name, value] of saved) {
       if (value === undefined) delete globals[name];
       else globals[name] = value;
@@ -421,23 +430,82 @@ test('SEEIT: the words editor shows each step\'s stored words, and Preview walks
   );
 });
 
+test('SEEIT: an old engine answer that comes late does not put back the steps from before a change', async () => {
+  const question = (id: string) => ({ id, question: `Question ${id}` });
+  const before = { questions: [question('q1'), question('q2')] };
+  const after = { questions: [question('q1'), question('made_by_engine'), question('q2')] };
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await withScreen(
+    createElement(QuizStepViewHost, {
+      quiz_id: QUIZ,
+      initial_steps: quizStepsFromDraft(before, QUIZ, 2),
+      initial_map: quizMapFromDraft(before, QUIZ),
+      campaign_run_id: RUN,
+    }),
+    async (url, command) => {
+      if (url.startsWith('/api/preview')) return new Response(previewHtml(PAGE_HTML));
+      if (command?.action === 'quiz.step_pages') {
+        if (command.inputs.revision === 3) return done(quizStepsFromDraft(after, QUIZ, 3));
+        await held;
+        return done(quizStepsFromDraft(before, QUIZ, 2));
+      }
+      if (command?.action === 'quiz.add_step') return done({ revision: 3 });
+      return refused();
+    },
+    async ({ find, press, requests }) => {
+      const shown = () => [
+        find((entry) => entry.hasAttribute('data-revision'))?.getAttribute('data-revision'),
+        Boolean(find((entry) => entry.getAttribute('data-step-id') === 'made_by_engine')),
+      ];
+      await press('New step');
+      assert.deepEqual(shown(), ['3', true], 'the changed quiz is shown');
+      const old = () => requests.filter((request) => request.includes('/api/preview') && request.includes('revision=2')).length;
+      const asked = old();
+      release();
+      await settle();
+      assert.ok(old() > asked, 'the late answer did arrive');
+      assert.deepEqual(shown(), ['3', true], 'and changed nothing');
+    },
+  );
+});
+
+test('SEEIT: the Checks panel of the page editor shows the stored checks of the shown revision', async () => {
+  const checks = {
+    revision: 3,
+    measured_checks: [{ check_name: 'Page check', passed: false, detail: 'the button is 40 pixels high' }],
+    look: 'passed',
+    look_lines: [],
+  };
+  await withScreen(
+    createElement(EditorHost, { campaign: RUN, page: 'solo:A', revision: 3 }),
+    (url, command) => {
+      if (url.includes('part=checks')) return json({ ok: true, checks });
+      if (url.includes('/api/preview')) return new Response(previewHtml(PAGE_HTML));
+      if (command?.action === 'page.block_map') return done(pageMap(command.inputs.revision));
+      return refused();
+    },
+    async ({ find }) => {
+      const panel = find((entry) => entry.localName === 'details' && entry.getAttribute('data-editor') === 'checks');
+      assert.ok(panel?.textContent.includes('Page check'));
+      assert.ok(panel?.textContent.includes('the button is 40 pixels high'));
+    },
+  );
+});
+
 test('SEEIT: a stored picture is asked for with the framed session and shown', async () => {
-  setMemorySession({ token: 'framed-session' });
-  try {
-    await withScreen(
-      createElement(StoredPicture, { pictureRef: `${PAGE}:r3:live_phone`, alt: 'phone width look picture', openLarge: true }),
-      () => new Response('picture', { headers: { 'content-type': 'image/png' } }),
-      async ({ find, requests }) => {
-        assert.deepEqual(requests, [`GET /api/files/${encodeURIComponent(`${PAGE}:r3:live_phone`)}`]);
-        assert.match(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? '', /^blob:/);
-      },
-    );
-    await withScreen(
-      createElement(StoredPicture, { pictureRef: `${PAGE}:r3:live_phone`, alt: 'phone width look picture' }),
-      () => json({ ok: false }, 404),
-      async ({ find }) => assert.equal(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? null, null),
-    );
-  } finally {
-    setMemorySession(null);
-  }
+  await withScreen(
+    createElement(StoredPicture, { pictureRef: `${PAGE}:r3:live_phone`, alt: 'phone width look picture', openLarge: true }),
+    () => new Response('picture', { headers: { 'content-type': 'image/png' } }),
+    async ({ find, requests, tokens }) => {
+      assert.deepEqual(requests, [`GET /api/files/${encodeURIComponent(`${PAGE}:r3:live_phone`)}`]);
+      assert.deepEqual(tokens, [SESSION]);
+      assert.match(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? '', /^blob:/);
+    },
+  );
+  await withScreen(
+    createElement(StoredPicture, { pictureRef: `${PAGE}:r3:live_phone`, alt: 'phone width look picture' }),
+    () => json({ ok: false }, 404),
+    async ({ find }) => assert.equal(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? null, null),
+  );
 });

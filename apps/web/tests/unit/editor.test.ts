@@ -531,7 +531,13 @@ test('F80-A7: the checks button lists stored measured checks and all eighteen lo
     checks: { revision: REVISION, measured_checks: [], look: 'not looked at', look_lines: [] } as any,
   });
   assert.ok(notLooked.includes('data-look-result="not looked at"'));
-  assert.ok(notLooked.includes('No look lines were stored.'));
+  assert.ok(notLooked.includes('Nobody has looked at this page yet.'));
+  // A passed look stores no failing line: the owner is told it passed, never that nothing was stored.
+  const passedLook = renderEditor({
+    checks: { revision: REVISION, measured_checks: [], look: 'passed', look_lines: [] } as any,
+  });
+  assert.ok(passedLook.includes('The look passed. No look line failed.'));
+  assert.ok(!passedLook.includes('No look lines were stored.'));
   assert.ok(notLooked.includes('No measured checks were stored.'));
 });
 

@@ -297,6 +297,19 @@ test('SEEIT: a stored page shows its phone and desktop picture and its look, and
   assert.ok(bare.includes('No phone picture stored.') && !bare.includes('data-picture-ref'));
 });
 
+test('SEEIT: a look blocked by an automatic fail alone shows its reason on the Pages screen', async () => {
+  engine[A].page_revision[0].body.look_receipt = {
+    status: 'blocked',
+    round: 3,
+    failing_lines: [],
+    automatic_fails: ['look 1: a face is distorted'],
+  };
+  const body = await (await get('pages')).json();
+  const html = renderToStaticMarkup(createElement(ListScreen, { kind: 'pages', company_id: A, records: body }));
+  assert.ok(html.includes('Look: blocked'));
+  assert.ok(html.includes('look 1: a face is distorted'));
+});
+
 test('the four pages mount the screen that reads the stored records', async () => {
   for (const [Page, kind] of [[PagesPage, 'pages'], [QuizzesPage, 'quizzes'], [TestsPage, 'tests'], [LeadsPage, 'leads']] as const) {
     const screen = await Page({});
