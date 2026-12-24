@@ -15,6 +15,7 @@ import {
   type PollTimers,
   type StepEvent,
 } from '../../lib/steps';
+import { timeWords } from '../../lib/cards';
 
 // S5 — the working steps part. F75's conversation hosts it through the
 // thread-steps slot:
@@ -74,7 +75,7 @@ function StepDetail({ step }: { step: StepEvent }) {
           <dt>Step</dt>
           <dd>{step.step}</dd>
           <dt>Time</dt>
-          <dd>{step.occurred_at}</dd>
+          <dd>{timeWords(step.occurred_at)}</dd>
           {step.command_id ? (
             <>
               <dt>Command</dt>

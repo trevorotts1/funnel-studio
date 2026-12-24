@@ -18,7 +18,7 @@ import {
 } from './contract/cards';
 import { tileDataSchema, tileRequestSchema } from './contract/tiles';
 import { approvalKindSchema, approvalSchema } from './contract/cloud';
-import { idSchema, lineSchema, mediaRefSchema } from './contract/common';
+import { idSchema, lineSchema, mediaRefSchema, TIME_PATTERN } from './contract/common';
 import { oneLine } from './chats';
 
 // ---------------------------------------------------------------------------
@@ -400,18 +400,17 @@ export function payloadOf(event: StoredCardEvent): unknown {
   return event.payload;
 }
 
-// Stored UTC times in words, without the machine's own locale.
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
+// Stored UTC times in words: US Eastern, 12-hour, whatever the machine's own zone.
+const EASTERN = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true,
+});
 
 export function timeWords(value: string | null | undefined): string {
   if (!value) return 'time not stored';
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/.exec(value);
-  if (!match) return `stored time ${oneLine(value)}`;
-  const month = MONTHS[Number(match[2]) - 1] ?? match[2];
-  return `${Number(match[3])} ${month} ${match[1]} at ${match[4]}:${match[5]} UTC`;
+  if (!TIME_PATTERN.test(value) || Number.isNaN(Date.parse(value))) return `stored time ${oneLine(value)}`;
+  const at = Object.fromEntries(EASTERN.formatToParts(new Date(value)).map((part) => [part.type, part.value]));
+  return `${at.month} ${at.day}, ${at.year} at ${at.hour}:${at.minute} ${at.dayPeriod} Eastern`;
 }
 
 export function staleWords(updatedAt: string | null | undefined): string {
@@ -642,6 +641,63 @@ export function isValidApprovalKind(kind: string): kind is ApprovalKind {
   return (PHASE_ONE_APPROVAL_KINDS as readonly string[]).includes(kind);
 }
 
+export const APPROVAL_KIND_WORDS: Record<ApprovalKind, string> = {
+  plan_build: 'Go ahead with this plan',
+  paid_asset_budget: 'Spend money on pictures or other material',
+  publish: 'Make it live',
+  automation_write: 'Write in your Convert & Flow account',
+  traffic_routing: 'Change which visitors see which page',
+  paid_launch: 'Spend money on ads',
+  report_delivery: 'Send a report',
+};
+
+// The engine's own words for the work a yes can cover (its contracts/actions.json).
+const APPROVAL_ACTION_WORDS: Record<string, string> = {
+  'page.build': 'Build one landing page',
+  'page.build_version_b': 'Build version B of a page as one named idea',
+  'page.install': 'Put a page into Convert & Flow as a draft',
+  'page.publish': 'Make a page live',
+  'page.restore': 'Put the last good page back live, and prove it',
+  'page_set.build': 'Build a funnel of several steps',
+  'full_funnel.start': 'Start a whole funnel as one order of work',
+  'convert_flow.split_step': "Start or finish Convert & Flow's own split",
+  'split.start': "Start the split between a page's two versions",
+  'split.finish': 'Stop the split and keep one version',
+  'records.write': 'Write one record in Convert & Flow',
+  'form.prerequisites': 'Settle the fields and tags a form needs',
+  'follow_up.draft': 'Build the follow-up as a draft that is switched off',
+  'follow_up.turn_on': 'Switch the follow-up on',
+  'follow_up.restore': 'Put an earlier follow-up back',
+  'picture.make': 'Order one picture; the cost is held once',
+  'ads.launch': 'Launch the approved ads',
+  'report.send': 'Send a report to the approved recipient',
+};
+
+function plainName(name: string): string {
+  const words = name.replace(/[._]+/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function approvalActionWords(approval: ApprovalRecord): string {
+  return APPROVAL_ACTION_WORDS[approval.request.action] ?? plainName(approval.request.action);
+}
+
+// What the yes covers. The campaign's own id is left off a page's name; the card keeps the exact record too.
+export function approvalTargetWords(approval: ApprovalRecord): string {
+  const { kind, id, revision } = approval.request.object;
+  const name = id.startsWith(`${approval.run_id}:`) ? id.slice(approval.run_id.length + 1) : id;
+  const what =
+    kind === 'campaign' && id === approval.run_id
+      ? 'This campaign'
+      : `${plainName(kind)} ${name.replace(/:([AB])$/, ', version $1')}`;
+  return revision === undefined ? what : `${what}, revision ${revision}`;
+}
+
+export function moneyWords(amount: { amount_minor: number; currency: string }): string {
+  const format = new Intl.NumberFormat('en-US', { style: 'currency', currency: amount.currency });
+  return `${format.format(amount.amount_minor / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2))} ${amount.currency}`;
+}
+
 export const APPROVAL_STATUS_WORDS: Record<string, string> = {
   pending: 'Waiting for your decision',
   approved: 'Approved',
@@ -666,7 +722,7 @@ export function approvalDecisionWords(approval: ApprovalRecord): string {
       : status;
   }
   const place = DECIDED_IN_WORDS[approval.decided_in] ?? `in ${approval.decided_in}`;
-  return `${status} by the owner (${approval.decided_by.id}) ${place} at ${timeWords(approval.decided_at)}`;
+  return `${status} by the owner ${place} on ${timeWords(approval.decided_at)}`;
 }
 
 export function approvalCanBeDecided(

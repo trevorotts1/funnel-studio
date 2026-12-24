@@ -378,11 +378,11 @@ class CloudApprovalsModule:
                 failure_code=failure, retry="never", recovery_action=recovery,
             )
         self._emit(command, record)
-        action, target = record["request"]["action"], record["request"]["object"]["id"]
+        plan = record["request"]["plan"]  # the owner's own words: this line is a step the owner reads
         if record["status"] == "approved":
-            line, status = f"The owner has already said yes to {action} for {target}.", "approved"
+            line, status = f"The owner has already said yes: {plan}", "approved"
         else:
-            line, status = f"Asked the owner for a yes to {action} for {target}.", "pending"
+            line, status = f"Asked the owner for a yes: {plan}", "pending"
         return self._result(
             command, "done", _clip(line),
             details={"approval_id": record["approval_id"], "status": status},

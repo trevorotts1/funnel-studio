@@ -4,12 +4,16 @@ import * as React from 'react';
 import { useState } from 'react';
 import { approvalSchema, followUpWords } from '../../lib/contract/cloud';
 import {
+  APPROVAL_KIND_WORDS,
+  approvalActionWords,
   approvalCanBeDecided,
   approvalDecisionWords,
+  approvalTargetWords,
   decideApprovalRequest,
   fileHrefOr,
   isValidApprovalKind,
   lookWords,
+  moneyWords,
   timeWords,
   type ApprovalDecider,
   type ApprovalDecision,
@@ -94,23 +98,18 @@ export function ApprovalCardView({ approval, viewer, decide, fileHref }: Approva
       <p className="m-0 text-[13px] font-semibold text-[color:var(--fs-ink)]">{record.request.plan}</p>
 
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-[11px]">
-        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Kind</dt>
-        <dd className="m-0 text-[color:var(--fs-ink)]">{record.request.kind}</dd>
-        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Action</dt>
-        <dd className="m-0 text-[color:var(--fs-ink)]">{record.request.action}</dd>
-        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Object</dt>
-        <dd className="m-0 text-[color:var(--fs-ink)]">
-          {record.request.object.kind} {record.request.object.id}
-          {record.request.object.revision !== undefined ? `, revision ${record.request.object.revision}` : ''}
-        </dd>
-        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Audience</dt>
+        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Your yes means</dt>
+        <dd className="m-0 text-[color:var(--fs-ink)]">{APPROVAL_KIND_WORDS[record.request.kind]}</dd>
+        <dt className="m-0 text-[color:var(--fs-ink-muted)]">What happens</dt>
+        <dd className="m-0 text-[color:var(--fs-ink)]">{approvalActionWords(record)}</dd>
+        <dt className="m-0 text-[color:var(--fs-ink-muted)]">For</dt>
+        <dd className="m-0 text-[color:var(--fs-ink)]">{approvalTargetWords(record)}</dd>
+        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Who it is for</dt>
         <dd className="m-0 text-[color:var(--fs-ink)]">{record.request.audience}</dd>
         {record.request.amount ? (
           <>
             <dt className="m-0 text-[color:var(--fs-ink-muted)]">Amount</dt>
-            <dd className="m-0 text-[color:var(--fs-ink)]">
-              {record.request.amount.amount_minor} {record.request.amount.currency}
-            </dd>
+            <dd className="m-0 text-[color:var(--fs-ink)]">{moneyWords(record.request.amount)}</dd>
           </>
         ) : null}
         {followUp ? (
@@ -119,11 +118,19 @@ export function ApprovalCardView({ approval, viewer, decide, fileHref }: Approva
             <dd className="m-0 text-[color:var(--fs-ink)]">{followUp}</dd>
           </>
         ) : null}
-        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Expires</dt>
+        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Answer by</dt>
         <dd className="m-0 text-[color:var(--fs-ink)]">{timeWords(record.request.expires_at)}</dd>
-        <dt className="m-0 text-[color:var(--fs-ink-muted)]">Undo</dt>
+        <dt className="m-0 text-[color:var(--fs-ink-muted)]">If you change your mind</dt>
         <dd className="m-0 text-[color:var(--fs-ink)]">{record.request.undo}</dd>
       </dl>
+
+      <details className="text-[11px] text-[color:var(--fs-ink-muted)]" data-approval-record="true">
+        <summary className="cursor-pointer">Exact record, for support</summary>
+        <p className="m-0 break-all">
+          {record.request.kind}, {record.request.action}, {record.request.object.kind} {record.request.object.id}
+          {record.request.object.revision !== undefined ? `, revision ${record.request.object.revision}` : ''}
+        </p>
+      </details>
 
       {detail ? (
         <div className="flex flex-col gap-2" data-publish-detail="true">
@@ -177,7 +184,7 @@ export function ApprovalCardView({ approval, viewer, decide, fileHref }: Approva
 
       {!validKind ? (
         <p role="alert" className="m-0 text-[11px] text-[color:var(--fs-danger)]">
-          This request is not one of the seven approval kinds phase one holds.
+          The app does not know this kind of request, so it cannot be decided here.
         </p>
       ) : null}
 

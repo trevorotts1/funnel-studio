@@ -311,6 +311,7 @@ export type ThreadPanelProps = {
   transport?: ThreadTransport | null;
   onNavigate?: (path: string) => void;
   onEditSubmit?: (turn: Turn, text: string) => Promise<void> | void;
+  onSent?: (chatId: string) => void;
   viewer?: ApprovalViewer | null;
   on_decide?: ApprovalDecider;
   on_send_message?: MessageSender;
@@ -332,6 +333,7 @@ export function ThreadPanel({
   transport = null,
   onNavigate,
   onEditSubmit,
+  onSent,
   viewer = null,
   on_decide,
   on_send_message,
@@ -685,6 +687,7 @@ export function ThreadPanel({
             chat_id: chatId,
             page_ref: openPageRef,
             working_mode: view.working_mode,
+            on_sent: onSent,
           })
         ) : (
           <div className="fs-thread-composer-missing" data-slot="composer">

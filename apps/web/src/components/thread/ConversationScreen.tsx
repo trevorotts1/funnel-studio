@@ -22,6 +22,9 @@ import {
 // is on another screen is there when the docked agent (or the full screen)
 // loads again, because both read the same stored turns.
 
+// How often an open chat with nothing at work asks for messages written elsewhere.
+const IDLE_POLL_MS = 30_000;
+
 export type ConversationScreenProps = {
   chatId: string | null;
   pageRef?: string | null;
@@ -54,16 +57,23 @@ export function ConversationScreen({
   const [loading, setLoading] = useState(initialView === undefined);
   const viewRef = useRef<ThreadView | null>(initialView ?? null);
   viewRef.current = view;
+  // Answers can arrive out of order: an older one never replaces a newer one, or another chat.
+  const askedRef = useRef(0);
+  const shownRef = useRef(0);
   const baseTransport = React.useMemo<ThreadTransport>(() => transport ?? buildFetchTransport(), [transport]);
 
   const load = useCallback(
     async (afterEventId: string | null, merge: boolean) => {
+      const asked = (askedRef.current += 1);
       try {
         const next = await baseTransport.load(chatId, afterEventId);
+        if (asked <= shownRef.current) return;
+        shownRef.current = asked;
         setView((previous) => (merge && previous ? mergeThreadViews(previous, next) : next));
         setError(null);
         setLoading(false);
       } catch (caught) {
+        if (asked <= shownRef.current) return;
         const message = caught instanceof Error ? caught.message : 'The conversation could not be loaded.';
         if (!viewRef.current) {
           setError(message);
@@ -79,6 +89,7 @@ export function ConversationScreen({
     setLoading(viewRef.current === null);
     setError(null);
     viewRef.current = null;
+    shownRef.current = askedRef.current;
     setView(null);
     if (chatId === null && initialView && initialView.chat === null) {
       setView(initialView);
@@ -91,13 +102,13 @@ export function ConversationScreen({
 
   const working = view?.working === true;
   useEffect(() => {
-    if (!working) return;
+    if (!chatId) return;
     const timer = setInterval(() => {
       const last = viewRef.current ? lastEventId(viewRef.current.events) : null;
       void load(last, true);
-    }, Math.max(250, pollMs));
+    }, Math.max(working ? 250 : IDLE_POLL_MS, pollMs));
     return () => clearInterval(timer);
-  }, [working, load, pollMs]);
+  }, [working, chatId, load, pollMs]);
 
   const refresh = useCallback(async () => {
     await load(null, true);
@@ -158,6 +169,9 @@ export function ConversationScreen({
       viewer={viewer}
       on_decide={on_decide}
       on_send_message={on_send_message}
+      onSent={(id) => {
+        if (id === chatId) void refresh();
+      }}
       onEditSubmit={async (turn, text) => {
         if (!chatId) return;
         await transportForPanel.send({
