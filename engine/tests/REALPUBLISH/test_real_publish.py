@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import socketserver
 import ssl
@@ -53,6 +54,21 @@ WORDS = ("Solo owners sign up here for a quiet planning morning. Bring your note
 def page_html(version):
     return (f'<section id="hero-{version}" style="background:#16324f;color:#fff;padding:60px"><h1>Start today, version {version}</h1><p>{WORDS}</p></section>\n'
             f'<section id="story-{version}" style="background:#f2e8cf;padding:60px"><h2>What happens in the planning morning</h2><p>{WORDS}</p><p>Two quiet hours.</p></section>')
+
+
+def node_names(allowed, port):
+    """Playwright's own requests come from its Node program, which asks neither the browser nor Python for a name: this file, loaded
+    first by Node, leads the allowed names to the played answers and stops all others."""
+    return f"""const net = require('net'), tls = require('tls');
+const allowed = {json.dumps([host.replace("*", "") for host in allowed])};
+for (const from of [net, tls]) {{
+  const real = from.connect;
+  from.connect = (options, ...more) => {{
+    if (!options || !options.host || ['127.0.0.1', 'localhost', '::1'].includes(options.host)) return real(options, ...more);
+    if (!allowed.some((name) => options.host.endsWith(name))) throw new Error('the sandbox may not reach ' + options.host);
+    return real({{ ...options, host: '127.0.0.1', port: {port}, servername: options.servername || options.host }}, ...more);
+  }};
+}}"""
 
 
 class Played(BaseHTTPRequestHandler):
@@ -179,6 +195,7 @@ def ready():
 @unittest.skipUnless(ready(), "needs PostgreSQL, a pack with the page skills, Playwright, agent-browser and a headless Chromium")
 class RealPublish(join.Engine):
     maxDiff = None
+    MORE = ()  # further names a test plays (engine/tests/PAGEWRITER)
     locals().update({name: None for name in dir(join.Engine) if name.startswith("test_")})  # its helpers, not its tests
 
     @classmethod
@@ -194,10 +211,11 @@ class RealPublish(join.Engine):
         with tarfile.open(join.ARCHIVE) as pack:
             pack.extractall(cls.image / "pack", filter="data")
 
-        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW, AGENCY_LINKS, LIVE)) + ",IP:127.0.0.1"
+        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW, AGENCY_LINKS, LIVE, *cls.MORE)) + ",IP:127.0.0.1"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=played", "-addext",
                         "subjectAltName=" + names, "-keyout", str(box / "key.pem"), "-out", str(box / "ca.pem")], check=True, capture_output=True)
-        server = join.ThreadingHTTPServer(("127.0.0.1", 0), Played)
+        with mock.patch.object(join.ThreadingHTTPServer, "request_queue_size", 64):  # a page asks for all its pictures at once
+            server = join.ThreadingHTTPServer(("127.0.0.1", 0), Played)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(box / "ca.pem", box / "key.pem")
         server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
@@ -237,7 +255,7 @@ class RealPublish(join.Engine):
         # Names on the sandbox's list lead to the played answers and all others to nothing; nothing of the skills is changed for it.
         block = re.search(r"const CAF_HOSTS = (\[.*?\]);", (join.REPO / "apps/web/src/lib/job-runner.ts").read_text(), re.S)[1]
         caf_hosts = json.loads(subprocess.run(["node", "-p", f"JSON.stringify({block})"], capture_output=True, text=True, check=True).stdout)
-        allowed = {**dict.fromkeys([*caf_hosts, MINT, STUDIO, STORE, LIVE.removeprefix("www."), LIVE], port), AGENCY_LINKS: gate.server_address[1]}
+        allowed = {**dict.fromkeys([*caf_hosts, MINT, STUDIO, STORE, LIVE.removeprefix("www."), LIVE, *cls.MORE], port), AGENCY_LINKS: gate.server_address[1]}
         rules = ", ".join([*(f"MAP {name} 127.0.0.1:{way}" for name, way in allowed.items()), "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"])
         shell, tool = box / "browser", box / "bin/agent-browser"
         shell.write_text(f'#!/bin/sh\nexec "{SHELL}" --no-sandbox --ignore-certificate-errors '
@@ -257,12 +275,14 @@ class RealPublish(join.Engine):
         tool.chmod(0o755)
         # Asked to close with nothing open, it would start itself and stay.
         cls.addClassCleanup(lambda: any((box / "s").iterdir()) and subprocess.run([str(tool), "close"], capture_output=True))
+        (box / "names.js").write_text(node_names([name for name in allowed if name != AGENCY_LINKS], port))
         site = box / "site"
         site.mkdir()
         (site / "sitecustomize.py").write_text(
             "import fnmatch, os, socket\n"
             f"os.environ.update(SSL_CERT_FILE={str(box / 'ca.pem')!r}, REQUESTS_CA_BUNDLE={str(box / 'ca.pem')!r}, "
-            f"PLAYWRIGHT_BROWSERS_PATH={str(box / 'browsers')!r}, TMPDIR={str(box)!r})\n"
+            f"PLAYWRIGHT_BROWSERS_PATH={str(box / 'browsers')!r}, TMPDIR={str(box)!r}, "
+            f"NODE_EXTRA_CA_CERTS={str(box / 'ca.pem')!r}, NODE_OPTIONS={'--require ' + json.dumps(str(box / 'names.js'))!r})\n"
             "real = socket.getaddrinfo\n"
             "def getaddrinfo(host, port, *a, **k):\n"
             f"    if host == {LIVE!r}:\n"
@@ -325,7 +345,7 @@ class RealPublish(join.Engine):
                 type(self).opened = host == AGENCY_LINKS
                 Path(f"{ask}.answer").write_text("open" if host else "closed")
 
-    def carry_out(self, run_id):
+    def carry_out(self, run_id, until=None):
         """The oldest waiting page job, started as the keeper starts it: its spec, its own login, its own passes."""
         job_id, payload = self.sql("UPDATE public.jobs SET state = 'running', attempts = 1 WHERE id = (SELECT id FROM public.jobs WHERE company_id = %s "
                                    "AND kind = 'heavy' AND state = 'queued' ORDER BY created_at LIMIT 1) RETURNING id::text, payload", self.company)[0]
@@ -344,11 +364,16 @@ class RealPublish(join.Engine):
         beside = join.threading.Thread(target=self.answer_previews, args=(sandbox / "preview-link", over, job_id, run_id))
         beside.start()
         try:
-            done = subprocess.run([sys.executable, "-m", "engine.host.runner", "run", "--spec", str(sandbox / "spec.json")], cwd=sandbox,
-                                  env=self.job_env, capture_output=True, text=True, timeout=500)
+            job = subprocess.Popen([sys.executable, "-m", "engine.host.runner", "run", "--spec", str(sandbox / "spec.json")], cwd=sandbox,
+                                   env=self.job_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            if until is not None:  # its time is over: the whole sandbox ends, and nothing of it is sent any more
+                until()
+                os.killpg(job.pid, signal.SIGKILL)
+            out, err = job.communicate(timeout=500)
         finally:
             over.set()
             beside.join()
+        done = subprocess.CompletedProcess(job.args, job.returncode, out, err)
         self.job_said = done.stderr.strip()
         return job_id, login, done
 

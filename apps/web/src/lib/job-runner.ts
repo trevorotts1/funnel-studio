@@ -20,6 +20,9 @@ import {
   type ApprovalEventWriter,
   EngineApprovalEventWriter,
   makeApprovalActionRunner,
+  missingModelLine,
+  NO_MODEL_LINE,
+  NO_MODEL_NAME_LINE,
   SupabaseApprovalsStore,
   SupabaseApprovalTurnStates,
 } from './approvals';
@@ -68,6 +71,8 @@ const CAF_HOSTS = [
   `*.${'lead' + 'connector'}hq.com`,
   'storage.googleapis.com',
   'firebasestorage.googleapis.com',
+  'fonts.googleapis.com', // the page checks measure and look at the page in its own typefaces
+  'fonts.gstatic.com',
 ];
 // Convert & Flow's own servers behind preview links. An agency's link address must be an alias (CNAME) of
 // the first, says Convert & Flow's guide "Branding System-Generated Links (API Domain)"; its default link
@@ -87,9 +92,6 @@ const LAST_BEATS_MS = 90_000;
 const MAX_ENGINE_REFUSALS = 3;
 // shortcut: the agent reads the chat's last 40 messages; send a summary of the older ones if owners miss them.
 const CONVERSATION_MAX = 40;
-
-const NO_MODEL_LINE = 'No AI model is chosen yet. Choose one in Connections.';
-const NO_MODEL_NAME_LINE = 'Your chosen connection names no model. Choose a model in Connections.';
 
 export type ProductionJobRunnerOptions = {
   client?: SupabaseClient;
@@ -243,8 +245,7 @@ async function runTurn(rt: Runtime, job: JobRow): Promise<JobOutcome> {
   await closeAnsweredTurns(rt, job);
 
   const connection = await chosenConnection(rt.client, companyId);
-  if (!connection) return { state: 'waiting', waiting_on: 'model', reason: NO_MODEL_LINE };
-  if (!connection.model) return { state: 'waiting', waiting_on: 'model', reason: NO_MODEL_NAME_LINE };
+  if (!connection?.model) return { state: 'waiting', waiting_on: 'model', reason: missingModelLine(connection) ?? NO_MODEL_LINE };
   const forwarded = await prepareTurnForAgent(rt.thread, { companyId, userId: 'keeper', role: 'owner' }, chatId, turnId);
   const key = await createSupabaseSecretVault(rt.client).read(companyId, connection.key_name);
   const answer = await callEngine(
@@ -553,6 +554,12 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   const appOrigin = new URL(process.env.APP_ADDRESS ?? '').origin;
 
   const connection = await chosenConnection(rt.client, job.company_id);
+  // The company's own model writes the page and looks at it, so no sandbox is started without one.
+  const noModel = missingModelLine(connection);
+  const { command } = job.payload;
+  if (noModel && Array.isArray(command) && ['page.build', 'page.build_version_b'].includes(command[command.indexOf('--action') + 1])) {
+    return { state: 'waiting', waiting_on: 'model', reason: noModel };
+  }
   const pageHosts = await ownPageHosts(rt, job);
   const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
   const startedAt = rt.now().getTime();

@@ -93,7 +93,9 @@ jobs:
         env:
           UFA_CLOUD_TEST_DSN: postgresql://worker@127.0.0.1:55432/ufa_pin_test
           UFA_CLOUD_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:55432/ufa_pin_test
-        run: python3 -m pytest -q -rs engine/tests/JOIN engine/tests/F102
+        run: |
+          python3 -m pytest -q -rs engine/tests/JOIN engine/tests/F102
+          python3 -m pytest -q -rs engine/tests/PAGEWRITER # on its own: it loads the engine out of its own copy of the pack
 
       - uses: actions/setup-node@v4
         with:

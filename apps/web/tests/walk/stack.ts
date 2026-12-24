@@ -1,12 +1,17 @@
 // The whole product on one machine, for the walk: a real PostgreSQL with every migration, PostgREST (the data
 // service Supabase runs), the app's own Next server, the app's own Python engine function, and two clients' boxes
 // running Command Center's own code. Stood in for, because they are outside the app: Supabase's sign-in service, the
-// Vault's encryption, Vercel's address (the https front below) and clock (runKeeper), Convert & Flow, and the model.
+// Vault's encryption, Vercel's address (the https front below), clock (runKeeper) and build computers (build_computer.py),
+// Convert & Flow with the pictures of its media library, and the model.
+//
+// A job's computer is given names, never this machine's own address, so /etc/hosts must hold this line:
+//   127.0.0.1 studio.example.test data.example.test database.example.test model.example.test
 //
 // Settings: WALK_PG_BIN (folder with initdb), WALK_POSTGREST (the program), WALK_PYTHON (a Python with psycopg),
-// WALK_CC_DIR (a Command Center checkout with its packages), WALK_PACK (the pinned engine pack's archive).
+// WALK_CC_DIR (a Command Center checkout with its packages), WALK_PACK (the pinned engine pack's archive),
+// UFA_AGENT_BROWSER (the agent-browser program) and UFA_HEADLESS_SHELL (a headless Chromium). The Python also needs what engine/image/Dockerfile installs.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer as createHttp, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -21,6 +26,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB = resolve(HERE, '../..');
 const REPO = resolve(WEB, '../..');
 const HOST = '127.0.0.1';
+const [STUDIO, DATA, DATABASE, MODEL] = ['studio', 'data', 'database', 'model'].map((name) => `${name}.example.test`);
+const MODEL_KEY = 'walk-model-key';
 // The owner's Convert & Flow values as Skill 6 keeps them on a box. Made up: no such account exists.
 const CAF_ON_THE_BOX = {
   GOHIGHLEVEL_LOCATION_ID: 'walkLocation0000000001',
@@ -28,6 +35,7 @@ const CAF_ON_THE_BOX = {
   GOHIGHLEVEL_FIREBASE_REFRESH_TOKEN: 'walk-signin-token-000000000001',
 };
 const secret = () => randomBytes(24).toString('hex');
+const [OBJECT, LIST] = ['/storage/v1/object/company-files/', '/storage/v1/object/list/company-files'];
 
 export type Answer = { status: number; headers: IncomingMessage['headers']; text: string; json: any };
 export type ModelCall = { messages: Array<{ role: string; content: unknown }>; tools: string[] };
@@ -131,8 +139,8 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
   }
 
   try {
-    const [pg, rest, auth, supabase, next, engine, front, model, boxA, boxB, ccA, ccB, caf] = await Promise.all(
-      Array.from({ length: 13 }, freePort),
+    const [pg, rest, auth, supabase, next, engine, front, model, boxA, boxB, ccA, ccB, caf, vercel, outside] = await Promise.all(
+      Array.from({ length: 15 }, freePort),
     );
 
     // The database, as Supabase hands it over, then every migration in order.
@@ -166,7 +174,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
     // Every public address is https, as the product demands; the certificate lives as long as this folder.
     const ca = join(dir, 'cert.pem');
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', join(dir, 'key.pem'), '-out', ca,
-      '-subj', '/CN=localhost', '-addext', `subjectAltName=DNS:localhost,IP:${HOST}`], { stdio: 'ignore' });
+      '-subj', '/CN=localhost', '-addext', 'subjectAltName=' + [`IP:${HOST}`, ...['*.example.test', '*.convertandflow.com', '*.googleapis.com', '*.gstatic.com', '*.gohigh' + 'level.com', '*.lead' + 'connectorhq.com'].map((name) => `DNS:${name}`)].join()], { stdio: 'ignore' });
     const tls = { key: readFileSync(join(dir, 'key.pem')), cert: readFileSync(ca) };
 
     // Supabase's address: sign-in and data.
@@ -189,30 +197,51 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       port: auth,
       env: { WALK_PG_DSN: `postgresql://postgres@${HOST}:${pg}/postgres`, WALK_JWT_SECRET: jwtKey },
     });
-    // The company files: kept and handed back, for the server's own key only.
+    // The company files: kept, listed and handed back, for the server's own key, or for a job's pass inside its company's folder.
     const files = new Map<string, Buffer>();
+    const mayTouch = (req: IncomingMessage, key: string) => {
+      const pass = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+      if (pass === serviceKey) return true;
+      const [head, claims, mark] = pass.split('.');
+      const own = createHmac('sha256', jwtKey).update(`${head}.${claims}`).digest();
+      const given = Buffer.from(mark ?? '', 'base64url');
+      if (given.length !== own.length || !timingSafeEqual(given, own)) return false;
+      const said = JSON.parse(Buffer.from(claims, 'base64url').toString());
+      return said.role === 'job_files' && said.exp > Date.now() / 1000 && key.startsWith(`companies/${said.company_id}/`);
+    };
     const fileStore = async (req: IncomingMessage, res: ServerResponse, path: string) => {
       const parts: Buffer[] = [];
       for await (const part of req) parts.push(part);
-      if (req.headers.authorization !== `Bearer ${serviceKey}`) return void res.writeHead(403).end();
+      const listed = path === LIST ? (JSON.parse(Buffer.concat(parts).toString()) as { prefix: string; offset?: number }) : null;
+      const key = listed?.prefix ?? decodeURIComponent(path.slice(OBJECT.length));
+      if (!mayTouch(req, key)) return void res.writeHead(403).end();
+      if (listed) {
+        const names = new Map<string, string | null>(); // a folder has no id
+        for (const name of files.keys()) {
+          const [first, ...more] = name.slice(key.length).split('/');
+          if (name.startsWith(key)) names.set(first, more.length > 0 ? null : name);
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return void res.end(JSON.stringify([...names].sort().slice(listed.offset ?? 0).map(([name, id]) => ({ name, id }))));
+      }
       if (req.method === 'POST') {
-        files.set(path, Buffer.concat(parts));
+        files.set(key, Buffer.concat(parts));
         return void res.writeHead(200).end('{}');
       }
-      const kept = files.get(path);
+      const kept = files.get(key);
       res.writeHead(kept ? 200 : 404).end(kept);
     };
     await listen(
       createHttps(tls, (req, res) => {
         const url = req.url ?? '/';
         if (url.startsWith('/rest/v1/')) pass(req, res, rest, url.slice('/rest/v1'.length));
-        else if (url.startsWith('/storage/v1/object/company-files/')) void fileStore(req, res, url);
+        else if (url === LIST || url.startsWith(OBJECT)) void fileStore(req, res, url);
         else if (url.startsWith('/auth/v1/')) pass(req, res, auth, url.slice('/auth/v1'.length));
         else pass(req, res, null);
       }),
       supabase,
     );
-    const supabaseUrl = `https://${HOST}:${supabase}`;
+    const supabaseUrl = `https://${DATA}:${supabase}`;
     const asServer = { authorization: `Bearer ${serviceKey}`, 'content-type': 'application/json' };
     const authCall = async (path: string, body: object) => {
       const answer = await fetch(`http://${HOST}:${auth}${path}`, { method: 'POST', headers: asServer, body: JSON.stringify(body) });
@@ -224,7 +253,8 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
     // The model: one chat-completions address. The test decides its words; everything around them is the app's own.
     const modelCalls: ModelCall[] = [];
     await listen(
-      createHttp(async (req, res) => {
+      createHttps(tls, async (req, res) => {
+        if (req.headers.authorization !== `Bearer ${MODEL_KEY}`) return void res.writeHead(401).end('{}');
         let raw = '';
         for await (const chunk of req) raw += chunk;
         const body = JSON.parse(raw || '{}') as { messages?: ModelCall['messages']; tools?: Array<{ function: { name: string } }> };
@@ -259,8 +289,18 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       caf,
     );
 
-    const app = `https://localhost:${front}`;
-    const cronSecret = secret();
+    // The build computers Vercel would start, and the outside world a page job meets in one.
+    const [cronSecret, vercelToken, app] = [secret(), secret(), `https://${STUDIO}:${front}`];
+    const pack = join(dir, 'pack');
+    mkdirSync(pack);
+    execFileSync('tar', ['-xzf', setting('WALK_PACK'), '-C', pack]);
+    const computers = {
+      WALK_DIR: dir, WALK_IMAGE_PACK: pack, WALK_OUTSIDE_PORT: String(outside), WALK_VERCEL_TOKEN: vercelToken,
+      WALK_NAMES: JSON.stringify({ [STUDIO]: front, [DATA]: supabase, [MODEL]: model }),
+      WALK_LOCATION: CAF_ON_THE_BOX.GOHIGHLEVEL_LOCATION_ID,
+      UFA_AGENT_BROWSER: setting('UFA_AGENT_BROWSER'), UFA_HEADLESS_SHELL: setting('UFA_HEADLESS_SHELL'), SSL_CERT_FILE: ca,
+    };
+    await run('build-computers', setting('WALK_PYTHON'), [join(HERE, 'build_computer.py')], { port: vercel, env: computers });
     const appSettings = {
       UFA_ENVIRONMENT: 'checks',
       CAF_API_URL: `http://${HOST}:${caf}`,
@@ -270,11 +310,16 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       SUPABASE_URL: supabaseUrl,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: anonKey,
       SUPABASE_SERVICE_ROLE_KEY: serviceKey,
+      SUPABASE_JWT_SECRET: jwtKey,
+      VERCEL_SANDBOX_API_URL: `http://${HOST}:${vercel}`,
+      VERCEL_TOKEN: vercelToken,
+      VERCEL_TEAM_ID: 'team_walk',
+      VERCEL_PROJECT_ID: 'prj_walk',
       CRON_SECRET: cronSecret,
       UFA_OWNER_LINK_SECRET: secret(),
       FILES_LINK_SECRET: secret(),
       UFA_ENGINE_SECRET: secret(),
-      UFA_WORKER_DB_URL: `postgresql://worker@${HOST}:${pg}/postgres`,
+      UFA_WORKER_DB_URL: `postgresql://worker@${DATABASE}:${pg}/postgres`,
       UFA_PACK_SOURCE: setting('WALK_PACK'),
       BLACKCEO_SUPPORT_ACCOUNTS: support.id as string,
       BLACKCEO_SUPPORT_IDS: support.id as string,
@@ -364,7 +409,8 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       call,
       rows,
       stop,
-      modelAddress: `http://${HOST}:${model}/v1`,
+      modelAddress: `https://${MODEL}:${model}/v1`,
+      modelKey: MODEL_KEY,
       modelCalls,
       // For the steps after a support sign-in that failed: Supabase's own session of a person past both steps.
       supportToken: (await authCall('/walk/two-step-session', { email: 'support@example.test' })).access_token as string,
@@ -387,12 +433,19 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       },
       // Vercel's clock: the one call it makes every minute.
       runKeeper: () => call(`${app}/api/keeper`, { headers: { authorization: `Bearer ${cronSecret}` } }),
-      // Vercel's sandbox: what a finished build leaves in the engine's store.
-      sandboxWork: (company: string, runId: string) =>
-        void execFileSync(setting('WALK_PYTHON'), [join(HERE, 'sandbox_work.py'), company, runId], {
+      // What the owner tells the agent when it asks what the page needs (page_author.py), with the company's own pictures.
+      ownersAnswers: JSON.parse(
+        execFileSync(setting('WALK_PYTHON'), ['-c', 'import json, page_author; print(json.dumps(page_author.ANSWERS))'], { cwd: HERE, encoding: 'utf8' })
+          .replaceAll('{location}', CAF_ON_THE_BOX.GOHIGHLEVEL_LOCATION_ID),
+      ) as Record<string, string>,
+      // What the Convert & Flow stand-in holds: the pages a job made there.
+      cafPages: async () => (await (await fetch(`http://${HOST}:${vercel}/walk/pages`)).json()) as Array<{ id: string; name: string; html: string }>,
+      // One visitor's sign-up, straight into the engine's store: a row for the lists. No page is put anywhere by hand.
+      signUp: (company: string, runId: string) =>
+        void execFileSync(setting('WALK_PYTHON'), [join(HERE, 'sign_up.py'), company, runId], {
           env: { ...appEnv, UFA_PACK_ROOT: join(WEB, 'api/_engine/pack') }, stdio: ['ignore', 'ignore', 'pipe'],
         }),
-      secrets: [...boxTokens, serviceKey, jwtKey, cronSecret, appSettings.UFA_ENGINE_SECRET, 'walk-model-key', ...Object.values(CAF_ON_THE_BOX)],
+      secrets: [...boxTokens, serviceKey, jwtKey, cronSecret, vercelToken, appSettings.UFA_ENGINE_SECRET, MODEL_KEY, ...Object.values(CAF_ON_THE_BOX)],
       logs: (tail: number) =>
         readdirSync(dir)
           .filter((name) => name.endsWith('.log'))

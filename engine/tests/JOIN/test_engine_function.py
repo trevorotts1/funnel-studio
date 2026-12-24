@@ -641,6 +641,17 @@ class Engine(unittest.TestCase):
         self.assertEqual(answer["action"], "approval.act", done.stderr)
         self.assertTrue(answer["message"].endswith("Skill 6 is not on this machine."), answer)  # this pack has no Skill 6
 
+    def offer_answered(self, run_id):
+        """The offer with everything a page asks its owner first (an engine that writes pages asks before any yes)."""
+        from ufa.core.contracts import records
+        names = ("business_name offer_name offer_description audience offer_transformation pains deliverables funnel_shape logo_colors design_style price "
+                 "checkout_url checkout_price page_pictures").split()
+        self.store.put("offer", records.new(
+            "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",
+            record_id=run_id, revision=1, body={
+                "name": "Evening class", "primary_action": "Register", "quality_outcome": "Attended", "terms": None, "restricted_category": None,
+                "confirmed": True, "facts": [{"name": name, "value": "said", "source": "the owner", "state": "confirmed"} for name in names]}))
+
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {"kind": "plan_build", "action": "page.build", "object": {"kind": "campaign", "id": run_id}, "plan": "One page for solo owners.",
@@ -672,7 +683,8 @@ class Engine(unittest.TestCase):
         stopped = self.turn("turn-offer", "it is called Sourdough at Home")[1]
         self.assertEqual((stopped["state"], stopped["waiting_on"]), ("waiting", "approval"), stopped)
         self.assertEqual(offers(), [])
-        self.assertEqual(self.owner_says_yes(stopped["approval_id"]), ["name"])
+        # An engine whose command takes several answers names every part of both its shapes; one with a single shape names the one part.
+        self.assertIn(sorted(self.owner_says_yes(stopped["approval_id"])), (["name"], ["answers", "name", "value"]))
         StandInModel.script[:] = [words, "Kept."]
         self.assertEqual(self.turn("turn-offer", "it is called Sourdough at Home")[1]["final_text"], "Kept.")
         self.assertIn("Sourdough at Home", json.dumps(offers()))
@@ -680,6 +692,7 @@ class Engine(unittest.TestCase):
     def test_the_owners_yes_to_a_page_plan_builds_it_once_and_nothing_is_built_without_it(self):
         from ufa.core.contracts import tables
         run_id = self.start()
+        self.offer_answered(run_id)
         inputs = tables.actions()["page.build"]["example"]["inputs"]
 
         # No yes: the build is refused, the agent asks, and the ask says what is left for the agent.
@@ -717,6 +730,7 @@ class Engine(unittest.TestCase):
     def test_a_build_whose_job_failed_or_was_stopped_used_no_yes_and_is_built_when_asked_again(self):
         from ufa.core.contracts import tables
         run_id = self.start()
+        self.offer_answered(run_id)
         inputs = tables.actions()["page.build"]["example"]["inputs"]
         self.page_yes(run_id, "apr_yes")
         made = []
@@ -771,6 +785,7 @@ class Engine(unittest.TestCase):
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables
         run_id = self.start()
+        self.offer_answered(run_id)
         inputs = tables.actions()["page.build"]["example"]["inputs"]
         self.page_yes("run-other", "apr_run", object={"kind": "campaign", "id": "run-other"})
         self.page_yes(run_id, "apr_page", object={"kind": "page", "id": f"{run_id}:other:A"})

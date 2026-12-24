@@ -409,6 +409,11 @@ class RunnerFlowTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0, "the heartbeat file is private to the sandbox user")
         self.assertIsNone(writer._thread)
 
+    def test_the_reason_of_a_refused_action_is_the_engines_own_sentence(self):
+        answer = json.dumps({"action": "page.install", "details": {"long": "x" * 400}, "message": "The page needs a yes.", "state": "refused"})
+        self.assertEqual(sanitize_reason(answer, {}), "The page needs a yes.")
+        self.assertEqual(sanitize_reason('["a list"]', {}), '["a list"]')
+
     def test_sanitize_reason_hides_every_secret_value(self):
         env = {"GOHIGHLEVEL_API_KEY": "value-one-secret", "GOHIGHLEVEL_FIREBASE_REFRESH_TOKEN": "refresh-two-secret"}
         line = sanitize_reason("first line\nfailed with value-one-secret and refresh-two-secret\n", env)

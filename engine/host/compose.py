@@ -30,7 +30,7 @@ from engine.host.approvals import cloud_approvals_module
 from engine.host.conductor import ConductorError
 from engine.host.models import ModelConnections
 from engine.host.models.records import MemoryStore, new_state
-from engine.host.pageworker import look
+from engine.host.pageworker import load_route, look, runner_env
 from engine.host.runner.files import RunnerFilesError, SupabaseStorageFiles
 from engine.host.store_conn import CloudStoreHost, install_cloud_dialect
 from engine.host.toolbox import SkillPack, ToolboxHost
@@ -39,6 +39,9 @@ from engine.host.webpage import own_page_reader, page_reader
 FILES_BUCKET = "company-files"  # the name lib/sandbox.ts hands every job
 CONNECTION_FIELDS = ("connection_id", "company_id", "connection_name", "kind", "address", "key_name")
 CHAT_REF = re.compile(r"^studio:([0-9a-fA-F-]{36})$")
+WORDS_FILE = re.compile(r"\b(draft_file|scores_file)=([\w./-]+)(?: inside the run folder\.)?\s*$")  # how the engine names a session's one file
+NO_MODEL = "No AI model is chosen yet, or it cannot write pages. Choose one in Connections."
+WIRE_FORMATS = {"9router_style": "openai_chat", "provider_style": "anthropic_messages"}
 OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
 PLAN_BUILDS = ("page.build", "pages.plan", "page_set.build")  # these make pages of a plan, so the agent needs the owner's yes to it
 JOB_LINE = "This takes a while, so it is being worked on now."
@@ -72,6 +75,7 @@ class EngineHost(CloudStoreHost):
         super().__init__(dsn=dsn, company_id=company_id, base_host=ToolboxHost(
             SkillPack(pack_root), workspace if workspace is not None else self._folder.name))
         self.sandbox, self.files, self.composed = sandbox, files, False
+        self.writes_pages = True  # Skill 71's writing stages get their worker from here (_page_worker)
 
     def store_connection(self) -> Any:
         install_cloud_dialect()  # the engine writes its own database's words until it is told this one is PostgreSQL
@@ -94,16 +98,49 @@ class EngineHost(CloudStoreHost):
             reviewer = f"{shlex.quote(sys.executable)} -m engine.host.pageworker.look {{run_dir}} {{stage}} "
             given["environment"] = {**(given.get("environment") or {}), **self._look_settings(),
                                     "SKILL71_REVIEWER_CMD": reviewer + shlex.quote(str(Path(str(argv[1])).parent))}
+        if self.sandbox and len(argv) > 1 and Path(str(argv[1])).name == "swarm_runner.py":  # Skill 71's writing stages
+            if self._route() is None:
+                return {"exit_code": 3, "output": NO_MODEL, "error_output": "", "timed_out": False}
+            desk = Path(importlib.import_module("ufa.adapters.skill71").__file__).with_name("desk.py")
+            command, settings = self._page_worker("--desk", str(desk))
+            given["environment"] = {**(given.get("environment") or {}), **settings, "SKILL71_RUNTIME": "generic-shell",
+                                    "SKILL71_WORKER_CMD": shlex.join(command) + " --run {run_dir} --stage {stage} --item {item} --kind {kind} "
+                                                                                "--brief {brief} --note {note}"}
         return self.base_host.run_child(argv, **given)
 
     @staticmethod
     def _look_settings() -> Dict[str, str]:
         return {look.CONNECTION: os.environ.get("UFA_LOOK_CONNECTION", "")}
 
+    @staticmethod
+    def _route() -> Optional[Dict[str, Any]]:
+        """The company's chosen model as the page worker's route.  It names no key: that is added at the sandbox's firewall."""
+        try:
+            chosen = json.loads(os.environ.get("UFA_LOOK_CONNECTION") or "{}")
+            return {"address": chosen["address"], "wire_format": WIRE_FORMATS[chosen["kind"]], "model": chosen["model"]}
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _page_worker(self, *more: str) -> Any:
+        """The page worker's command (F102), and the settings Skill 71's runner is started with, so that its receipts say that one
+        model wrote and reviewed."""
+        kept = self.base_host.workspace / "page-worker-route.json"  # beside the run folders: no page and no company file carries it
+        kept.write_text(json.dumps(self._route()), encoding="utf-8")
+        command = [sys.executable, "-m", "engine.host.pageworker", "--writer-route", str(kept), "--skill-root", str(self.base_host.skill_folder(71)),
+                   "--max-tokens", "16384", "--timeout", "300", *more]
+        return command, runner_env({}, load_route(kept, "page_writer"))
+
     def start_skill71_worker(self, client_id: str, run_id: str, role: str, instructions: str) -> Dict[str, Any]:
         self._only_in_sandbox()
-        if not self.sandbox or role != "reviewer":
+        if not self.sandbox:
             return {"session_id": None, "state": "unavailable", "line": "No page worker is connected to this command."}
+        words = WORDS_FILE.search(instructions)
+        if words and self._route() is None:
+            return {"session_id": None, "state": "unavailable", "line": NO_MODEL}
+        if words:
+            return self._words_session(client_id, run_id, role, instructions, words.group(2))
+        if role != "reviewer":
+            return {"session_id": None, "state": "unavailable", "line": "The page worker was given no file to write."}
         stopped = look.stopped()
         if stopped:
             return {"session_id": None, "state": "unavailable", "line": stopped}
@@ -120,6 +157,25 @@ class EngineHost(CloudStoreHost):
             said = done["error_output"].strip().splitlines() or ["The reviewer did not finish the look."]
             return {"session_id": None, "state": "unavailable", "line": said[-1][:300]}
         return {"session_id": session, "state": "started", "line": "The reviewer looked at the page."}
+
+    def _words_session(self, client_id: str, run_id: str, role: str, instructions: str, file: str) -> Dict[str, Any]:
+        """One page worker session outside Skill 71's swarm runner: a builder writes `draft_file`, a reviewer scores into `scores_file`."""
+        run, session = Path(self.base_host.run_folder(client_id, run_id)), f"ufa-words-{uuid.uuid4().hex}"
+        brief, note = run / "private" / "briefs" / f"{session}.md", run / "private" / "notes" / f"{session}.md"
+        writes = role == "builder"
+        for folder in (brief.parent, note.parent):
+            folder.mkdir(parents=True, exist_ok=True)
+        brief.write_text(instructions + (f"\n\n## Expected outputs\n\n- {file}\n" if writes else "\n"), encoding="utf-8")
+        command, settings = self._page_worker()
+        done = self.base_host.run_child(
+            [*command, "--run", str(run), "--stage", "words", "--item", "stage", "--kind", "work" if writes else "review",
+             "--brief", str(brief), "--note", str(note), "--session-id", session], environment=settings, folder=str(run), timeout_seconds=600)
+        if done["exit_code"] != 0:
+            said = done["error_output"].strip().splitlines() or ["The page worker did not finish."]
+            return {"session_id": None, "state": "unavailable", "line": said[-1][:300]}
+        if not writes:
+            self.keep_file(client_id, run_id, file, Path(f"{note}.scores.json").read_bytes())
+        return {"session_id": session, "state": "started", "line": "The words are written." if writes else "The words are reviewed."}
 
     def model_connection(self, role: str) -> None:
         return None
@@ -465,6 +521,9 @@ class EngineBridge:
                 expected_revision=present_revision(self.store, self.company_id, target), inputs=inputs, approval_refs=[],
                 origin=dict(origin))
             command = self.with_yes(command)
+            asked = self.page_questions(command)
+            if asked:
+                return asked
             if name in PLAN_BUILDS and not command["approval_refs"]:
                 return {"state": "refused", "failure_code": "not_authorized", "details": {},
                         "message": f"Nothing is built: there is no unused yes from the owner to this page plan for {name}. A yes works once.",
@@ -476,6 +535,17 @@ class EngineBridge:
         except (KeyError, records.ContractError) as why:  # the model named the inputs wrongly; it is told and may ask again
             return {"state": "refused", "failure_code": "invalid_input", "details": {},
                     "message": f"The inputs of {name} are not right: {why}", "recovery_action": "Put the inputs right, then ask again."}
+
+    def page_questions(self, command: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """What the owner is asked before the yes to a page, so that no yes is given to a page that cannot be written yet."""
+        request = command["inputs"].get("request") or {}
+        page_part = self.dispatcher.modules.get("skill71")
+        if (command["action"], request.get("kind"), request.get("action")) != ("approval.ask", "plan_build", "page.build") or not hasattr(
+                page_part, "page_questions"):
+            return None
+        asked = page_part.page_questions(command["client_id"], command["run_id"])
+        return asked and {"state": "refused", "failure_code": asked["code"], "details": asked["details"], "message": asked["message"],
+                          "recovery_action": asked["recovery"]}
 
     def queue_long_work(self, name: str, inputs: Mapping[str, Any], origin: Mapping[str, Any]) -> str:
         """For a command that answers `running` and names no job of its own."""

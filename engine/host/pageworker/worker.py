@@ -15,6 +15,12 @@ written by the runner, not by this worker, and says "independent" with one model
 unless ``SKILL71_REVIEWER_MODEL`` is set there.  A one-model review is refused
 without it.
 
+With ``--desk`` (the engine's ``skill71/desk.py``) the item is made to pass Skill 71's own checks before it is
+handed in: the desk's ``writing/<stage>.md`` in the run folder is read beside the brief, and its ``## Read``
+list takes the place of the contract's; the outputs are written one at a time, so a session that was cut off
+goes on from the file it stopped at; and what ``desk.py check`` refuses goes back to the writer, at most
+``MAX_REPAIRS`` times.
+
 Exit codes follow the Skill 71 spawn contract: 0 done, 2 connection failure,
 3 the item could not be made or a read/write was refused.
 """
@@ -24,7 +30,9 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +47,11 @@ EXIT_ITEM_FAILED = 3
 SESSION_PREFIX = "SESSION:"
 MAX_PROMPT_FILE_CHARS = 60_000
 MAX_PROMPT_TOTAL_CHARS = 180_000
+DESK_PROMPT_CHARS = 320_000  # Skill 71's long-form guide is 194,000 characters and governs the copy whole
+LOWEST_SCORE = 8  # Skill 71's stage contract, for the copy
+MAX_REPAIRS = 3  # the copy guides' own limit
+LAST_ASK_SECONDS = 500  # Skill 71's runner ends a writer after 900 seconds, and one answer may take --timeout of them
+RETURNED = "The reviewer failed this item. Defects:"  # the runner's own words when a review sends an item back
 DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TIMEOUT = 60.0
 
@@ -416,7 +429,7 @@ class WriteGuard:
     def write_note(self, text: str) -> Path:
         return self.write_text(self.note_path, text)
 
-    def write_outputs(self, files: Any) -> List[Path]:
+    def write_outputs(self, files: Any, *, partial: bool = False) -> List[Path]:
         if not isinstance(files, dict) or not files:
             raise ItemFailed("the model returned no named outputs")
         prepared: List[Tuple[Path, str]] = []
@@ -437,7 +450,7 @@ class WriteGuard:
                     raise ItemFailed(f"the model gave no text for {raw_key}")
             seen.add(target)
             prepared.append((target, value))
-        missing = [key for key, target in self.outputs.items() if target not in seen]
+        missing = [] if partial else [key for key, target in self.outputs.items() if target not in seen]
         if missing:
             raise ItemFailed("the model did not make: " + ", ".join(missing))
         return [self.write_text(target, value) for target, value in prepared]
@@ -471,7 +484,8 @@ def _resolve_brief_reads(
     return resolved
 
 
-def _prompt_material(guard: ReadGuard, explicit_reads: Sequence[Path]) -> str:
+def _prompt_material(guard: ReadGuard, explicit_reads: Sequence[Path], *,
+                     each: int = MAX_PROMPT_FILE_CHARS, total: int = MAX_PROMPT_TOTAL_CHARS) -> str:
     chunks: List[str] = []
     used = 0
     files: List[Path] = []
@@ -485,16 +499,16 @@ def _prompt_material(guard: ReadGuard, explicit_reads: Sequence[Path]) -> str:
             except OSError:
                 continue
     for path in files:
-        if used >= MAX_PROMPT_TOTAL_CHARS:
+        if used >= total:
             break
         try:
             text = guard.read_text(path)
         except PageWorkerError:
             raise
         # shortcut: prompt reads are capped per file and in total; raise when long copy needs full context
-        if len(text) > MAX_PROMPT_FILE_CHARS:
-            text = text[:MAX_PROMPT_FILE_CHARS] + "\n[cut]\n"
-        remaining = MAX_PROMPT_TOTAL_CHARS - used
+        if len(text) > each:
+            text = text[:each] + "\n[cut]\n"
+        remaining = total - used
         text = text[:remaining]
         used += len(text)
         label = path.name
@@ -552,8 +566,8 @@ def _write_note(guard: WriteGuard, lines: Sequence[str]) -> None:
 
 
 def _work(route: Route, brief: Dict[str, Any], material: str,
-          max_tokens: int, timeout: float) -> Tuple[Dict[str, Any], Optional[str]]:
-    outputs = brief["outputs"]
+          max_tokens: int, timeout: float, outputs: Optional[Sequence[str]] = None) -> Tuple[Dict[str, Any], Optional[str]]:
+    outputs = outputs or brief["outputs"]
     system = (
         "You are the page worker for Skill 71. Do exactly the one item in the brief. "
         "Return only one JSON object: {\"files\": {<relative output path>: <file text>}} with "
@@ -577,6 +591,53 @@ def _work(route: Route, brief: Dict[str, Any], material: str,
         files = data
         extra_note = None
     return files, extra_note
+
+
+def _failures(desk: Path, skill_root: Path, run: Path, stage: str) -> List[str]:
+    """What Skill 71's own checks refuse in the item as it stands on disk, in their words."""
+    done = subprocess.run([sys.executable, str(desk), "check", str(skill_root), str(run), stage],
+                          capture_output=True, text=True, timeout=300)
+    if done.returncode == 0:
+        return []
+    said = [line for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode != 1 or not said:  # Python itself also ends with 1 when it breaks, and then no reason is printed
+        raise ItemFailed("the checks of this item could not run: " + (done.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+    return said
+
+
+def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: WriteGuard, desk: Path, skill_root: Path,
+                  stage: str, max_tokens: int, timeout: float) -> List[Path]:
+    """Make every output that is not there yet, then have the writer repair what the checks or a reviewer refused."""
+    started = time.monotonic()
+
+    def on_disk() -> Dict[str, str]:
+        found = {key: path.read_text(encoding="utf-8") for key, path in guard.outputs.items() if path.is_file()}
+        return {key: text for key, text in found.items() if text.strip()}
+
+    def shown(files: Mapping[str, str]) -> str:
+        return "\n\n".join(f"### {key}\n\n{text}" for key, text in files.items())
+
+    for key in guard.outputs:
+        made = on_disk()
+        if key in made:
+            continue
+        # The first file is written from the guides, the others from the files before them.
+        files, _ = _work(route, brief, shown(made) or material, max_tokens, timeout, [key])
+        guard.write_outputs({name: text for name, text in files.items() if name == key} or files, partial=True)
+    _, returned, defects = brief["text"].partition(RETURNED)
+    failures = [defects.split("\n\n")[0].strip()] if returned else _failures(desk, skill_root, guard.run_dir, stage)
+    for _ in range(MAX_REPAIRS):
+        if not failures or time.monotonic() - started > LAST_ASK_SECONDS:
+            break
+        asked = {**brief, "text": brief["text"] + "\n\n## What is wrong with the files now\n\n" + "\n".join(f"- {one}" for one in failures)
+                 + "\n\nReturn every file that has to change, whole, and no other. Change only what these lines name, "
+                 "and carry a changed sentence into every file that holds it."}
+        files, _ = _work(route, asked, shown(on_disk()), max_tokens, timeout)
+        guard.write_outputs(files, partial=True)
+        failures = _failures(desk, skill_root, guard.run_dir, stage)
+    if failures:
+        raise ItemFailed("; ".join(failures))
+    return list(guard.outputs.values())
 
 
 def _review(route: Route, brief: Dict[str, Any], material: str,
@@ -686,6 +747,7 @@ def run_item(
     author_session: Optional[str] = None,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     timeout: float = DEFAULT_TIMEOUT,
+    desk: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Do one Skill 71 item and return its observed result; raises PageWorkerError."""
     if kind not in KINDS:
@@ -707,6 +769,13 @@ def run_item(
 
     brief = load_brief(brief_file)
     candidates = list(brief["input_candidates"]) + list(brief["read_candidates"])
+    if desk is not None:
+        if skill_root is None:
+            raise ItemFailed("the page worker was not told where Skill 71 is")
+        own = (run / "writing" / f"{stage}.md").read_text(encoding="utf-8")
+        brief["text"] += f"\n\n## This page\n\n{own}"
+        # What is reviewed comes first, so a long guide can never push it out.
+        candidates = ([stage] if kind == "review" else []) + _input_and_read_candidates(_sections(own).get("## Read", []), allow_all=True)
     explicit_reads = _resolve_brief_reads(candidates, run, skill_root)
     expected_outputs = list(brief["outputs"])
     write_guard = WriteGuard(run, skill_root, expected_outputs, note, kind=kind)
@@ -717,15 +786,19 @@ def run_item(
         expected_outputs=[p for p in write_guard.outputs.values()],
     )
     read_guard.read_text(brief_file)
-    material = _prompt_material(read_guard, explicit_reads)
+    material = (_prompt_material(read_guard, explicit_reads) if desk is None else
+                _prompt_material(read_guard, explicit_reads, each=DESK_PROMPT_CHARS, total=DESK_PROMPT_CHARS))
     route = writer_route if kind == "work" else (checker_route or writer_route)
     if route is None:
         raise ConnectionFailure("no model connection is configured for the page worker")
 
     try:
         if kind == "work":
-            files, model_note = _work(route, brief, material, max_tokens, timeout)
-            written = write_guard.write_outputs(files)
+            if desk is not None:
+                written, model_note = _work_checked(route, brief, material, write_guard, desk, skill_root, stage, max_tokens, timeout), None
+            else:
+                files, model_note = _work(route, brief, material, max_tokens, timeout)
+                written = write_guard.write_outputs(files)
             note_lines = [
                 f"session: {session}",
                 f"stage: {stage}",
@@ -748,6 +821,11 @@ def run_item(
             raise ItemFailed("this review has no second model, and Skill 71's runner was started without "
                              "SKILL71_REVIEWER_MODEL, so its receipt would call the review independent")
         scores = _review(route, brief, material, max_tokens, timeout)
+        low = [f"{name} scored {one['score']}: {one['note']}" for name, one in scores["criteria"].items() if one["score"] < LOWEST_SCORE]
+        if desk is not None and low:  # the gate refuses it either way; as a fail it goes back to its writer with the reasons
+            scores.update(verdict="fail", defects="; ".join(filter(None, [scores.get("defects"), *low])))
+        if scores.get("defects"):  # the runner hands this text to write_review.py, which reads a JSON list
+            scores["defects"] = json.dumps([scores["defects"]], ensure_ascii=False)
         stamp = _model_stamp(writer_route, checker_route, route, session, author_session)
         scores.update(stamp)
         target = write_guard.scores_path
@@ -815,6 +893,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--skill-root", default=None)
     parser.add_argument("--session-id", default=None)
     parser.add_argument("--author-session", default=os.environ.get("UFA_PAGE_WORKER_AUTHOR_SESSION"))
+    parser.add_argument("--desk", type=Path, default=None, help="the engine's desk.py: this page's own brief, and Skill 71's checks of it")
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
@@ -846,6 +925,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             author_session=args.author_session,
             max_tokens=args.max_tokens,
             timeout=args.timeout,
+            desk=args.desk,
         )
     except PageWorkerError as error:
         print(error.reason, file=sys.stderr)

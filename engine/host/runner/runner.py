@@ -175,6 +175,10 @@ def sanitize_reason(text: str, environ: Dict[str, str]) -> str:
     """One plain line of at most 300 characters with every secret value hidden."""
     lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
     line = lines[-1] if lines else ""
+    try:
+        line = str(json.loads(line)["message"])  # the engine's own answer: its plain sentence, not the first part of its record
+    except (ValueError, TypeError, KeyError):
+        pass
     for value in secret_values(environ):
         line = line.replace(value, "[hidden]")
     line = re.sub(r"\s+", " ", line).strip()
@@ -250,6 +254,27 @@ def run_job(
     except RunnerFilesError as error:
         raise RunnerError(str(error), EXIT_FILES_ERROR) from None
     before = scan_folder(run_dir)
+    sent, last_seen = dict(before), dict(before)
+
+    def send_so_far(_beat: Dict[str, object]) -> None:
+        """The job's time limit takes the whole sandbox with it, so finished files go home while the job works on."""
+        now = scan_folder(run_dir)
+        # A file still changing between two beats may be half written: it goes with the next one.
+        ready = [name for name in changed_files(sent, now) if last_seen.get(name) == now[name] and now[name].size <= MAX_FILE_BYTES]
+        last_seen.clear()
+        last_seen.update(now)
+        for name in ready:
+            data = (run_dir / name).read_bytes()
+            company_files.send_run_changes(company_id, run_id, [(name, data)])
+            sent[name] = now[name]
+
+    def each_beat(beat: Dict[str, object]) -> None:
+        try:
+            send_so_far(beat)
+        except (OSError, RunnerFilesError):
+            pass  # the next beat sends it, and the end of the job says so when it cannot be sent at all
+        if on_beat is not None:
+            on_beat(beat)
 
     interval = spec.get("heartbeat_interval_seconds", DEFAULT_HEARTBEAT_INTERVAL)
     if heartbeat_interval is not None:
@@ -261,7 +286,7 @@ def run_job(
         attempt=spec["attempt"],
         interval_seconds=float(interval),
         clock=clock or (lambda: datetime.now(timezone.utc)),
-        on_beat=on_beat,
+        on_beat=each_beat,
     )
     heartbeat.start()
     command = list(spec["command"])

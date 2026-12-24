@@ -44,7 +44,7 @@ jobs:
         run: npm run test:unit
 
       - name: Install Python test tools
-        run: python3 -m pip install --disable-pip-version-check pytest pyyaml
+        run: python3 -m pip install --disable-pip-version-check pytest pyyaml pillow==11.3.0
 
       - name: Install engine requirements when present
         run: |
