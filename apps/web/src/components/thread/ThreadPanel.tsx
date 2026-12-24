@@ -6,6 +6,7 @@ import ReactMarkdown from 'react-markdown';
 import {
   agentParagraphsForTurn,
   eventsForTurns,
+  lastEventId,
   formatAge,
   newRequestKey,
   splitUrls,
@@ -572,7 +573,7 @@ export function ThreadPanel({
                 <div className="fs-thread-answer">
                   <ReactMarkdown>{entry.text}</ReactMarkdown>
                 </div>
-                {slots.steps ? renderSlot(slots.steps, { chat_id: chatId ?? '', origin_tag: `studio:${chatId ?? ''}`, turn_id: entry.slot_turn_id }) : null}
+                {slots.steps ? renderSlot(slots.steps, { chat_id: chatId ?? '', origin_tag: `studio:${chatId ?? ''}`, turn_id: entry.slot_turn_id, newest_event_id: lastEventId(view.events) }) : null}
                 {slots.cards
                   ? renderSlot(slots.cards, {
                       chat_id: chatId ?? '',
@@ -674,6 +675,7 @@ export function ThreadPanel({
             chat_id: chatId,
             origin_tag: `studio:${chatId}`,
             turn_id: lastOwner.turn_id,
+            newest_event_id: lastEventId(view.events),
           })
         ) : null}
         {chatId && view.question_id && slots.questionCard ? (
