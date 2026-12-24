@@ -131,7 +131,7 @@ class TestEngineWalls(unittest.TestCase):
                 db.execute(migration.read_text(encoding="utf-8"))
             for role, allowed in {
                 "anon": [],
-                "authenticated": ["app_company_is_frozen"],
+                "authenticated": ["app_company_is_frozen", "app_support_window_is_open"],
                 "worker": ["app_company_is_frozen", "app_engine_walls", "app_live_attach_events"],
             }.items():
                 rows = db.execute(

@@ -160,18 +160,21 @@ function makeHarness(over: { named?: string[] } = {}) {
     owner_id: OWNER_A,
     role: 'owner',
     expires_at: isoSeconds(T0 + 3_600_000),
+    app_on: true,
   });
   companyVerifier.add(TOKEN_OWNER_B, {
     company_id: COMPANY_B,
     owner_id: OWNER_B,
     role: 'owner',
     expires_at: isoSeconds(T0 + 3_600_000),
+    app_on: true,
   });
   companyVerifier.add(TOKEN_MEMBER_A, {
     company_id: COMPANY_A,
     owner_id: 'a0000000-0000-4000-8000-000000000002',
     role: 'member',
     expires_at: isoSeconds(T0 + 3_600_000),
+    app_on: true,
   });
   return {
     store,
@@ -490,6 +493,8 @@ test('F109-A3: every window is in the log and in the owner\'s Who looked; the lo
   assert.equal(member.json?.refusal, 'owner_only');
   assert.equal(hasNoCompanyData(member.json), true);
   assert.equal((await callWhoLooked(h.whoRoute)).status, 401);
+  h.companyVerifier.add(TOKEN_MEMBER_A, { ...h.companyVerifier.tokens.get(TOKEN_OWNER_A)!, app_on: false });
+  assert.equal((await callWhoLooked(h.whoRoute, TOKEN_MEMBER_A)).status, 404, 'a frozen company\'s live session is refused');
   assert.equal((await callWhoLooked(h.whoRoute, 'not-a-token')).status, 401);
 
   // The admin sees the same log.
