@@ -25,6 +25,7 @@ import {
   type QuizListRow,
   type TestListRow,
 } from '../../lib/lists';
+import { PageCard } from '../cards/PageCard';
 import { EmptyState, LoadingCard, Tag } from '../ui/primitives';
 
 // S11 — F90's one shared list part for Pages, Quizzes, Tests and Leads, and
@@ -49,6 +50,7 @@ export const LISTS_CSS = `
 .fs-lists-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--fs-space-md); min-width: 0; align-items: start; }
 .fs-lists-card-item { min-width: 0; display: flex; }
 .fs-lists-card-slot { min-width: 0; width: 100%; }
+.fs-lists-card-slot > article { width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .fs-list-card { display: flex; flex-direction: column; gap: var(--fs-space-xs); width: 100%; min-width: 0; padding: var(--fs-space-sm); border: 1px solid var(--fs-line); border-radius: var(--fs-radius-panel); background-color: var(--fs-panel); overflow-wrap: anywhere; }
 .fs-list-card-title { margin: 0; font-size: var(--fs-text-body); font-weight: 600; color: var(--fs-ink); overflow-wrap: anywhere; }
 .fs-list-card-meta { margin: 0; font-size: var(--fs-text-label); color: var(--fs-ink-muted); overflow-wrap: anywhere; }
@@ -101,13 +103,39 @@ function safeRowHref(value: unknown): string | null {
   return null;
 }
 
-function FallbackCard({ row }: { row: PageListRow | QuizListRow }) {
+function StoredPageCard({ row }: { row: PageListRow }) {
+  return (
+    <>
+      <PageCard
+        view={{
+          kind: 'page',
+          id: row.page_ref,
+          name: `${row.title}, ${row.version_name}`,
+          state: 'draft',
+          campaign_run_id: row.campaign,
+          layout_name: row.layout_name,
+          art_direction: row.art_direction,
+          picture_ref: row.narrow_picture_ref,
+          narrow_picture_ref: row.narrow_picture_ref,
+          wide_picture_ref: row.wide_picture_ref,
+          look: row.look,
+        }}
+        state_word={row.state_word}
+        href={row.href}
+      />
+      <p className="fs-list-card-meta">
+        Campaign {row.campaign} · revision {row.revision}
+      </p>
+    </>
+  );
+}
+
+function FallbackCard({ row }: { row: QuizListRow }) {
   return (
     <article className="fs-list-card" data-card-kind={row.list_kind}>
       <h2 className="fs-list-card-title">{row.title}</h2>
       <div className="fs-list-tags">
         <Tag>{row.state_word}</Tag>
-        {isPageRow(row) ? <Tag>{row.version_name}</Tag> : null}
       </div>
       <p className="fs-list-card-meta">
         Campaign {row.campaign} · revision {row.revision}
@@ -140,7 +168,13 @@ function PageCards({
             data-page-ref={row.page_ref}
             className="fs-slot fs-lists-card-slot"
           >
-            {page_card ? page_card({ page_ref: row.page_ref, show_open: true }) : <FallbackCard row={row} />}
+            {page_card ? (
+              page_card({ page_ref: row.page_ref, show_open: true })
+            ) : isPageRow(row) ? (
+              <StoredPageCard row={row} />
+            ) : (
+              <FallbackCard row={row} />
+            )}
           </div>
         </li>
       ))}
