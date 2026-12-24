@@ -15,6 +15,7 @@
 // F87 fills the Skills and Knowledge tabs through the brain-skills-knowledge
 // slot; F112 fills the Connections window through the connect-window slot.
 
+import { apiFetch } from './auth/client';
 import { CONNECTION_TOOLS, type toolKindSchema } from './contract/cloud';
 import type { z } from 'zod';
 
@@ -468,7 +469,7 @@ export const BRAIN_SUGGESTIONS_ACCEPT_ROUTE = '/api/brain/suggestions/accept';
 
 export type BrainFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-const defaultFetch: BrainFetch = (input, init) => fetch(input, init);
+const defaultFetch: BrainFetch = apiFetch;
 
 export type BrainSnapshot = {
   tabs: typeof BRAIN_TABS;

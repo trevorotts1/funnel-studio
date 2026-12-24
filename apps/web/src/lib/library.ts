@@ -550,7 +550,7 @@ function libraryRequest(
   path: string,
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  return fetch(path, {
+  return apiFetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',

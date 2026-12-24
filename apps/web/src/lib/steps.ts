@@ -10,6 +10,7 @@
 // in the browser. The route's server side lives in components/steps/events-server.ts.
 
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { idSchema, lineSchema, timeSchema } from './contract/common';
 import { originTagForChat } from './contract/header';
 
@@ -255,7 +256,7 @@ async function readAnswer(response: Response): Promise<RawAnswer | null> {
 
 export async function fetchChatEvents(
   query: EventsQuery,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = apiFetch,
 ): Promise<EventsAnswer> {
   const response = await fetchImpl(chatEventsPath(query.chat_id, query.after ?? null), {
     method: 'GET',
