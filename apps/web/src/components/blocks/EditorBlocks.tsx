@@ -92,6 +92,8 @@ export const BLOCKS_CSS = `
 .fs-blocks-confirm-text { margin: 0; font-size: var(--fs-text-body); color: var(--fs-ink); overflow-wrap: anywhere; }
 .fs-blocks-confirm-row { display: flex; flex-wrap: wrap; gap: var(--fs-space-xs); }
 .fs-blocks-gaps { display: flex; flex-direction: column; gap: var(--fs-space-xs); width: 100%; max-width: 100%; min-width: 0; }
+/* The gaps lie unseen over the top of the page and the text bar: a press goes through until a section is chosen. */
+.fs-blocks:not(:has(.fs-blocks-section-bar)) .fs-blocks-gaps:not(:focus-within) { pointer-events: none; }
 .fs-blocks-gap { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--fs-space-xs); width: 100%; max-width: 100%; min-width: 0; }
 .fs-blocks-gap-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--fs-space-xs); max-width: 100%; min-height: 24px; padding: 0 var(--fs-space-sm); border: 1px solid var(--fs-accent); border-radius: var(--fs-radius-pill); background-color: var(--fs-accent); color: var(--fs-accent-ink); font-size: var(--fs-text-label); font-weight: 700; opacity: 0; white-space: normal; text-align: center; transition: opacity var(--fs-motion-fast); }
 .fs-blocks-gap:hover .fs-blocks-gap-btn, .fs-blocks-gap:focus-within .fs-blocks-gap-btn, .fs-blocks-gap-btn:focus-visible { opacity: 1; }

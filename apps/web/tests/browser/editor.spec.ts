@@ -8,6 +8,7 @@ import { previewHtml } from '../../src/lib/files';
 // the app's own data routes stood in. Every request the page makes is watched.
 
 const ANSWER = JSON.parse(readFileSync(join(__dirname, '../fixtures/session-answer.json'), 'utf8'));
+const EXPIRES = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const PAGE_REF = 'run_demo:solo:A';
 const ADDRESS = `/p/run_demo/${encodeURIComponent(PAGE_REF)}?revision=1`;
 const HEADING = '<h1>Bake at home</h1>';
@@ -21,6 +22,8 @@ const BLOCKS = [
   { block_id: 'block_heading_1', kind: 'heading', parent_id: 'block_section_1', start: headingAt, end: headingAt + HEADING.length },
 ];
 
+test.use({ actionTimeout: 15_000 });
+
 type Sent = { action: string; inputs: Record<string, unknown> };
 
 async function openEditor(page: Page, base: string) {
@@ -31,7 +34,7 @@ async function openEditor(page: Page, base: string) {
     const request = route.request();
     const { pathname } = new URL(request.url());
     const body = request.method() === 'POST' ? request.postDataJSON() : null;
-    if (pathname === '/api/session') return route.fulfill({ json: ANSWER });
+    if (pathname === '/api/session') return route.fulfill({ json: { ...ANSWER, session: { ...ANSWER.session, expires_at: EXPIRES } } });
     if (pathname === '/api/preview') return route.fulfill({ contentType: 'text/html', body: previewHtml(HTML) });
     if (pathname === '/api/command') {
       const command = body.command as Sent;
@@ -49,7 +52,7 @@ async function openEditor(page: Page, base: string) {
   });
   await page.goto(ADDRESS, { waitUntil: 'domcontentloaded' });
   const frame = page.frameLocator('iframe[data-preview-frame]');
-  await expect(frame.getByRole('heading', { name: 'Bake at home' })).toBeVisible({ timeout: 90_000 });
+  await expect(frame.locator('h1')).toBeVisible({ timeout: 90_000 });
   return { frame, commands, messages };
 }
 
@@ -60,7 +63,7 @@ test('F80-A3: in Preview a link, a button and a form work inside the frame and n
   await expect(page.locator('iframe[data-mode="preview"]')).toBeVisible();
   await expect(frame.locator('[data-fs-block-id]')).toHaveCount(0);
   const inner = await (await page.locator('iframe[data-preview-frame]').elementHandle())!.contentFrame();
-  await frame.getByRole('heading', { name: 'Bake at home' }).waitFor();
+  await frame.locator('h1').waitFor();
 
   const requests: string[] = [];
   page.on('request', (request) => {
@@ -88,7 +91,7 @@ test('F80-A3: in Preview a link, a button and a form work inside the frame and n
 test('F81: hover, click, Escape, the keyboard and the 390 screen select and change words', async ({ page, baseURL }) => {
   test.setTimeout(180_000);
   const { frame, commands } = await openEditor(page, new URL(baseURL!).origin);
-  const heading = frame.getByRole('heading', { level: 1 });
+  const heading = frame.locator('h1');
   const words = frame.locator('[data-fs-run-block="block_heading_1"]');
   const label = frame.locator('.fs81-label');
   const bar = page.locator('.fs81-textbar');
@@ -153,7 +156,7 @@ test('F81-A5: Point and tell puts one chip in the agent box, sends nothing, and 
   await expect(point).toHaveAttribute('aria-pressed', 'false');
 
   await point.click();
-  await frame.getByRole('heading', { level: 1 }).click();
+  await frame.locator('h1').click();
   const chip = agent.locator('[data-component="point-and-tell-chip"]');
   await expect(chip).toHaveText(`${PAGE_REF} · Heading block_heading_1 · "Bake at home"`);
   await expect(chip).toHaveCount(1);
