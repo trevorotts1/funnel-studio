@@ -9,6 +9,7 @@ import {
 } from '../../../components/more/model';
 import type { MoreSource } from '../../../components/more/server';
 import { jsonResponse, requireSession } from '../../../lib/auth/http';
+import type { ApprovalsStore } from '../../../lib/approvals';
 import type { SessionVerifier } from '../../../lib/auth/issuer';
 import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
 import { readEngineRecords } from '../../../lib/engine-records';
@@ -17,7 +18,7 @@ import { validateSession, type StoreSession } from '../../../lib/store';
 
 // The engine's own record kinds behind each Funnels list.
 const LIST_RECORDS: Record<ListKind, readonly string[]> = {
-  pages: ['page_revision'],
+  pages: ['page_revision', 'skill06_publish', 'destination'],
   quizzes: ['quiz'],
   tests: ['experiment', 'decision'],
   leads: ['assignment_outcome'],
@@ -27,7 +28,26 @@ function refuse(refusal: string, message: string, status: number): Response {
   return jsonResponse({ ok: false, refusal, message }, status);
 }
 
-export function makeRecordsHandler(getVerifier: () => SessionVerifier | null, getMoreSource: () => MoreSource) {
+type WaitingApprovals = Pick<ApprovalsStore, 'listWaiting'>;
+
+// The app keeps the approvals, not the engine; the list needs only what each open one asks for.
+async function openAsks(approvals: WaitingApprovals | null, companyId: string) {
+  if (!approvals) throw new Error('approvals are not connected');
+  return (await approvals.listWaiting(companyId)).map(({ approval_id, run_id, status, request: { kind, object } }) => ({
+    client_id: companyId,
+    run_id,
+    kind: 'approval',
+    record_id: approval_id,
+    revision: 1,
+    body: { status, request: { kind, object } },
+  }));
+}
+
+export function makeRecordsHandler(
+  getVerifier: () => SessionVerifier | null,
+  getMoreSource: () => MoreSource,
+  getApprovals: () => WaitingApprovals | null,
+) {
   return async function GET(request: Request): Promise<Response> {
     const frame = request.headers.get('x-fs-frame') === '1';
     if (!readSessionHeader(request) && (frame || !readSessionCookieToken(request))) {
@@ -52,7 +72,11 @@ export function makeRecordsHandler(getVerifier: () => SessionVerifier | null, ge
     const { companyId } = session;
     try {
       if (isListKind(kind)) {
-        return jsonResponse({ ok: true, records: await readEngineRecords(session, LIST_RECORDS[kind]) });
+        const [records, asks] = await Promise.all([
+          readEngineRecords(session, LIST_RECORDS[kind]),
+          kind === 'pages' ? openAsks(getApprovals(), companyId) : [],
+        ]);
+        return jsonResponse({ ok: true, records: [...records, ...asks] });
       }
       if (kind === 'alerts') {
         const alerts = normalizeAlertRecords(await getMoreSource().listCompanyAlerts(companyId), companyId);

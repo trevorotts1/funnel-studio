@@ -1373,7 +1373,7 @@ test('F90 U8: no F90 file writes an operator or user-home path, and the owned pa
   );
   assert.ok(isListKind('tests'));
   assert.equal(isListKind('ads'), false);
-  assert.deepEqual(PAGE_LIST_STATES, ['draft', 'ready', 'blocked']);
+  assert.deepEqual(PAGE_LIST_STATES, ['draft', 'ready', 'blocked', 'live', 'waiting_for_yes']);
   assert.equal(isPageRow(pageRowsA()[0]), true);
   assert.equal(isQuizRow(quizRowsA()[0]), true);
   assert.equal(isTestRow(testRowsA()[0]), true);

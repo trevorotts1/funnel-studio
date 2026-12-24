@@ -14,6 +14,7 @@ import { ChangesBar } from '../../src/components/changes/ChangesBar';
 import { ListScreen } from '../../src/components/lists/ListScreens';
 import { StoredList, readStoredList } from '../../src/components/lists/StoredList';
 import { engineMoreSource, makeSetupRoute, makeSupabaseScreenPrefsStore } from '../../src/components/more/server';
+import type { ApprovalQueueRow } from '../../src/lib/approvals';
 import { setMemorySession } from '../../src/lib/auth/client';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session-constants';
@@ -240,9 +241,11 @@ class FakeDb {
   }
 }
 
+let waiting: ApprovalQueueRow[] = [];
 const records = makeRecordsHandler(
   () => verifier,
   () => engineMoreSource(new FakeDb().client()),
+  () => ({ listWaiting: async (companyId) => waiting.filter((row) => row.company_id === companyId) }),
 );
 const get = (kind: string, headers: Record<string, string> = { [SESSION_HEADER]: 'token-a' }) =>
   records(new Request(`${APP}/api/records?kind=${kind}`, { headers }));
@@ -308,6 +311,40 @@ test('SEEIT: a look blocked by an automatic fail alone shows its reason on the P
   const html = renderToStaticMarkup(createElement(ListScreen, { kind: 'pages', company_id: A, records: body }));
   assert.ok(html.includes('Look: blocked'));
   assert.ok(html.includes('look 1: a face is distorted'));
+});
+
+test('PICTURES: the Pages list says Live and Waiting for yes from the stored publishes and open asks of its own company', async () => {
+  const ask = (company: string, id: string): ApprovalQueueRow =>
+    ({ company_id: company, approval_id: 'approval-1', run_id: 'run-a', status: 'pending', request: { kind: 'publish', object: { kind: 'page', id } } }) as ApprovalQueueRow;
+  const publish = (published: boolean, revision: number) =>
+    stored(A, 'run-a', 'skill06_publish', `${PAGE}:r${revision}`, 1, { page_key: 'solo', version: 'A', revision, published });
+  const shown = async () => {
+    const body = await (await get('pages')).json();
+    const [row] = await loadListRows('pages', { company_id: A, records: body });
+    const html = renderToStaticMarkup(createElement(ListScreen, { kind: 'pages', company_id: A, records: body }));
+    assert.ok('state_word' in row && html.includes(`>${row.state_word}<`));
+    return [row.state_word, html.includes('revision 1 is live')];
+  };
+  engine[A].page_revision = [pageRevision(A, 'run-a', 2)];
+  engine[A].skill06_publish = [publish(false, 2)];
+  waiting = [ask(B, PAGE), ask(A, 'run-a:other:A')];
+  assert.deepEqual(await shown(), ['Draft', false], 'nothing published, and no ask for this page');
+  engine[A].skill06_publish = [publish(true, 1)];
+  assert.deepEqual(await shown(), ['Live', true]);
+  for (const id of [PAGE, 'run-a:solo']) {
+    waiting = [ask(A, id)];
+    assert.deepEqual(await shown(), ['Waiting for yes', true]);
+  }
+  waiting = [];
+  engine[A].skill06_publish = [];
+  engine[A].destination = [
+    {
+      ...scope(A, 'run-a'),
+      destination_id: 'destination-1',
+      pages: [{ page_key: 'solo', state: 'published', versions: [{ version: 'A', revision: 2, page_id: 'page-1' }] }],
+    },
+  ];
+  assert.deepEqual(await shown(), ['Live', false]);
 });
 
 test('the four pages mount the screen that reads the stored records', async () => {

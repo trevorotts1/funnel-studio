@@ -11,7 +11,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
-import { Image as ImageIcon, Lock, Maximize2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { Lock, Maximize2, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DEFAULT_VIEWPORT,
   MAP_EMPTY_TEXT,
@@ -43,6 +43,7 @@ import {
   type MapViewState,
   type MapViewport,
 } from '../../lib/map';
+import { StoredPicture } from '../cards/StoredPicture';
 import { cx, EmptyState, LoadingCard } from '../ui/primitives';
 
 // S10 — the funnel map. The third mode of the quiz view (F84's map-view slot)
@@ -113,8 +114,6 @@ export type MapViewProps = {
   open_href?: (box: MapBox, map: MapPayload) => string;
   on_open?: (box: MapBox, href: string) => void;
   navigate?: (href: string) => void;
-  // A small picture for a stored picture reference, when the host can serve it.
-  picture_url?: (pictureRef: string) => string | null;
   // The campaign id for a page set map whose target_id does not carry it.
   campaign_id?: string | null;
   initial_view?: Partial<MapViewState>;
@@ -130,7 +129,6 @@ export function MapView({
   open_href,
   on_open,
   navigate,
-  picture_url,
   campaign_id = null,
   initial_view,
 }: MapViewProps) {
@@ -413,8 +411,6 @@ export function MapView({
               {layout.nodes.map((node) => {
                 const box = node.box;
                 const href = hrefFor(box);
-                const pictureUrl =
-                  box.picture_ref && picture_url ? picture_url(box.picture_ref) : null;
                 return (
                   <a
                     key={box.box_id}
@@ -432,11 +428,7 @@ export function MapView({
                     </span>
                     {box.picture_ref ? (
                       <span className="fs-map-box-pic" aria-hidden="true">
-                        {pictureUrl ? (
-                          <img className="fs-map-box-img" src={pictureUrl} alt="" />
-                        ) : (
-                          <ImageIcon size={18} aria-hidden="true" />
-                        )}
+                        <StoredPicture pictureRef={box.picture_ref} className="fs-map-box-img" alt="" aria-hidden />
                       </span>
                     ) : null}
                     <span className="fs-map-box-meta">

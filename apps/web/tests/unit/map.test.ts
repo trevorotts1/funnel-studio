@@ -177,6 +177,7 @@ test('F85-A1: boxes and connections equal F70 map for quiz, page set and campaig
       if (box.picture_ref) {
         assert.equal(anchor.includes('No picture'), false, `${name}: ${box.box_id} has a picture`);
         assert.ok(anchor.includes('Picture on file'));
+        assert.ok(anchor.includes(`data-picture-ref="${box.picture_ref}"`), `${name}: ${box.box_id} draws its stored picture`);
       } else {
         assert.ok(anchor.includes('No picture'), `${name}: a box without a picture says so`);
         assert.equal(anchor.includes('Picture on file'), false);

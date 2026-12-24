@@ -12,6 +12,8 @@ export type EngineRecordBody = { run_id: string; body: Record<string, unknown> }
 export interface EngineFiles {
   // The stored record at one revision, or its newest when none is named.
   record(companyId: string, kind: string, recordId: string, revision?: number): Promise<EngineRecordBody | null>;
+  // The stored picture a media library id names (picture cards, imported designs, quiz pictures).
+  media(companyId: string, mediaId: string): Promise<EngineRecordBody | null>;
   file(path: string): Promise<Uint8Array | null>;
 }
 
@@ -56,12 +58,27 @@ async function keptFile(engine: EngineFiles, companyId: string, runId: string, f
   return key ? engine.file(key) : null;
 }
 
+async function readMediaPicture(engine: EngineFiles, companyId: string, mediaId: string): Promise<Uint8Array | null> {
+  if (!ID_PATTERN.test(mediaId)) return null;
+  const found = await engine.media(companyId, mediaId);
+  const picture = found?.body.picture;
+  if (!found || found.body.state !== 'complete' || !isRecord(picture) || picture.media_id !== mediaId) return null;
+  // A tool may have named the file inside its own run folder; the engine takes both forms.
+  const file = String(picture.file);
+  const folder = `runs/${companyId}/${found.run_id}/`.replaceAll(':', '+');
+  return keptFile(engine, companyId, found.run_id, file.startsWith('runs/') ? file : folder + file);
+}
+
 export async function readEnginePicture(engine: EngineFiles, companyId: string, ref: string): Promise<Uint8Array | null> {
   const [, page, revision, live, view] = PICTURE_REF.exec(ref) ?? [];
-  if (!page) return null;
+  if (!page) return readMediaPicture(engine, companyId, ref);
+  // An edit copies the pictures of the page before it, so page.check keeps the edited page's own beside its checks.
+  const drawn = live ? null : await engine.record(companyId, 'page_checks', `${page}:r${revision}`);
   const found = live
     ? await engine.record(companyId, 'skill06_install', `${page}:r${revision}`)
-    : await engine.record(companyId, 'page_revision', page, Number(revision));
+    : Array.isArray(drawn?.body.pictures)
+      ? drawn
+      : await engine.record(companyId, 'page_revision', page, Number(revision));
   const pictures = found && Array.isArray(found.body.pictures) ? found.body.pictures : [];
   const picture = pictures.find((entry) => isRecord(entry) && entry.view === view);
   return found && picture ? keptFile(engine, companyId, found.run_id, picture.file) : null;
@@ -118,14 +135,29 @@ export class SupabaseEngineFiles implements EngineFiles {
   ) {}
 
   async record(companyId: string, kind: string, recordId: string, revision?: number): Promise<EngineRecordBody | null> {
-    let query = this.client
+    const query = this.records(companyId, kind).eq('record_id', recordId);
+    return this.newest(companyId, revision === undefined ? query : query.eq('revision', revision));
+  }
+
+  // The engine stores a record as JSON with no spaces; "_" in an id is a wildcard to LIKE, so it is escaped.
+  async media(companyId: string, mediaId: string): Promise<EngineRecordBody | null> {
+    const named = `%"media_id":"${mediaId.replaceAll('_', '\\_')}"%`;
+    return this.newest(companyId, this.records(companyId, 'media_upload').like('text', named));
+  }
+
+  private records(companyId: string, kind: string) {
+    return this.client
       .schema(ENGINE_SCHEMA)
       .from('records')
       .select('client_id, text')
       .eq('client_id', companyId)
-      .eq('kind', kind)
-      .eq('record_id', recordId);
-    if (revision !== undefined) query = query.eq('revision', revision);
+      .eq('kind', kind);
+  }
+
+  private async newest(
+    companyId: string,
+    query: ReturnType<SupabaseEngineFiles['records']>,
+  ): Promise<EngineRecordBody | null> {
     const { data, error } = await query.order('revision', { ascending: false }).limit(1);
     if (error) throw new Error('the stored record could not be read');
     const row = Array.isArray(data) ? data[0] : null;

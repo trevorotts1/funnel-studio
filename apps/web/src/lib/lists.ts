@@ -10,6 +10,8 @@
 // Records are the engine's own stored shapes:
 // - Pages: stored records of kind page_revision (F22, F39); record_id is
 //   '<run_id>:<page_key>:<version>', so the page reference is the stored id.
+//   Live comes from the publish records (F25) and the Destination (F21), and
+//   Waiting for yes from the open publish approvals the records route adds.
 // - Quizzes: stored records of kind quiz (F63).
 // - Tests: experiment records (F40-F45) and their stored decision records
 //   (F44). The state word is a plain reading of experiment.state, and the
@@ -161,18 +163,20 @@ const pageRevisionBodySchema = z.object({
     .catch(null),
 });
 
-const PAGE_LIST_STATE_WORDS = { draft: 'Draft', ready: 'Ready', blocked: 'Blocked' } as const;
+const LOOK_STATE_WORDS = { draft: 'Draft', ready: 'Ready', blocked: 'Blocked' } as const;
+type LookListState = keyof typeof LOOK_STATE_WORDS;
+const PAGE_LIST_STATE_WORDS = { ...LOOK_STATE_WORDS, live: 'Live', waiting_for_yes: 'Waiting for yes' } as const;
 export type PageListState = keyof typeof PAGE_LIST_STATE_WORDS;
 export const PAGE_LIST_STATES = Object.keys(PAGE_LIST_STATE_WORDS) as PageListState[];
 
-export function pageStateWord(state: PageListState): string {
+function pageStateWord(state: PageListState): string {
   return PAGE_LIST_STATE_WORDS[state];
 }
 
 // Read from the stored look receipt alone: a blocked look is Blocked, a passed
 // look on a revision that needs no further look is Ready, anything else is a
 // draft (including no_sight, which is not a look result).
-function pageListState(look: { status: string } | null | undefined, needsLook: boolean | undefined): PageListState {
+function pageListState(look: { status: string } | null | undefined, needsLook: boolean | undefined): LookListState {
   const status = look?.status;
   if (status === 'blocked' || status === 'failed' || status === 'third_look_needed' || status === 'refused') {
     return 'blocked';
@@ -191,9 +195,10 @@ export const pageRowSchema = z.strictObject({
   version: z.enum(['A', 'B']),
   version_name: lineSchema,
   revision: z.number().int().min(1),
+  live_revision: z.number().int().min(1).nullable(),
   title: lineSchema,
-  state: z.enum(['draft', 'ready', 'blocked']),
-  state_word: z.enum(['Draft', 'Ready', 'Blocked']),
+  state: z.enum(['draft', 'ready', 'blocked', 'live', 'waiting_for_yes']),
+  state_word: z.enum(['Draft', 'Ready', 'Blocked', 'Live', 'Waiting for yes']),
   layout_name: lineSchema.nullable(),
   art_direction: lineSchema.nullable(),
   narrow_picture_ref: mediaRefSchema.nullable(),
@@ -203,9 +208,60 @@ export const pageRowSchema = z.strictObject({
 });
 export type PageListRow = z.infer<typeof pageRowSchema>;
 
+const publishBodySchema = z.object({
+  page_key: idSchema,
+  version: z.enum(['A', 'B']),
+  revision: z.number().int().min(1),
+  published: z.boolean(),
+});
+const destinationPagesSchema = z.object({
+  client_id: idSchema,
+  run_id: idSchema,
+  destination_id: idSchema,
+  pages: z.array(
+    z.object({
+      page_key: idSchema,
+      state: z.string(),
+      versions: z.array(z.object({ version: z.string(), revision: z.number().int().min(1), page_id: z.string().nullish() })),
+    }),
+  ),
+});
+const publishAskSchema = z.object({
+  status: z.string(),
+  request: z.object({ kind: z.string(), object: z.object({ kind: z.string(), id: z.string() }) }),
+});
+
+// What is live and what waits for a yes, by the engine's own rule (studio/history
+// _live_revisions): the publish records and the Destination name the live revisions.
+function takePublishRecord(item: unknown, companyId: string, live: Map<string, number>, asked: Set<string>): boolean {
+  if (!isRecord(item)) return false;
+  const keep = (page: string, revision: number) => live.set(page, Math.max(live.get(page) ?? 0, revision));
+  if ('destination_id' in item) {
+    const { run_id, pages } = refuseForeign(parseOrRefuse(destinationPagesSchema, item), companyId);
+    for (const { page_key, state, versions } of pages) {
+      if (state !== 'published') continue;
+      for (const slot of versions) if (slot.page_id) keep(`${run_id}:${page_key}:${slot.version}`, slot.revision);
+    }
+    return true;
+  }
+  if (item.kind !== 'skill06_publish' && item.kind !== 'approval') return false;
+  const envelope = refuseForeign(parseOrRefuse(storedEnvelopeSchema, item), companyId);
+  if (envelope.kind === 'approval') {
+    const { status, request } = parseOrRefuse(publishAskSchema, envelope.body);
+    if (status === 'pending' && request.kind === 'publish' && request.object.kind === 'page') asked.add(request.object.id);
+    return true;
+  }
+  const body = parseOrRefuse(publishBodySchema, envelope.body);
+  if (body.published) keep(`${envelope.run_id}:${body.page_key}:${body.version}`, body.revision);
+  return true;
+}
+
 function buildPageRows(items: unknown[], companyId: string): PageListRow[] {
+  const live = new Map<string, number>();
+  const asked = new Set<string>();
   const latest = new Map<string, { envelope: z.infer<typeof storedEnvelopeSchema>; body: z.infer<typeof pageRevisionBodySchema> }>();
   for (const item of items) {
+    if (takePublishRecord(item, companyId, live, asked)) continue;
     const envelope = refuseForeign(parseOrRefuse(storedEnvelopeSchema, item), companyId);
     if (envelope.kind !== 'page_revision') throw new ListRefusal('invalid_record', 'A stored record could not be read.');
     if (envelope.run_id === null || envelope.run_id === undefined) {
@@ -220,7 +276,14 @@ function buildPageRows(items: unknown[], companyId: string): PageListRow[] {
   const rows: PageListRow[] = [];
   for (const { envelope, body } of latest.values()) {
     const runId = envelope.run_id as string;
-    const state = pageListState(body.look_receipt ?? null, body.needs_look);
+    const liveRevision = live.get(envelope.record_id) ?? null;
+    // A yes may be asked for one version or for the whole page.
+    const waiting = asked.has(envelope.record_id) || asked.has(`${runId}:${body.page_key}`);
+    const state = waiting
+      ? 'waiting_for_yes'
+      : liveRevision
+        ? 'live'
+        : pageListState(body.look_receipt ?? null, body.needs_look);
     rows.push(
       pageRowSchema.parse({
         list_kind: 'pages',
@@ -232,6 +295,7 @@ function buildPageRows(items: unknown[], companyId: string): PageListRow[] {
         version: body.version,
         version_name: `Version ${body.version}`,
         revision: envelope.revision,
+        live_revision: liveRevision,
         title: body.page_key,
         state,
         state_word: pageStateWord(state),
@@ -281,7 +345,7 @@ export const quizRowSchema = z.strictObject({
 });
 export type QuizListRow = z.infer<typeof quizRowSchema>;
 
-function quizListState(body: z.infer<typeof quizBodySchema>): PageListState {
+function quizListState(body: z.infer<typeof quizBodySchema>): LookListState {
   const blocked = pageListState(body.look_receipt ?? null, undefined) === 'blocked';
   if (blocked) return 'blocked';
   return body.offered === true ? 'ready' : 'draft';
@@ -756,7 +820,7 @@ export function filterListRows<T extends FunnelsListRow>(
   });
 }
 
-const STATE_ORDER = ['Blocked', 'Draft', 'Ready', 'Waiting for yes', 'Running', 'Decided', 'Stopped'];
+const STATE_ORDER = ['Blocked', 'Draft', 'Ready', 'Waiting for yes', 'Live', 'Running', 'Decided', 'Stopped'];
 
 export type ListFilterOptions = {
   campaigns: string[];

@@ -125,6 +125,7 @@ function StoredPageCard({ row }: { row: PageListRow }) {
       />
       <p className="fs-list-card-meta">
         Campaign {row.campaign} · revision {row.revision}
+        {row.live_revision && row.live_revision !== row.revision ? ` · revision ${row.live_revision} is live` : ''}
       </p>
     </>
   );
