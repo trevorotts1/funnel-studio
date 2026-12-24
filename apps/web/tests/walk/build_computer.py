@@ -82,17 +82,7 @@ def new_computer(asked):
         path.chmod(0o755)
 
     rules = ", ".join([*(f"MAP {host} 127.0.0.1:{port}" for host in allowed), "MAP * ~NOTFOUND", "EXCLUDE localhost", "EXCLUDE 127.0.0.1"])
-    # Playwright's own requests come from its Node program, which asks neither the browser nor Python for a name.
-    (box / "names.js").write_text(f"""const net = require('net'), tls = require('tls');
-const allowed = {json.dumps([host.replace("*", "") for host in allowed])};
-for (const from of [net, tls]) {{
-  const real = from.connect;
-  from.connect = (options, ...more) => {{
-    if (!options || !options.host || ['127.0.0.1', 'localhost', '::1'].includes(options.host)) return real(options, ...more);
-    if (!allowed.some((name) => options.host.endsWith(name))) throw new Error('the sandbox may not reach ' + options.host);
-    return real({{ ...options, host: '127.0.0.1', port: {port}, servername: options.servername || options.host }}, ...more);
-  }};
-}}""")
+    (box / "names.js").write_text(real.node_names(allowed, port))
     program(box / "shell", f'exec "{SHELL}" --no-sandbox --ignore-certificate-errors --host-resolver-rules="{rules}" "$@"')
     program(box / "bin/python3", f'exec "{sys.executable}" "$@"')
     program(box / "bin/agent-browser", f'export AGENT_BROWSER_EXECUTABLE_PATH="{box}/shell" AGENT_BROWSER_ARGS=--no-sandbox '
