@@ -935,7 +935,7 @@ export async function switchCompanyApp(
 function parseCapValue(value: unknown, label: string): number | null {
   if (value === null) return null;
   if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
-    throw new SupportRefusal('bad_request', `${label} must be zero or a whole number, or null for no cap.`, 400);
+    throw new SupportRefusal('bad_request', `${label} must be zero or a whole number, or null for the default.`, 400);
   }
   if (value > Number.MAX_SAFE_INTEGER) {
     throw new SupportRefusal('bad_request', `${label} is too large.`, 400);

@@ -28,6 +28,7 @@ import {
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { eventOriginRef } from './steps';
 import {
+  DAILY_LIMIT_LINE,
   createJob,
   createSupabaseJobStore,
   requestJobStop,
@@ -2024,6 +2025,8 @@ export async function loadThreadView(
       notice = active.reason ?? 'Waiting before this turn can go on.';
     } else if (active.state === 'running' && active.stop_requested) {
       notice = 'Stopping after the current step.';
+    } else if (active.state === 'queued' && active.reason === DAILY_LIMIT_LINE) {
+      notice = DAILY_LIMIT_LINE;
     }
   } else if (latest && latest.state === 'failed') {
     notice = latest.reason ?? 'The turn failed.';

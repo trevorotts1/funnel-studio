@@ -114,7 +114,12 @@ export interface JobStore {
   ): Promise<JobRow | null>;
   getDailyUsage(companyId: string, day: string): Promise<DailyUsageRow>;
   bumpDailyUsage(companyId: string, day: string, delta: DailyUsageDelta): Promise<void>;
+  // The caps set in the admin console; null is not set.
+  getDailyCaps(companyId: string): Promise<DailyCaps>;
   deleteFinishedTimedJobs(companyId: string, before: string): Promise<void>;
+  // When the keeper last ran, kept apart from the jobs: an empty queue has no job to show it.
+  recordKeeperBeat(at: string): Promise<void>;
+  lastKeeperBeat(): Promise<string | null>;
 }
 
 export const DEFAULT_GLOBAL_SANDBOX_CAP = 10;
@@ -766,6 +771,8 @@ export class InMemoryJobStore implements JobStore {
   }> = [];
   private readonly usageRows = new Map<string, DailyUsageRow>();
   private nextSeq = 1;
+  private keeperBeat: string | null = null;
+  readonly dailyCaps = new Map<string, DailyCaps>();
   companies: CompanyAppFlag[];
 
   constructor(options: { companies?: CompanyAppFlag[] } = {}) {
@@ -932,6 +939,18 @@ export class InMemoryJobStore implements JobStore {
       this.seqOf.delete(job.job_id);
       this.uniqueKeyOf.delete(`${job.company_id}|${job.request_key}`);
     }
+  }
+
+  async getDailyCaps(companyId: string): Promise<DailyCaps> {
+    return { ...this.dailyCaps.get(companyId) };
+  }
+
+  async recordKeeperBeat(at: string): Promise<void> {
+    this.keeperBeat = at;
+  }
+
+  async lastKeeperBeat(): Promise<string | null> {
+    return this.keeperBeat;
   }
 
   heartbeatsFor(jobId: string): Array<{ company_id: string; job_id: string; beat_at: string; lease_expires_at: string }> {
@@ -1216,6 +1235,32 @@ export class SupabaseJobStore implements JobStore {
       .in('state', ['done', 'failed', 'stopped'])
       .lt('updated_at', before);
     if (error) throw new Error(`could not clear finished timed jobs: ${error.message}`);
+  }
+
+  async getDailyCaps(companyId: string): Promise<DailyCaps> {
+    const { data, error } = await this.client
+      .from('companies')
+      .select('daily_jobs_cap, daily_sandbox_seconds_cap, daily_pictures_cap')
+      .eq('company_id', companyId)
+      .maybeSingle();
+    if (error) throw new Error(`could not read the daily caps: ${error.message}`);
+    const cap = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+    return {
+      jobs: cap(data?.daily_jobs_cap),
+      sandbox_seconds: cap(data?.daily_sandbox_seconds_cap),
+      pictures: cap(data?.daily_pictures_cap),
+    };
+  }
+
+  async recordKeeperBeat(at: string): Promise<void> {
+    const { error } = await this.client.rpc('app_record_keeper_beat', { p_beat_at: at });
+    if (error) throw new Error(`could not store the keeper's beat: ${error.message}`);
+  }
+
+  async lastKeeperBeat(): Promise<string | null> {
+    const { data, error } = await this.client.rpc('app_last_keeper_beat');
+    if (error) throw new Error(`could not read the keeper's beat: ${error.message}`);
+    return contractTime(data as string | null);
   }
 }
 

@@ -9,17 +9,15 @@ import type { SessionVerifier } from '../../../lib/auth/issuer';
 import { easternDay, type JobStore } from '../../../lib/jobs';
 import {
   RESET_LINE,
+  companyDailyLimits,
   dailyLimitPlainLine,
-  resolveDailyLimits,
   todayLimitsLines,
-  type DailyLimitOptions,
 } from '../../../lib/limits';
 
 export type TodayLimitsDeps = {
   verifier: SessionVerifier | null;
-  store: Pick<JobStore, 'getDailyUsage'> | null;
+  store: Pick<JobStore, 'getDailyUsage' | 'getDailyCaps'> | null;
   now?: () => Date;
-  limitOptions?: DailyLimitOptions;
 };
 
 export function makeTodayLimitsHandler(deps: TodayLimitsDeps): (request: Request) => Promise<Response> {
@@ -35,7 +33,7 @@ export function makeTodayLimitsHandler(deps: TodayLimitsDeps): (request: Request
       const now = (deps.now ?? (() => new Date()))();
       const day = easternDay(now);
       const usage = await deps.store.getDailyUsage(found.claims.company_id, day);
-      const limits = resolveDailyLimits(found.claims.company_id, deps.limitOptions);
+      const limits = await companyDailyLimits(deps.store, found.claims.company_id);
       const rows = todayLimitsLines(limits, usage);
       return jsonResponse({
         ok: true,

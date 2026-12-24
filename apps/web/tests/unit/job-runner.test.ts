@@ -7,7 +7,7 @@ import http, { createServer } from 'node:http';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import '../setup/safe-assert';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { POST } from '../../src/app/api/keeper/route';
 import { createProductionJobRunner, ENGINE_TICK_ACTION, wakeWaitingJobs } from '../../src/lib/job-runner';
 import {
@@ -25,6 +25,7 @@ import {
 } from '../../src/lib/jobs';
 import type { SandboxCreateParams, SandboxLike } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
+import { SupabaseOversightStore, setCompanyCaps } from '../../src/lib/support';
 import { createSessionThreadDeps, sendOwnerMessage } from '../../src/lib/thread';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -834,6 +835,8 @@ test('the keeper route starts work with the production runner and keeps the dail
   let engineCalls = 0;
   let leftoversClosed = 0;
   let linked = false;
+  let beats = 0;
+  const company: Row = { company_id: A, company_name: 'Company A', app_on: false, created_at: T };
   const engine = createServer((request, response) => {
     let body = '';
     request.on('data', (part) => (body += part));
@@ -860,6 +863,12 @@ test('the keeper route starts work with the production runner and keeps the dail
     const url = new URL(input instanceof Request ? input.url : String(input));
     assert.notEqual(url.pathname, '/api/engine');
     if (url.pathname.endsWith('/daily_usage')) return Response.json([{ company_id: A, jobs_started: used, sandbox_seconds: 0, pictures: 0 }]);
+    if (url.pathname.endsWith('/companies')) {
+      if (init?.method === 'PATCH') Object.assign(company, JSON.parse(String(init.body)));
+      return Response.json([company]);
+    }
+    if (url.pathname.endsWith('/access_log')) return Response.json({ ...JSON.parse(String(init?.body)) });
+    if (url.pathname.endsWith('/app_record_keeper_beat')) beats += 1;
     if (url.pathname.endsWith('/app_close_job_logins')) leftoversClosed += 1;
     if (url.pathname.includes('/rpc/')) return Response.json(null);
     if (linked && url.pathname.endsWith('/caf_connections')) {
@@ -878,8 +887,19 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.equal(full.waiting.length, 1, 'the company is at its daily limit');
     assert.equal(engineCalls, 0);
     assert.equal(leftoversClosed, 1, 'every keeper takes leftover job logins away');
-    used = 0;
-    assert.equal((await runRoute()).started.length, 1);
+    assert.equal(beats, 1, 'every keeper run is stored as a beat');
+
+    // The company's own cap, set where the admin console sets it.
+    const admin = { account_id: 'support_1', aal: 'aal2' as const };
+    const oversight = new SupabaseOversightStore(createClient('https://database.example.test', 'planted'));
+    const setCap = (jobs: number | null) =>
+      setCompanyCaps({ store: oversight, namedAccounts: [admin.account_id] }, { actor: admin, company_id: A, caps: { jobs } }, 0);
+    await setCap(1);
+    used = 1;
+    assert.equal((await runRoute()).waiting.length, 1, 'the cap of the admin console holds');
+    assert.equal(engineCalls, 0);
+    await setCap(null);
+    assert.equal((await runRoute()).started.length, 1, 'with no cap of its own the default holds');
     assert.equal(engineCalls, 1);
     assert.equal(row.state, 'done');
 
@@ -887,8 +907,10 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.equal((await runRoute()).started.length, 0, 'not linked yet');
     linked = true;
     process.env.FUNNEL_STUDIO_PAUSED = '1';
+    const before = beats;
     await runRoute();
     assert.equal(row.state, 'waiting', 'a paused keeper wakes nothing');
+    assert.equal(beats, before + 1, 'a paused keeper is not a stopped one');
     delete process.env.FUNNEL_STUDIO_PAUSED;
     assert.equal((await runRoute()).started.length, 1, 'the route itself wakes what can go on');
     assert.equal(row.state, 'done');

@@ -1,6 +1,6 @@
-import { createSupabaseJobStore, currentJobRunner, type JobStore } from '../../../lib/jobs';
+import { createSupabaseJobStore, currentJobRunner, utcSeconds, type JobStore } from '../../../lib/jobs';
 import { closeJobLogins, createProductionJobRunner, wakeWaitingJobs } from '../../../lib/job-runner';
-import { createDailyCapsResolver } from '../../../lib/limits';
+import { companyDailyLimits, toDailyCaps } from '../../../lib/limits';
 import { createKeeperHandler, isVercelScheduler } from './route-factory';
 
 // F98 — the keeper's only door: Vercel's own scheduler, and on Test the Test
@@ -22,8 +22,19 @@ export async function POST(request: Request): Promise<Response> {
   if (!isVercelScheduler(request, token)) {
     return Response.json({ error: 'unauthorized' }, { status: 401 });
   }
+  let store: JobStore | null = null;
+  try {
+    store = createSupabaseJobStore();
+  } catch {
+    // answered below
+  }
+  // Every run that could do its work says so, a paused one too: the Health page calls a silent keeper stopped.
+  const beat = async (): Promise<void> => {
+    await store?.recordKeeperBeat(utcSeconds(new Date())).catch(() => undefined);
+  };
   const killSwitch = (): boolean => process.env.FUNNEL_STUDIO_PAUSED === '1';
   if (killSwitch()) {
+    await beat();
     return Response.json(
       { status: 'paused', started: [], reclaimed: [], stopped: [], timed_queued: [], waiting: [] },
       { status: 200 },
@@ -33,13 +44,11 @@ export async function POST(request: Request): Promise<Response> {
   if (!runner) {
     return Response.json({ status: 'unavailable', reason: 'No job runner is connected.' }, { status: 503 });
   }
-  let store: JobStore;
-  try {
-    store = createSupabaseJobStore();
-  } catch {
-    return Response.json({ error: 'keeper is not configured' }, { status: 503 });
-  }
+  if (!store) return Response.json({ error: 'keeper is not configured' }, { status: 503 });
+  await beat();
   await closeJobLogins().catch(() => undefined); // logins a keeper that was cut off left behind
   await wakeWaitingJobs({ jobs: store }).catch(() => undefined); // queued work starts even when this read fails
-  return createKeeperHandler({ store, runner, killSwitch, dailyCaps: createDailyCapsResolver() }, { schedulerToken: token })(request);
+  const jobs = store;
+  const dailyCaps = async (companyId: string) => toDailyCaps(await companyDailyLimits(jobs, companyId));
+  return createKeeperHandler({ store, runner, killSwitch, dailyCaps }, { schedulerToken: token })(request);
 }
