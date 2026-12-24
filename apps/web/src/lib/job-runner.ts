@@ -460,6 +460,10 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       const handed = await caf.handOverForJob(row, 'keeper');
       return {
         ...handed,
+        // The look's reviewer (engine/host/pageworker/look.py): how to ask the chosen model, without its key.
+        ...(connection?.model
+          ? { UFA_LOOK_CONNECTION: JSON.stringify({ kind: connection.kind, address: connection.address, model: connection.model }) }
+          : {}),
         UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
         UFA_WORKER_DB_URL: database.address(own.login, own.password),
       };
