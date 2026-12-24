@@ -16,6 +16,7 @@ import {
   createJob,
   easternDay,
   keeperRun,
+  REASON_DATABASE_BUSY,
   requestJobStop,
   resumeWaitingJob,
   type InMemoryJobStore,
@@ -53,6 +54,7 @@ class StandInDatabase {
   tables: Record<string, Row[]> = {};
   rpcs: Array<{ fn: string; args: Row }> = [];
   jobLogin: string | null = JOB_LOGIN;
+  jobLoginError: Row = { message: 'planted-database-words' };
   secrets: Record<string, string> = {
     [`${A}|MODEL_A`]: MODEL_KEY,
     [`${B}|MODEL_B`]: OTHER_KEY,
@@ -67,7 +69,7 @@ class StandInDatabase {
 
   async rpc(fn: string, args: Row) {
     this.rpcs.push({ fn, args });
-    if (fn === 'app_open_job_login') return { data: this.jobLogin, error: this.jobLogin ? null : { message: 'planted-database-words' } };
+    if (fn === 'app_open_job_login') return { data: this.jobLogin, error: this.jobLogin ? null : this.jobLoginError };
     const name = args.p_name ?? args.p_secret_name;
     return { data: this.secrets[`${args.p_company_id}|${name}`] ?? null, error: null };
   }
@@ -650,6 +652,43 @@ test('a job whose own database login cannot be made fails before a sandbox start
   await h.keep(false);
   assert.equal((await h.jobs.getJob(broken.job_id))?.state, 'failed');
   assert.deepEqual(h.db.rpcs.at(-1), { fn: 'app_close_job_logins', args: { p_role: JOB_LOGIN } });
+});
+
+test('a page job that finds the database busy waits for the next keeper, and is counted once however often it waits', async () => {
+  const h = harness(() => ({}));
+  h.db.jobLogin = null;
+  const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
+  const later = await queue(h.jobs, 'heavy', 'heavy_2', { command: ['python3'] }, { run_id: RUN });
+  const keep = async (jobs: number, sandboxSeconds: number | null = null) => {
+    const runner = h.makeRunner();
+    assert.ok(runner);
+    const dailyCaps = () => ({ jobs, sandbox_seconds: sandboxSeconds });
+    return keeperRun({ store: h.jobs, runner, timedEngine: false, now: h.now, dailyCaps });
+  };
+  for (const error of [
+    { code: 'P0001', message: 'the tables of the job logins are busy' },
+    { code: '55P03', message: 'canceling statement due to lock timeout' },
+    { code: '57014', message: 'canceling statement due to statement timeout' },
+  ]) {
+    h.db.jobLoginError = error;
+    const { started } = await keep(1); // the daily limit is this one job
+    assert.deepEqual(started.map((row) => [row.job_id, row.state]), [[job.job_id, 'queued']], 'it is tried, and nothing overtakes it');
+    const waits = await h.jobs.getJob(job.job_id);
+    assert.deepEqual([waits?.state, waits?.reason, waits?.lease_expires_at], ['queued', REASON_DATABASE_BUSY, null]);
+    const used = await h.jobs.getDailyUsage(A, easternDay(NOW));
+    assert.deepEqual([used.jobs_started, used.sandbox_seconds], [1, 0]);
+  }
+  assert.equal(h.sandboxes.length, 0);
+  assert.equal(h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret').length, 0, 'no sign-in is read for a job that cannot start');
+
+  h.db.jobLogin = JOB_LOGIN;
+  assert.equal((await keep(1, 0)).started.length, 0, 'the sandbox time limit still holds');
+  assert.equal((await h.jobs.getJob(job.job_id))?.reason, REASON_DATABASE_BUSY, 'and does not make it count again');
+  await keep(1);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal(h.sandboxes.length, 1);
+  assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).jobs_started, 1);
+  assert.equal((await h.jobs.getJob(later.job_id))?.state, 'queued', 'another job is over the limit as ever');
 });
 
 test('a heavy job with no Convert & Flow link waits for the sign-in, and starts one sandbox once it is linked', async () => {
