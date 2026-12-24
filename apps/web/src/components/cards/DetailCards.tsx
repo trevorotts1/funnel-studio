@@ -21,6 +21,7 @@ import {
   type TileRequestPayload,
   type VersionsListPayload,
 } from '../../lib/cards';
+import { StoredPicture } from './StoredPicture';
 
 // S4 — the remaining result cards, each built only from its stored payload.
 
@@ -152,7 +153,6 @@ export function VersionsBody({ payload }: { payload: VersionsListPayload }) {
 }
 
 export function MapBody({ payload, fileHref }: { payload: MapPayload; fileHref?: FileHref }) {
-  const hrefFor = fileHrefOr(fileHref);
   const boxes = new Map(payload.boxes.map((box) => [box.box_id, box]));
   return (
     <div className="flex flex-col gap-2" data-map-card="true">
@@ -163,10 +163,10 @@ export function MapBody({ payload, fileHref }: { payload: MapPayload; fileHref?:
         {payload.boxes.map((box) => (
           <li key={box.box_id} className="flex items-center gap-2" data-box-id={box.box_id}>
             {box.picture_ref ? (
-              <img
-                src={hrefFor(box.picture_ref)}
+              <StoredPicture
+                pictureRef={box.picture_ref}
+                fileHref={fileHref}
                 alt={`${box.box_name} picture`}
-                data-picture-ref={box.picture_ref}
                 className="block h-10 w-10 shrink-0 rounded-[4px] border border-[color:var(--fs-line)] object-cover"
               />
             ) : (

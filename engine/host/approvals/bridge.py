@@ -224,9 +224,12 @@ def _look(receipt: Any) -> str:
     return "blocked" if status and status != "no_sight" else "not looked at"
 
 
-def _picture(pictures: List[Any], view: str) -> Optional[str]:
-    refs = (picture.get(key) for picture in pictures if isinstance(picture, dict) and picture.get("view") == view
-            for key in ("media_id", "media_ref", "ref", "file"))
+def _picture(pictures: Any, view: str, kept_ref: str) -> Optional[str]:
+    """The picture's own media id, or the reference the app's file route reads a kept file by (lib/engine-files.ts)."""
+    of_view = [p for p in pictures or [] if isinstance(p, dict) and p.get("view") == view]
+    refs = [p.get(key) for p in of_view for key in ("media_id", "media_ref", "ref", "file")]
+    if any(isinstance(p.get("file"), str) for p in of_view):
+        refs.append(kept_ref)
     return _first(refs, lambda ref: isinstance(ref, str) and ID_RE.match(ref))
 
 
@@ -242,8 +245,9 @@ class StoredPublishPages:
 
     def load_publish_pages(self, company_id: str, location_id: str, run_id: str) -> List[Dict[str, Any]]:
         pages: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        store = self.store()
         for kind in ("skill06_current", "page_revision", "skill06_publish"):
-            for record in self.store().find(company_id, kind, run_id=run_id):
+            for record in store.find(company_id, kind, run_id=run_id):
                 body = record.get("body")
                 if record.get("location_id") != location_id or not isinstance(body, dict):
                     continue
@@ -252,6 +256,19 @@ class StoredPublishPages:
                 page_key = body.get("page_key") or parts[0]
                 if version in ("A", "B") and isinstance(page_key, str) and ID_RE.match(page_key):
                     pages.setdefault(page_key, {}).setdefault(version, {})[kind] = body
+        checks = {record["record_id"]: record["body"] for record in store.find(company_id, "page_checks", run_id=run_id)
+                  if record.get("location_id") == location_id}
+        for page_key, versions in pages.items():
+            for version, bodies in versions.items():
+                # A publish puts the installed revision live, so its picture, look and checks are shown, not a later draft's.
+                installed = bodies.get("skill06_current", {}).get("page_revision")
+                if not isinstance(installed, int):
+                    continue
+                record_id = f"{run_id}:{page_key}:{version}"
+                record = store.get(company_id, "page_revision", record_id, revision=installed)
+                if record:
+                    bodies["page_revision"] = record["body"]
+                bodies["page_checks"] = checks.get(f"{record_id}:r{installed}") or {}
         return [page for page in (self._page(run_id, key, pages[key]) for key in sorted(pages)) if page]
 
     @staticmethod
@@ -263,7 +280,9 @@ class StoredPublishPages:
         for letter, bodies in installed.items():
             current, revision = bodies["skill06_current"], bodies.get("page_revision", {})
             receipt = revision.get("look_receipt") if isinstance(revision.get("look_receipt"), dict) else {}
-            pictures = [*(revision.get("pictures") or []), *(current.get("pictures") or [])]
+            checked = bodies.get("page_checks") or revision
+            number = current.get("page_revision")
+            kept = f"{run_id}:{page_key}:{letter}:r{number}" if isinstance(number, int) else ""
             shown.append({
                 "version": letter,
                 "version_name": _line(current.get("version_name")) or _line(revision.get("version_name"))
@@ -271,11 +290,13 @@ class StoredPublishPages:
                 "look": _look(receipt),
                 "look_lines": [line for field in ("failing_lines", "automatic_fails")
                                for line in map(_line, receipt.get(field) or []) if line],
-                "narrow_picture_ref": _picture(pictures, "phone"),
-                "wide_picture_ref": _picture(pictures, "desktop"),
+                "narrow_picture_ref": _picture(current.get("pictures"), "phone", f"{kept}:live_phone")
+                or _picture(revision.get("pictures"), "phone", f"{kept}:phone"),
+                "wide_picture_ref": _picture(current.get("pictures"), "desktop", f"{kept}:live_desktop")
+                or _picture(revision.get("pictures"), "desktop", f"{kept}:desktop"),
                 "measured_checks": [
                     {"check_name": _line(check["check_name"]), "passed": check["passed"], "detail": _line(check.get("detail"))}
-                    for check in revision.get("measured_checks") or []
+                    for check in checked.get("measured_checks") or []
                     if isinstance(check, dict) and isinstance(check.get("passed"), bool) and _line(check.get("check_name"))
                 ],
             })

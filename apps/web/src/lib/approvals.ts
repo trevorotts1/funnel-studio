@@ -34,6 +34,7 @@ import {
 import { StoreRefusal, validateSession, type StoreSession } from './store';
 import { createJob, resumeWaitingJob, SupabaseJobStore, type JobStore } from './jobs';
 import { callEngine } from './engine';
+import { pagePictureRef } from './engine-files';
 import { ENGINE_SCHEMA } from './engine-store';
 
 export const APPROVALS_ROUTE = '/api/approvals';
@@ -155,7 +156,7 @@ export class MemoryPublishRecordSource implements PublishRecordSource {
 
 // Stored engine records of a page that can go live: Skill 6's current install
 // and publish records, and Skill 71's page revisions (look and pictures).
-const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision']);
+const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision', 'page_checks']);
 
 function storedLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -186,6 +187,31 @@ function storedLookValue(receipt: Record<string, unknown> | null): 'passed' | 'r
   return 'blocked';
 }
 
+// The look of a stored receipt, and the lines that failed, as the owner reads them.
+export function storedLook(value: unknown): { look: ReturnType<typeof storedLookValue>; look_lines: string[] } {
+  const receipt = isObject(value) ? value : null;
+  const look_lines: string[] = [];
+  for (const field of ['failing_lines', 'automatic_fails'] as const) {
+    const list = receipt?.[field];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const line = storedLine(item);
+      if (line) look_lines.push(line);
+    }
+  }
+  return { look: storedLookValue(receipt), look_lines };
+}
+
+export function storedMeasuredChecks(value: unknown): Array<{ check_name: string; passed: boolean; detail: string | null }> {
+  const checks: Array<{ check_name: string; passed: boolean; detail: string | null }> = [];
+  for (const check of Array.isArray(value) ? value : []) {
+    if (!isObject(check) || typeof check.passed !== 'boolean') continue;
+    const name = storedLine(check.check_name);
+    if (name) checks.push({ check_name: name, passed: check.passed, detail: storedLine(check.detail) });
+  }
+  return checks;
+}
+
 // Reads stored page publication records (the engine's `records` rows) and
 // copies their fields into the publish detail unchanged. Records of another
 // company are refused; records of another location are skipped.
@@ -197,6 +223,7 @@ export function publishPagesFromStoredRecords(
 ): StoredPublishPage[] {
   type Latest = { revision: number; body: Record<string, unknown> };
   const latest = new Map<string, Latest>();
+  const revisions = new Map<string, Record<string, unknown>>();
   for (const raw of rows) {
     if (!isObject(raw)) continue;
     if (typeof raw.client_id === 'string' && raw.client_id !== companyId) {
@@ -228,12 +255,14 @@ export function publishPagesFromStoredRecords(
     if (typeof envRun !== 'string' || envRun !== runId) continue;
     const rawRevision = typeof raw.revision === 'number' ? raw.revision : Number(envelope.revision);
     const revision = Number.isFinite(rawRevision) ? rawRevision : 0;
+    if (kind === 'page_revision') revisions.set(`${recordId}|${revision}`, body);
     const key = `${kind}|${recordId}`;
     const prior = latest.get(key);
     if (!prior || revision >= prior.revision) latest.set(key, { revision, body });
   }
 
   type VersionState = {
+    recordId: string;
     current: Record<string, unknown> | null;
     revisionBody: Record<string, unknown> | null;
     published: Record<string, unknown> | null;
@@ -258,6 +287,7 @@ export function publishPagesFromStoredRecords(
 
   for (const [key, entry] of latest) {
     const kind = key.slice(0, key.indexOf('|'));
+    if (kind === 'page_checks') continue;
     const recordId = key.slice(key.indexOf('|') + 1);
     const version = versionOf(entry.body, recordId);
     if (!version) continue;
@@ -270,7 +300,7 @@ export function publishPagesFromStoredRecords(
     }
     let state = page.versions.get(version);
     if (!state) {
-      state = { current: null, revisionBody: null, published: null };
+      state = { recordId: `${runId}:${pageKey}:${version}`, current: null, revisionBody: null, published: null };
       page.versions.set(version, state);
     }
     if (kind === 'skill06_current') state.current = entry.body;
@@ -285,42 +315,24 @@ export function publishPagesFromStoredRecords(
       const state = page.versions.get(letter);
       if (!state?.current) continue;
       const current = state.current;
-      const revision = state.revisionBody ?? {};
+      // A publish puts the installed revision live, so its picture, look and checks are shown, not a later draft's.
+      const installed = current.page_revision;
+      const revision = revisions.get(`${state.recordId}|${installed}`) ?? state.revisionBody ?? {};
       const published = state.published ?? {};
-      const receipt = isObject(revision.look_receipt) ? revision.look_receipt : null;
-      const lookLines: string[] = [];
-      if (receipt) {
-        for (const field of ['failing_lines', 'automatic_fails'] as const) {
-          const list = receipt[field];
-          if (!Array.isArray(list)) continue;
-          for (const item of list) {
-            const line = storedLine(item);
-            if (line) lookLines.push(line);
-          }
-        }
-      }
-      const checks: Array<{ check_name: string; passed: boolean; detail: string | null }> = [];
-      if (Array.isArray(revision.measured_checks)) {
-        for (const check of revision.measured_checks) {
-          if (!isObject(check) || typeof check.passed !== 'boolean') continue;
-          const name = storedLine(check.check_name);
-          if (!name) continue;
-          checks.push({ check_name: name, passed: check.passed, detail: storedLine(check.detail) });
-        }
-      }
-      const pictures = [
-        ...(Array.isArray(revision.pictures) ? revision.pictures : []),
-        ...(Array.isArray(current.pictures) ? current.pictures : []),
-      ];
+      const checked = latest.get(`page_checks|${state.recordId}:r${installed}`)?.body ?? revision;
       const pictureRef = (view: 'phone' | 'desktop'): string | null => {
-        for (const entry of pictures) {
-          if (!isObject(entry) || entry.view !== view) continue;
-          const ref =
-            storedIdOrNull(entry.media_id) ??
-            storedIdOrNull(entry.media_ref) ??
-            storedIdOrNull(entry.ref) ??
-            storedIdOrNull(entry.file);
-          if (ref) return ref;
+        for (const [entries, live] of [[current.pictures, true], [revision.pictures, false]] as const) {
+          for (const entry of Array.isArray(entries) ? entries : []) {
+            if (!isObject(entry) || entry.view !== view) continue;
+            const ref =
+              storedIdOrNull(entry.media_id) ??
+              storedIdOrNull(entry.media_ref) ??
+              storedIdOrNull(entry.ref) ??
+              storedIdOrNull(entry.file);
+            if (ref) return ref;
+          }
+          const kept = pagePictureRef(state.recordId, installed, entries, view, live);
+          if (kept) return kept;
         }
         return null;
       };
@@ -329,11 +341,10 @@ export function publishPagesFromStoredRecords(
       versions.push({
         version: letter,
         version_name: versionName,
-        look: storedLookValue(receipt),
-        look_lines: lookLines,
+        ...storedLook(revision.look_receipt),
         narrow_picture_ref: pictureRef('phone'),
         wide_picture_ref: pictureRef('desktop'),
-        measured_checks: checks,
+        measured_checks: storedMeasuredChecks(checked.measured_checks),
       });
     }
     if (versions.length === 0) continue;
