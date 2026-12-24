@@ -395,6 +395,13 @@ function openingTag(html: string, start: number, end: number): { nameEnd: number
   return null;
 }
 
+// The attributes on a block's own opening tag, as stored.
+export function blockAttributes(html: string, block: Block): Record<string, string> {
+  const indexes = charIndexes(html);
+  const open = openingTag(html, indexes[block.start] ?? 0, indexes[block.end] ?? 0);
+  return open ? tagAttributes(html.slice(open.nameEnd, tagEnd(html, open.nameEnd) - 1)) : {};
+}
+
 // A throwaway copy of the stored HTML with block ids, run offsets and kind
 // labels marked on the elements; the stored bytes themselves never change.
 export function annotateHtml(storedHtml: string, map: BlockMap): string {

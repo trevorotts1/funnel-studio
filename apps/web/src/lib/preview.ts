@@ -302,6 +302,21 @@ export const PREVIEW_FORM_GUARD_SCRIPT = [
   '})();',
 ].join('');
 
+// Preview mode only. The locked frame has no allow-forms, so the browser itself
+// never fires "submit": a pressed submit button hands the guard above its event.
+// A "#" link would load the app's own address into the frame, so it scrolls here.
+export const PREVIEW_CLICK_SCRIPT = [
+  'document.addEventListener("click",function(e){',
+  'if(e.defaultPrevented||!e.target||!e.target.closest)return;',
+  'var b=e.target.closest("button,input");',
+  'if(b&&b.form&&(b.type==="submit"||b.type==="image")){e.preventDefault();var f=b.form;',
+  'if(f.noValidate||b.formNoValidate||f.reportValidity())f.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true,submitter:b}));return;}',
+  'var a=e.target.closest("a[href]");if(!a)return;var h=a.getAttribute("href").trim();',
+  'if(/^([a-z][a-z0-9+.-]*:|\\/\\/)/i.test(h))return;e.preventDefault();if(h.charAt(0)!=="#")return;',
+  'var id=h.slice(1);try{id=decodeURIComponent(id);}catch(err){}var t=id?document.getElementById(id)||document.getElementsByName(id)[0]:null;',
+  'if(t)t.scrollIntoView();else if(!id||id.toLowerCase()==="top")window.scrollTo(0,0);});',
+].join('');
+
 function scriptTag(script: string): string {
   return `<script>${script.replace(/<\/script/gi, '<\\/script')}</script>`;
 }
@@ -340,6 +355,7 @@ export function buildPreviewDocument(
   if (typeof sourceHtml !== 'string' || sourceHtml.trim().length === 0) return '';
   const scripts: string[] = [];
   if (!sourceHtml.includes(PREVIEW_FORM_BLOCKED_TYPE)) scripts.push(PREVIEW_FORM_GUARD_SCRIPT);
+  if (options.mode === 'preview') scripts.push(PREVIEW_CLICK_SCRIPT);
   if (
     options.mode === 'edit' &&
     typeof options.selection_script === 'string' &&
@@ -588,6 +604,29 @@ export function buildAskToPublishRequest(input: {
   const parsed = approvalRequestSchema.safeParse(candidate);
   if (!parsed.success) throw new PublishRequestError('The publish request is not ready.');
   return parsed.data;
+}
+
+const PUBLISH_ASK_DAYS = 7; // as long as the engine lets a yes stand
+
+// No publish plan is stored for a page, so the app writes its words, as F84 does for a quiz.
+export function publishRequestForPage(input: {
+  page_ref: string;
+  revision: number;
+  page_info?: EditorPageInfo | null;
+  now_ms?: number;
+}): ApprovalRequest {
+  const name = (input.page_info?.name || input.page_ref).slice(0, 200);
+  const expires = (input.now_ms ?? Date.now()) + PUBLISH_ASK_DAYS * 86_400_000;
+  return {
+    kind: 'publish',
+    action: 'page.publish',
+    object: { kind: 'page', id: input.page_ref, revision: input.revision },
+    plan: `Publish the page ${name} at revision ${input.revision}.`,
+    audience: `Everyone who visits the page ${name}.`,
+    amount: null,
+    expires_at: new Date(expires).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    undo: 'The version that was live before can be put back.',
+  };
 }
 
 export function askToPublishCommand(input: {

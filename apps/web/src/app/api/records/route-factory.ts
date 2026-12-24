@@ -13,6 +13,7 @@ import type { SessionVerifier } from '../../../lib/auth/issuer';
 import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
 import { readEngineRecords } from '../../../lib/engine-records';
 import { isListKind, type ListKind } from '../../../lib/lists';
+import { STORED_PAGE_KINDS, storedPage } from '../../../lib/stored-page';
 import { validateSession, type StoreSession } from '../../../lib/store';
 
 // The engine's own record kinds behind each Funnels list.
@@ -48,11 +49,16 @@ export function makeRecordsHandler(getVerifier: () => SessionVerifier | null, ge
       return refuse('invalid_session', 'The session is not valid.', 401);
     }
 
-    const kind = new URL(request.url).searchParams.get('kind');
+    const query = new URL(request.url).searchParams;
+    const kind = query.get('kind');
     const { companyId } = session;
     try {
       if (isListKind(kind)) {
         return jsonResponse({ ok: true, records: await readEngineRecords(session, LIST_RECORDS[kind]) });
+      }
+      if (kind === 'page') {
+        const records = await readEngineRecords(session, STORED_PAGE_KINDS);
+        return jsonResponse({ ok: true, page: storedPage(records, query.get('page') ?? '') });
       }
       if (kind === 'alerts') {
         const alerts = normalizeAlertRecords(await getMoreSource().listCompanyAlerts(companyId), companyId);

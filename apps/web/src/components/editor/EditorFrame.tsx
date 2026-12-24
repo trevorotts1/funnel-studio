@@ -68,6 +68,8 @@ export type EditorSelectionSlotProps = {
   page_ref: string;
   revision: number;
   block_map: BlockMap;
+  html?: string;
+  brand_colours?: readonly string[];
   run_command?: EditorFrameRunCommand;
   on_revision?: (revision: number) => void;
   on_select_block?: (block_id: string | null) => void;
@@ -112,6 +114,7 @@ export type EditorFrameProps = {
   approval?: Approval | null;
   publish_request?: ApprovalRequest | null;
   is_draft?: boolean;
+  brand_colours?: readonly string[];
   run_command?: EditorFrameRunCommand;
   on_revision?: (revision: number) => void;
   session_token?: string | null;
@@ -298,6 +301,7 @@ export function EditorFrame({
   approval,
   publish_request,
   is_draft,
+  brand_colours,
   run_command,
   on_revision,
   session_token,
@@ -480,6 +484,8 @@ export function EditorFrame({
                 page_ref: pageRef,
                 revision: shownRevision,
                 block_map: blockMap,
+                html: displayHtml ?? '',
+                brand_colours,
                 ...(slotExtras
                   ? {
                       ...(run_command !== undefined ? { run_command } : {}),

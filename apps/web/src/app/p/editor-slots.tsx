@@ -5,6 +5,7 @@ import { EditorBlocks } from '../../components/blocks/EditorBlocks';
 import { EditorSelection } from '../../components/select/EditorSelection';
 import { HistoryControls, PageChooser, SavedMark } from '../../components/history';
 import type { EditorSlots } from '../../components/editor/EditorFrame';
+import { pagePalette } from '../../lib/edit';
 
 // F80's editor slots: F81 selection, F82 section and picture bars, F83 page
 // chooser, saved mark and history controls (docs/CONTRACT.md section 5).
@@ -17,6 +18,8 @@ export function makeEditorSlots(): EditorSlots {
         page_ref={props.page_ref}
         revision={props.revision}
         block_map={props.block_map}
+        html={props.html}
+        palette={pagePalette(props.html ?? '', props.brand_colours)}
         run_command={props.run_command}
         on_revision={props.on_revision}
         on_select_block={props.on_select_block}

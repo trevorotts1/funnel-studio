@@ -13,6 +13,8 @@ import {
 import { resolveEditorAddress } from '../../../../lib/preview';
 import type { BlockMap } from '../../../../lib/contract';
 import { makeEditorSlots } from '../../editor-slots';
+import { usePublishApproval, useStoredPage } from '../../../../components/editor/use-stored-page';
+import { publishRequestForPage } from '../../../../lib/preview';
 
 // S6 — the page editor with its inner parts filled (F81, F82, F83).
 // ICC-3: the host supplies the one F95 command runner (edits, history, versions
@@ -43,6 +45,9 @@ export function EditorHost({
     pageRef = null;
   }
 
+  const stored = useStoredPage(pageRef);
+  const [approval, readApprovalAgain] = usePublishApproval(pageRef, shownRevision);
+
   const baseRunner = useMemo<EditorCommandRunner>(() => makeEditorCommandRunner(), []);
   const runCommand = useCallback<EditorCommandRunner>(
     async (command: unknown) => {
@@ -50,9 +55,10 @@ export function EditorHost({
       if (commandChangesBlockMap(command) && commandAnswerAccepted(answer)) {
         setBlockMapRefresh((count) => count + 1);
       }
+      if ((command as { action?: unknown } | null)?.action === 'approval.ask') readApprovalAgain();
       return answer;
     },
-    [baseRunner],
+    [baseRunner, readApprovalAgain],
   );
 
   useEffect(() => {
@@ -85,6 +91,12 @@ export function EditorHost({
       on_select_block={setSelectedBlock}
       run_command={runCommand}
       on_revision={handleRevision}
+      page_info={stored?.page_info}
+      brand_colours={stored?.brand_colours}
+      approval={approval}
+      publish_request={
+        pageRef ? publishRequestForPage({ page_ref: pageRef, revision: shownRevision, page_info: stored?.page_info }) : null
+      }
       slots={makeEditorSlots()}
     />
   );

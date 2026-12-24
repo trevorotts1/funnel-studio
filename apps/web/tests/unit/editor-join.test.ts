@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import '../setup/safe-assert';
 import { installFakeDom, type FakeElement } from '../setup/fake-dom';
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { makeCommandHandler } from '../../src/app/api/command/route-factory';
+import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
+import { storedPage } from '../../src/lib/stored-page';
 import { EditorHost } from '../../src/app/p/[campaign]/[page]/editor-host';
 import { quizMapFromDraft, quizStepsFromDraft, storedQuizFromRows } from '../../src/app/q/[quiz]/quiz-data';
 import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
@@ -272,6 +275,117 @@ test('the quiz shows its stored steps, then the engine steps and map, and a chan
   const add = engine.find((command) => command.action === 'quiz.add_step');
   assert.deepEqual(add?.target, { kind: 'quiz', id: QUIZ });
   assert.equal(add?.run_id, RUN);
+});
+
+const attr = (element: FakeElement | undefined, name: string) => element?.getAttribute(name);
+
+test('F80-A4: the page address opens with its colons still encoded, as Next hands them over', async () => {
+  const route = await PageEditorRoute({
+    params: Promise.resolve({ campaign: RUN, page: encodeURIComponent(PAGE) }),
+    searchParams: Promise.resolve({ revision: '3' }),
+  });
+  await withScreen(route, () => refused(), async ({ requests }) => {
+    assert.ok(requests.includes(`GET /api/preview?${new URLSearchParams({ campaign: RUN, page: PAGE, revision: '3' })}`));
+  });
+});
+
+test('F80-A5: a page the engine placed but never made opens on Convert & Flow, with no edit control', async () => {
+  const placed = {
+    kind: 'destination',
+    run_id: RUN,
+    pages: [{ page_key: 'solo', address: 'https://pages.example.test/solo', versions: [{ version: 'A', page_id: 'pg_1' }] }],
+  };
+  const made = { kind: 'page_revision', record_id: PAGE, run_id: RUN, body: { page_key: 'solo' } };
+  const open = (records: Record<string, unknown>[], look: (screen: Screen) => Promise<void>) =>
+    withScreen(
+      createElement(EditorHost, { campaign: RUN, page: 'solo:A', revision: 3 }),
+      (url) => {
+        if (url === `/api/records?kind=page&page=${encodeURIComponent(PAGE)}`) return json({ ok: true, page: storedPage(records, PAGE) });
+        if (url.includes('/api/preview')) return new Response(previewHtml(PAGE_HTML));
+        return refused();
+      },
+      look,
+    );
+  await open([placed], async ({ find }) => {
+    const action = find((entry) => attr(entry, 'data-convert-and-flow-action') === 'true');
+    assert.equal(attr(action, 'href'), 'https://pages.example.test/solo');
+    assert.equal(find((entry) => ['iframe', 'button'].includes(entry.localName)), undefined);
+  });
+  await open([placed, made], async ({ find }) => {
+    assert.ok(find((entry) => entry.localName === 'iframe'), 'a page made here opens in the editor');
+    assert.equal(find((entry) => attr(entry, 'data-page-address') === 'true')?.textContent, 'https://pages.example.test/solo');
+  });
+});
+
+test('F80-A6: Ask to publish sends one full request, waits, and the stored yes ends the line', async () => {
+  const rows: Record<string, unknown>[] = [];
+  const realInterval = globalThis.setInterval;
+  let again: (() => void) | null = null;
+  globalThis.setInterval = ((run: () => void) => ((again = run), 0)) as unknown as typeof setInterval;
+  try {
+    const sent = await withScreen(
+      createElement(EditorHost, { campaign: RUN, page: 'solo:A', revision: 3 }),
+      (url, command) => {
+        if (url.includes('/api/preview')) return new Response(previewHtml(PAGE_HTML));
+        if (url === '/api/approvals') return json({ ok: true, approvals: rows });
+        if (command?.action === 'approval.ask') {
+          rows.push({
+            ...JSON.parse(readFileSync(new URL('../fixtures/approval.json', import.meta.url), 'utf8')),
+            status: 'pending',
+            request: command.inputs.request,
+          });
+          return done({ status: 'pending' });
+        }
+        return refused();
+      },
+      async ({ find, press }) => {
+        const state = () => attr(find((entry) => entry.getAttribute('data-publish-state') !== null), 'data-publish-state');
+        assert.equal(state(), 'needs_yes');
+        await press('Ask to publish');
+        assert.equal(state(), 'waiting');
+        Object.assign(rows[0], { status: 'approved', decided_by: { kind: 'owner', id: 'owner_demo' }, decided_at: '2026-12-23T12:00:00Z', decided_in: 'chat' });
+        assert.ok(again, 'a waiting ask is read again');
+        await act(async () => again?.());
+        await settle();
+        assert.equal(state(), undefined, 'the yes ended the line');
+      },
+    );
+    const asks = sent.filter((command) => command.action === 'approval.ask');
+    assert.equal(asks.length, 1);
+    const { request } = asks[0].inputs;
+    assert.deepEqual(request.object, { kind: 'page', id: PAGE, revision: 3 });
+    assert.ok(request.plan && request.audience && request.undo && Date.parse(request.expires_at) > Date.now());
+  } finally {
+    globalThis.setInterval = realInterval;
+  }
+});
+
+test('F81-A4: the bar offers the colours of the page and brand, and a stored bold can be turned off', async () => {
+  const html = PAGE_HTML.replace('<h1>', '<h1 style="font-weight:700;color:#C33">').replace('</head>', '<style>p{color:rgb(1, 2, 3)}</style></head>');
+  const at = html.indexOf('<h1');
+  const map: BlockMap = {
+    page: PAGE,
+    revision: 3,
+    blocks: [{ block_id: 'block_heading_1', kind: 'heading', parent_id: null, start: at, end: html.indexOf('</h1>') + 5 }],
+  };
+  const sent = await withScreen(
+    createElement(EditorHost, { campaign: RUN, page: 'solo:A', revision: 3 }),
+    (url, command) => {
+      if (url.includes('/api/preview')) return new Response(previewHtml(html));
+      if (url.includes('/api/records')) return json({ ok: true, page: { page_info: null, brand_colours: ['#abcdef'] } });
+      if (command?.action === 'page.block_map') return done(map);
+      return refused();
+    },
+    async ({ find, press, message }) => {
+      await message({ type: MESSAGE_SELECT, channel: selectionChannel(PAGE, 3), block_id: 'block_heading_1', kind: 'heading' });
+      for (const colour of ['#010203', '#cc3333', '#abcdef']) {
+        assert.ok(find((entry) => entry.localName === 'button' && (attr(entry, 'aria-label') ?? '').includes(colour)), colour);
+      }
+      assert.equal(attr(find((entry) => attr(entry, 'aria-label') === 'Bold'), 'aria-pressed'), 'true');
+      await press('Bold');
+    },
+  );
+  assert.deepEqual(sent.filter((command) => command.action === 'page.set_style').map((command) => command.inputs.value), [false]);
 });
 
 test('reopened after a change, the quiz shows the changed draft and asks the engine for its revision', async () => {

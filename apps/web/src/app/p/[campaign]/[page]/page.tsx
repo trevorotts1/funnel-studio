@@ -23,5 +23,6 @@ export default async function PageEditorRoute({
   const query = (await searchParams) ?? {};
   const rawRevision = Array.isArray(query.revision) ? query.revision[0] : query.revision;
   const revision = parseRevisionParam(rawRevision);
-  return <EditorHost campaign={campaign} page={page} revision={revision} />;
+  // Next hands the address over still encoded, so a page id's colons arrive as %3A.
+  return <EditorHost campaign={decodeURIComponent(campaign)} page={decodeURIComponent(page)} revision={revision} />;
 }

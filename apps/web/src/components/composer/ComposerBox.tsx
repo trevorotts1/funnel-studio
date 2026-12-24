@@ -34,6 +34,8 @@ import { apiFetch } from '../../lib/auth/client';
 import { COMING_IN_BUILD } from '../../lib/nav';
 import { openAppHref } from '../frame/open-app';
 import { ToolIcon } from './ToolIcon';
+import { PointAndTellButton } from '../select/PointAndTell';
+import type { PointAndTellChip } from '../../lib/select';
 
 export type ComposerTag = { label: string; onRemove: () => void };
 
@@ -160,6 +162,13 @@ export function ComposerBox({
     requestKeyRef.current = null;
   }, [chat_id]);
 
+  // A block picked in the open page (F81). It goes with the next message only.
+  const [picked, setPicked] = useState<PointAndTellChip | null>(null);
+  useEffect(() => setPicked(null), [page_ref]);
+  useEffect(() => {
+    requestKeyRef.current = null;
+  }, [picked]);
+
   // Another ad is another message, so a retry may not reuse the old key.
   useEffect(() => {
     requestKeyRef.current = null;
@@ -207,7 +216,7 @@ export function ComposerBox({
       const outcome = await sendHomeMessage(
         {
           chat_id: chat_id ?? createdChatRef.current,
-          text,
+          text: picked ? `${picked.text}\n${text}` : text,
           page_ref,
           request_key: requestKeyRef.current,
           ad_id,
@@ -218,6 +227,7 @@ export function ComposerBox({
         createdChatRef.current = null;
         requestKeyRef.current = null;
         if (value === undefined) setOwnText('');
+        setPicked(null);
         onValueChange?.('');
         on_sent?.(outcome.chat_id);
       } else {
@@ -316,6 +326,9 @@ export function ComposerBox({
                 <span className="fs-coming">{COMING_IN_BUILD}</span>
               </span>
             )}
+            {page_ref ? (
+              <PointAndTellButton page_ref={page_ref} chip={picked} on_pick={setPicked} on_clear={() => setPicked(null)} />
+            ) : null}
             {tag ? (
               <span className="fs-composer-tag">
                 <span className="fs-composer-tag-label">{tag.label}</span>

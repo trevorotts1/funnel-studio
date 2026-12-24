@@ -42,6 +42,7 @@ import {
   initialEditState,
   editReducer,
   requestWordChange,
+  storedBlockStyle,
   runStylePress,
   type EditNotice,
   type EditState,
@@ -59,6 +60,7 @@ export type EditorSelectionProps = {
   run_command?: RunCommand;
   look?: Look;
   palette?: readonly string[];
+  html?: string;
   on_picked?: (chip: PointAndTellChip) => void;
   on_revision?: (revision: number) => void;
   on_select_block?: (block_id: string | null) => void;
@@ -112,6 +114,7 @@ export function EditorSelection({
   run_command,
   look = 'dark',
   palette = [],
+  html = '',
   on_picked,
   on_revision,
   on_select_block,
@@ -346,7 +349,11 @@ export function EditorSelection({
 
   const selectedKind = state.selected_kind ?? state.editing?.kind ?? null;
   const showTextBar = Boolean(state.selected_block_id && selectedKind && isEditableKind(selectedKind));
-  const applied = state.selected_block_id ? state.applied_style[state.selected_block_id] ?? {} : {};
+  const selectedBlock = block_map.blocks.find((block) => block.block_id === state.selected_block_id);
+  // The stored page holds what earlier presses did, so a control can be turned off again.
+  const applied = selectedBlock
+    ? { ...storedBlockStyle(html, selectedBlock), ...state.applied_style[selectedBlock.block_id] }
+    : {};
 
   return (
     <div className="fs81-selection" data-component="editor-selection" data-channel={channel} data-look={look}>
