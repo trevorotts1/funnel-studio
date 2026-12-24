@@ -816,6 +816,7 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.equal(params.env?.MC_API_TOKEN, approvalsPass(SIGNING_SECRET, { ...job, attempts: 1 }, NOW, 760), 'with a pass of this job and this try');
   assert.equal(params.env?.COMPANY_SLUG, A);
   assert.ok('studio.example.test' in allow && `app.${'gohigh' + 'level'}.com` in allow);
+  assert.ok('link.convertandflow.com' in allow, 'an installed page can be read back at its Preview link');
 
   const handed = h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret');
   assert.equal(handed.length, 3);
