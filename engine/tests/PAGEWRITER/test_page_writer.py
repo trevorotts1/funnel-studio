@@ -123,6 +123,9 @@ class PageWriter(unittest.TestCase):
         self.asked.clear()
         return self.adapter.handle(self.command)["message"], sum(self.wanted(), [])
 
+    def wanted_with(self, words):
+        return [m[-1]["content"].rsplit(words, 1)[1] for m in self.asked if words in m[-1]["content"]]
+
     def reviews(self):
         return [messages for messages in self.asked if messages[0]["content"].startswith("You are the independent reviewer")]
 
@@ -136,6 +139,8 @@ class PageWriter(unittest.TestCase):
         self.assertEqual(sorted(state["closed_stages"] if "closed_stages" in state else state["stages"]), ["copy", "font-action-plan"], state)
         self.assertIn("Bake a good loaf at home every week", (self.folder / "responsive-html/index.html").read_text())
         self.assertNotIn("CLIENT_MUST_SUPPLY", (self.folder / "responsive-html/index.html").read_text())
+        brand = json.loads(next((self.folder / "brand").glob("*.json")).read_text())
+        self.assertEqual(brand["composition_cues"]["forbidden"], ["band-light-field"], "no layout asks for a pattern nobody can draw")
         self.assertEqual(self.build()[1], [], "the same page asked again writes nothing again")
         self.answers(offer_name="Evening Bread Class", audience="Grandparents who bake with children")
         self.assertEqual(self.build()[1], FILES, "other answers are another page")
@@ -178,11 +183,19 @@ class PageWriter(unittest.TestCase):
         self.play = play
         said, _ = self.build()
         self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
-        repairs = [m[-1]["content"] for m in self.asked if "What is wrong with the files now" in m[-1]["content"]]
+        repairs = self.wanted_with("What is wrong with the files now")
         self.assertEqual(len(repairs), 2)
-        self.assertIn("Section 1", repairs[0].rsplit("What is wrong", 1)[1])
-        self.assertIn("promise scored 6", repairs[1].rsplit("What is wrong", 1)[1])
+        self.assertIn("Section 1", repairs[0])
+        self.assertIn("promise scored 6", repairs[1])
         self.assertEqual(len(self.reviews()), 2)
+
+    def test_a_typeface_with_lines_too_long_goes_back_to_the_writer(self):
+        self.answers()
+        self.play = lambda messages: json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]).replace("Source Sans 3", "Lora")
+                                                           for name in FILES[3:4]}}) if len(self.wanted()) == 4 else None
+        self.assertTrue(self.build()[0].startswith("Skill 71's page checks refused"))
+        self.assertIn("the body family Lora makes lines too long", self.wanted_with("What is wrong with the files now")[0])
+        self.assertIn("Source Sans 3", (self.folder / "font-action-plan/font-map.json").read_text())
 
     def test_version_b_gets_its_own_reviewed_words(self):
         self.answers()
