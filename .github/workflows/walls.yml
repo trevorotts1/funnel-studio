@@ -113,3 +113,39 @@ jobs:
 
       - name: Run the store tests
         run: node --import tsx --test tests/unit/store.test.ts
+
+  real-database:
+    name: The app's stores on a real database
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      POSTGREST_SHA256: b71a3d14938c9539d04080d14ecfb21bf2ee010feb8f20261abd38eabcaf2fac
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install packages
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: PostgreSQL and Supabase's data service
+        run: |
+          set -euo pipefail
+          if ! ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
+          echo "DB_PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" >> "$GITHUB_ENV"
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz -o "$RUNNER_TEMP/postgrest.tar.xz"
+          echo "$POSTGREST_SHA256  $RUNNER_TEMP/postgrest.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/postgrest.tar.xz" -C "$RUNNER_TEMP"
+          echo "DB_POSTGREST=$RUNNER_TEMP/postgrest" >> "$GITHUB_ENV"
+
+      - name: Call every store with the arguments the app sends
+        working-directory: apps/web
+        run: node --import tsx --test tests/database/real-database.test.ts

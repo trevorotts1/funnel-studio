@@ -1,3 +1,4 @@
+import { apiFetch } from '../../lib/auth/client';
 import { idSchema, lineSchema } from '../../lib/contract/common';
 
 // F78 — the question card's shape and state. The card asks one or several
@@ -437,7 +438,7 @@ export type QuestionSender = (input: {
 }) => Promise<void>;
 
 export const defaultLoadQuestion: QuestionLoader = async ({ chat_id, question_id }) => {
-  const response = await fetch(`/api/events?chat_id=${encodeURIComponent(chat_id)}`, {
+  const response = await apiFetch(`/api/events?chat_id=${encodeURIComponent(chat_id)}`, {
     method: 'GET',
     headers: { accept: 'application/json' },
     credentials: 'same-origin',
@@ -451,7 +452,7 @@ export const defaultLoadQuestion: QuestionLoader = async ({ chat_id, question_id
 // (POST /api/message, action "send"; its send shape needs a request_key).
 export const defaultSendAnswer: QuestionSender = async ({ chat_id, answer, request_key }) => {
   const requestKey = request_key ?? newAnswerRequestKey();
-  const response = await fetch('/api/message', {
+  const response = await apiFetch('/api/message', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     credentials: 'same-origin',
