@@ -103,8 +103,10 @@ client screen.
 Live:
 
 1. In Supabase, open Authentication, then Users, then Add user. Make a user
-   with the person's own work email and mark the email as confirmed. No
-   password is needed: the app sends a code by email.
+   with the person's own work email and mark the email as confirmed. Supabase
+   will not save the user without a password: type a long random one (30
+   characters or more), and do not keep it or give it to anyone. The app never
+   asks for it; it sends a code by email.
 2. Open that user and copy the "User UID".
 3. In Vercel, add the UID to `BLACKCEO_SUPPORT_ACCOUNTS` (commas between
    several) and redeploy.
