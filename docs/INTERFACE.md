@@ -243,7 +243,7 @@ open-link trade's 303.
 | `door_too_old` | 401 | the call is older than its five-minute time window |
 | `door_not_yet_valid` | 401 | the call time is more than 60 seconds in the future |
 | `door_box_not_paired` | 403 | the box id is unknown, revoked or holds no usable key |
-| `app_not_on` | 403 | the company's app is off; only `transfer_campaign`, and `read_events` from the `schedule` door, still work |
+| `app_not_on` | 403 | the company's app is off; only `transfer_campaign`, and `read_events` from the `schedule` door or for the run `move-check` (Command Center's question before a move), still work |
 | `door_wrong_signature` | 401 | the signature is not valid for this body, time and box (an unpaired key included) |
 | `door_company_from_pairing` | 400 | the body carries `company_id` |
 | `door_call_malformed` | 400 | the body is not one of the six version 1 calls |
