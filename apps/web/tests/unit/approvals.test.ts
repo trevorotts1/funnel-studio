@@ -1597,6 +1597,30 @@ test('FA-3: a decision heard twice never writes over a turn that has gone on sin
   assert.deepEqual(row.state, goneOn);
 });
 
+test('a run-out approval takes no decision, before and after the keeper closes it', async () => {
+  const world = makeWorld();
+  assert.equal((await askViaRoute(world, { approval_id: 'approval_late', request: planRequest() })).res.status, 201);
+  const stored = await world.store.get(COMPANY_A, 'approval_late');
+  assert.ok(stored);
+  for (const [status, now] of [['pending', Date.parse(stored.request.expires_at)], ['expired', T0]] as const) {
+    const store = { ...world.store, get: async () => ({ ...stored, status }), decide: () => assert.fail('nothing is saved') };
+    await assert.rejects(
+      decideApproval({
+        store: store as unknown as typeof world.store,
+        companyId: COMPANY_A,
+        approvalId: 'approval_late',
+        decision: 'approved',
+        actor: { kind: 'owner', id: OWNER_A },
+        decidedIn: 'app',
+        now: new Date(now),
+        runApprovedAction: () => assert.fail('nothing is carried out'),
+        events: null,
+      }),
+      (error: unknown) => error instanceof ApprovalsError && error.code === 'approval_expired' && error.status === 409,
+    );
+  }
+});
+
 test('FA-3: an approve with no runner fails loudly and leaves the record pending', async () => {
   // With no runner an approve fails loudly and leaves the record pending.
   connectApprovalActionRunner(null);
