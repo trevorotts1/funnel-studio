@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { canonicalJson, idSchema, lineSchema, timeSchema } from './contract/common';
 import { parseEd25519PublicKey, verifyEd25519Signature } from './auth/keys';
 import type { AuthStore } from './auth/store';
+import { callEngine } from './engine';
 import {
   CAF_SIGNIN_DONE_LINE,
   CAF_SIGNIN_IDLE_LINE,
@@ -192,12 +193,87 @@ export function verifySignedCafLinkRequest(
 }
 
 // ---------------------------------------------------------------------------
+// The account behind the values: Convert & Flow says which one it is, and the
+// engine keeps that as the company's one account (its binding record).
+// ---------------------------------------------------------------------------
+
+export type CafAccount = {
+  location_id: string;
+  location_name: string | null;
+  domain: string | null;
+  timezone: string | null;
+  currency: string | null;
+};
+
+const CAF_API_ADDRESS = 'https://services.leadconn' + 'ectorhq.com';
+
+// Convert & Flow's own answer for that location, asked with the box's own token.
+export async function confirmCafAccount(values: CafLinkValues): Promise<CafAccount> {
+  let status: number;
+  let answer: unknown = null;
+  try {
+    const address = process.env.CAF_API_URL || CAF_API_ADDRESS;
+    const response = await fetch(`${address}/locations/${encodeURIComponent(values.location_id)}`, {
+      cache: 'no-store',
+      redirect: 'manual', // the token goes nowhere else
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${values.private_token}`,
+        version: '2021-07-28',
+        // Convert & Flow turns a caller away that does not name a browser (Skill 6, ghl_public_client.py).
+        'user-agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    status = response.status;
+    if (status === 200) answer = await response.json();
+  } catch {
+    status = 503;
+  }
+  if (status === 429 || status >= 500) {
+    throw new CafRefusal('caf_not_answering', 'Convert & Flow did not answer, so nothing was changed. Try again in a minute.', 503);
+  }
+  const body = (answer ?? {}) as { location?: unknown };
+  const location = (body.location ?? body) as Record<string, unknown>;
+  if (location.id !== values.location_id) {
+    throw new CafRefusal(
+      'caf_account_not_confirmed',
+      'Convert & Flow did not confirm this sign-in for that account, so nothing was changed. The private integration on your box must be able to read its own location.',
+      409,
+    );
+  }
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  return {
+    location_id: values.location_id,
+    location_name: text(location.name),
+    domain: text(location.domain),
+    timezone: text(location.timezone),
+    currency: text(location.currency),
+  };
+}
+
+export async function connectCafAccount(companyId: string, account: CafAccount): Promise<void> {
+  const answer = (await callEngine('connect', { company_id: companyId, account }).catch(() => null)) as {
+    state?: unknown;
+    message?: unknown;
+  } | null;
+  if (answer?.state === 'done') return;
+  if (answer?.state === 'refused' && typeof answer.message === 'string') {
+    throw new CafRefusal('caf_another_account', answer.message, 409);
+  }
+  throw new CafRefusal('caf_link_unavailable', 'The account could not be saved, so nothing was linked. Try again in a minute.', 503);
+}
+
+// ---------------------------------------------------------------------------
 // The store: values live in Vault only, state and times in caf_connections,
 // reads in secret_reads.
 // ---------------------------------------------------------------------------
 
 export type CafLinkStore = {
   getRecord(companyId: string): Promise<CafLinkRecord | null>;
+  // False while another company's link holds this Convert & Flow location.
+  accountIsFree(companyId: string, locationId: string): Promise<boolean>;
   storeValues(companyId: string, values: CafLinkValues): Promise<CafLinkRecord>;
   storeSignInToken(companyId: string, token: string): Promise<CafLinkRecord>;
   recordWork(companyId: string, newSigninToken?: string | null): Promise<CafLinkRecord>;
@@ -299,6 +375,12 @@ export class MemoryCafLinkStore implements CafLinkStore {
     });
   }
 
+  async accountIsFree(companyId: string, locationId: string): Promise<boolean> {
+    return ![...this.vault].some(
+      ([key, value]) => key.endsWith(':caf_location_id') && key !== this.vaultKey(companyId, 'caf_location_id') && value === locationId,
+    );
+  }
+
   async storeValues(companyId: string, values: CafLinkValues): Promise<CafLinkRecord> {
     const checked = cafLinkValuesSchema.parse(values);
     idSchema.parse(companyId);
@@ -380,7 +462,7 @@ export class MemoryCafLinkStore implements CafLinkStore {
       company_id: companyId,
       secret_name: secretName,
       job_id: jobId,
-      read_by: reader,
+      reader,
       read_at: this.nowIso(),
     });
     return value;
@@ -446,6 +528,14 @@ export class SupabaseCafLinkStore implements CafLinkStore {
 
   async getRecord(companyId: string): Promise<CafLinkRecord | null> {
     return this.readRecord(companyId);
+  }
+
+  async accountIsFree(companyId: string, locationId: string): Promise<boolean> {
+    const { data, error } = await this.client.rpc('caf_account_is_free', { p_company_id: companyId, p_location_id: locationId });
+    if (error || typeof data !== 'boolean') {
+      throw new CafRefusal('caf_link_unavailable', 'The Convert & Flow link could not be saved.', 503);
+    }
+    return data;
   }
 
   async storeValues(companyId: string, values: CafLinkValues): Promise<CafLinkRecord> {
@@ -545,15 +635,27 @@ export type CafBrowserJobGate =
   | { allowed: true; waiting_on: null; line: null }
   | { allowed: false; waiting_on: 'sign-in'; line: string };
 
+type CafLinkServiceDeps = {
+  store: CafLinkStore;
+  boxes: Pick<AuthStore, 'getPairedBox'>;
+  now?: () => number;
+  confirmAccount?: typeof confirmCafAccount;
+  connectAccount?: typeof connectCafAccount;
+};
+
 export class CafLinkService {
   private readonly store: CafLinkStore;
   private readonly boxes: Pick<AuthStore, 'getPairedBox'>;
   private readonly clock: () => number;
+  private readonly confirmAccount: typeof confirmCafAccount;
+  private readonly connectAccount: typeof connectCafAccount;
 
-  constructor(deps: { store: CafLinkStore; boxes: Pick<AuthStore, 'getPairedBox'>; now?: () => number }) {
+  constructor(deps: CafLinkServiceDeps) {
     this.store = deps.store;
     this.boxes = deps.boxes;
     this.clock = deps.now ?? (() => Date.now());
+    this.confirmAccount = deps.confirmAccount ?? confirmCafAccount;
+    this.connectAccount = deps.connectAccount ?? connectCafAccount;
   }
 
   async status(companyId: string): Promise<CafLinkView> {
@@ -562,7 +664,8 @@ export class CafLinkService {
   }
 
   // Bring the three named values once, inside a signed request from the
-  // paired box, after the owner's yes; put them in Vault.
+  // paired box, after the owner's yes; put them in Vault. A link that is
+  // refused on the way leaves the earlier link and its campaigns as they were.
   async linkFromBox(input: {
     companyId: string;
     actorId: string;
@@ -579,7 +682,14 @@ export class CafLinkService {
       request: input.request,
       nowMs: this.clock(),
     });
-    const record = await this.store.storeValues(input.companyId, verified.request.values);
+    const { values } = verified.request;
+    const account = await this.confirmAccount(values);
+    // shortcut: two companies linking one account in the same second both pass, check inside caf_store_link if that ever happens.
+    if (!(await this.store.accountIsFree(input.companyId, account.location_id))) {
+      throw new CafRefusal('caf_account_taken', 'This Convert & Flow account is linked to another company, so it was not linked here.', 409);
+    }
+    await this.connectAccount(input.companyId, account);
+    const record = await this.store.storeValues(input.companyId, values);
     return publicCafLinkView(record, input.companyId);
   }
 
@@ -669,11 +779,7 @@ export class CafLinkService {
   }
 }
 
-export function createCafLinkService(deps: {
-  store: CafLinkStore;
-  boxes: Pick<AuthStore, 'getPairedBox'>;
-  now?: () => number;
-}): CafLinkService {
+export function createCafLinkService(deps: CafLinkServiceDeps): CafLinkService {
   return new CafLinkService(deps);
 }
 

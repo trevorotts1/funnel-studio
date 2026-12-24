@@ -12,6 +12,8 @@ export type EngineRecordBody = { run_id: string; body: Record<string, unknown> }
 export interface EngineFiles {
   // The stored record at one revision, or its newest when none is named.
   record(companyId: string, kind: string, recordId: string, revision?: number): Promise<EngineRecordBody | null>;
+  // The stored picture a media library id names (picture cards, imported designs).
+  media(companyId: string, mediaId: string): Promise<EngineRecordBody | null>;
   file(path: string): Promise<Uint8Array | null>;
 }
 
@@ -56,9 +58,19 @@ async function keptFile(engine: EngineFiles, companyId: string, runId: string, f
   return key ? engine.file(key) : null;
 }
 
+async function readMediaPicture(engine: EngineFiles, companyId: string, mediaId: string): Promise<Uint8Array | null> {
+  const found = await engine.media(companyId, mediaId);
+  const picture = found?.body.picture;
+  if (!found || found.body.state !== 'complete' || !isRecord(picture) || picture.media_id !== mediaId) return null;
+  // The engine names the file with its run folder, or inside it (engine/host/toolbox/pack.py, _inside).
+  const file = String(picture.file);
+  const folder = `runs/${companyId}/${found.run_id}/`.replaceAll(':', '+');
+  return keptFile(engine, companyId, found.run_id, file.startsWith('runs/') ? file : folder + file);
+}
+
 export async function readEnginePicture(engine: EngineFiles, companyId: string, ref: string): Promise<Uint8Array | null> {
   const [, page, revision, live, view] = PICTURE_REF.exec(ref) ?? [];
-  if (!page) return null;
+  if (!page) return readMediaPicture(engine, companyId, ref);
   const found = live
     ? await engine.record(companyId, 'skill06_install', `${page}:r${revision}`)
     : await engine.record(companyId, 'page_revision', page, Number(revision));
@@ -117,15 +129,27 @@ export class SupabaseEngineFiles implements EngineFiles {
     private readonly files: { get(path: string): Promise<Uint8Array | null> },
   ) {}
 
-  async record(companyId: string, kind: string, recordId: string, revision?: number): Promise<EngineRecordBody | null> {
-    let query = this.client
+  record(companyId: string, kind: string, recordId: string, revision?: number): Promise<EngineRecordBody | null> {
+    const query = this.records(companyId, kind).eq('record_id', recordId);
+    return this.newest(companyId, revision === undefined ? query : query.eq('revision', revision));
+  }
+
+  // The engine stores a record as JSON with no spaces; "_" in an id is a wildcard to LIKE, so it is escaped.
+  media(companyId: string, mediaId: string): Promise<EngineRecordBody | null> {
+    const named = `%"media_id":"${mediaId.replaceAll('_', '\\_')}"%`;
+    return this.newest(companyId, this.records(companyId, 'media_upload').like('text', named));
+  }
+
+  private records(companyId: string, kind: string) {
+    return this.client
       .schema(ENGINE_SCHEMA)
       .from('records')
       .select('client_id, text')
       .eq('client_id', companyId)
-      .eq('kind', kind)
-      .eq('record_id', recordId);
-    if (revision !== undefined) query = query.eq('revision', revision);
+      .eq('kind', kind);
+  }
+
+  private async newest(companyId: string, query: ReturnType<SupabaseEngineFiles['records']>): Promise<EngineRecordBody | null> {
     const { data, error } = await query.order('revision', { ascending: false }).limit(1);
     if (error) throw new Error('the stored record could not be read');
     const row = Array.isArray(data) ? data[0] : null;

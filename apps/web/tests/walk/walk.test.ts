@@ -20,15 +20,14 @@ const PLAN_LINE = 'One opt-in page for the evening bread class.';
 const WENT_ON = 'You said yes, so I am building the page now.';
 // Joins no job owns yet, found by this walk (see reports/OPUS-WALK.md in the build's records).
 const CALLS = 'a job nobody has: every call in the frame carries the session';
-const ACCOUNT = 'a job nobody has: the engine\'s account record';
+const ACCOUNT = 'ACCOUNT';
 const TILES = 'a job nobody has: the same numbers can be asked for twice';
-const BUILD = 'a job nobody has: a yes to a plan starts its build';
 const RUN_A = 'run-walk-a';
 const RUN_B = 'run-walk-b';
 
 const inOneDay = () => new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-// The model's words. It asks for the owner's yes once, and goes on once a yes is in what the engine gives it back.
+// The model's words. It asks for the owner's yes once, and sends the build itself when the engine tells it to after the yes.
 function replyAsModel({ messages, tools }: ModelCall): ModelReply {
   const lastOwner = messages.map((message) => message.role).lastIndexOf('user');
   const asked = JSON.stringify(messages[lastOwner]?.content ?? '');
@@ -51,7 +50,19 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
       },
     };
   }
-  return { text: WENT_ON };
+  if (results.length === 2 && String(results[1].content).includes('Send page.build now')) {
+    return {
+      text: WENT_ON,
+      tool: {
+        name: tool('page.build'),
+        arguments: {
+          page_key: 'bread-class', page_kind: 'opt_in', promise_id: 'promise-1', offer_revision: 1, design_system: 2, visitor_temperature: 'cold',
+          ad_match_brief: null, form_id: null, picture_limit: 0, picture_approval_id: null,
+        },
+      },
+    };
+  }
+  return { text: 'There is nothing to build.' };
 }
 
 // What the support person's authenticator app shows for this key (RFC 6238).
@@ -109,6 +120,8 @@ test('WALK: one client from start to finish', async (t) => {
         and kind = 'turn' order by created_at desc limit 1`) as Array<{ state: string; waiting_on: string | null; reason: string | null }>;
       return !['queued', 'running'].includes(job.state) && job;
     });
+  const heavyJobs = (client: Client) =>
+    stack.rows(`select payload from public.jobs where company_id = '${client.company}' and kind = 'heavy'`) as Array<{ payload: { command: string[] } }>;
   const openFromCommandCenter = async (client: Client) => {
     browser ??= await chromium.launch();
     const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
@@ -233,18 +246,29 @@ test('WALK: one client from start to finish', async (t) => {
       assert.equal(tested.json?.passed, true, tested.text);
     });
 
+    const sendSignIn = async (client: Client) => {
+      const cookie = String((await stack.call(`${client.box.address}/walk/sign-in`)).headers['set-cookie']).split(';')[0];
+      return stack.call(`${client.box.address}/api/funnel-studio/link`, { headers: { cookie }, body: { owner_approved: true } });
+    };
+    const accountsOf = (client: Client) =>
+      stack.rows(`select distinct on (record_id) text::jsonb as kept from ufa.records where client_id = '${client.company}' and kind = 'binding'
+        order by record_id, revision desc`).map((row) => row.kept);
+
     await step("the box sends the owner's Convert & Flow sign-in", null, async () => {
-      const cookie = String((await stack.call(`${a.box.address}/walk/sign-in`)).headers['set-cookie']).split(';')[0];
-      const sent = await stack.call(`${a.box.address}/api/funnel-studio/link`, { headers: { cookie }, body: { owner_approved: true } });
+      const sent = await sendSignIn(a);
       assert.equal(sent.status, 201, sent.text);
       const report = (await appCall(a, '/api/connect')).json?.report;
       assert.equal(report?.convert_and_flow?.state, 'linked', JSON.stringify(report));
     });
 
-    await step("the engine knows the owner's Convert & Flow account", ACCOUNT, async () => {
+    await step("the engine knows the owner's Convert & Flow account", null, async () => {
       await appCall(a, '/api/ads'); // the engine opens its store at the first question
-      const accounts = stack.rows(`select 1 from ufa.records where client_id = '${a.company}' and kind = 'binding'`);
+      const accounts = accountsOf(a);
       assert.equal(accounts.length, 1, 'the sign-in is linked, but no code writes the engine\'s account record (binding), so campaign.start is refused');
+      assert.equal(accounts[0].location_name, 'Walk Bakery', 'the account is what Convert & Flow said');
+      assert.notEqual((await sendSignIn(b)).status, 201, 'the second company cannot link the first one\'s account');
+      assert.deepEqual(accountsOf(b), []);
+      assert.deepEqual(stack.rows(`select 1 from public.caf_connections where company_id = '${b.company}' and state = 'linked'`), []);
     });
 
     await step('the owner writes in the chat', `JOINS1, ${CALLS}`, async () => {
@@ -280,6 +304,7 @@ test('WALK: one client from start to finish', async (t) => {
       assert.doesNotMatch(words, /plan_build|page\.build|UTC|\brun[-_]/, words);
       assert.match((await card.locator('[data-approval-record]').textContent()) ?? '', /plan_build, page\.build, campaign \S+/);
       assert.doesNotMatch(await visibleText(a), /yes to \w+\.\w+/);
+      assert.deepEqual(heavyJobs(a), [], 'nothing is built before the yes');
     });
 
     await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
@@ -295,16 +320,17 @@ test('WALK: one client from start to finish', async (t) => {
       await shows(a, WENT_ON);
     });
 
-    await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}, ${BUILD}`, async () => {
-      const yes = stack.rows(`select 1 from public.approvals where company_id = '${a.company}' and status = 'approved'`);
-      assert.equal(yes.length, 1, 'there is no yes to act on yet');
-      const jobs = await until('what the yes started', 90_000, async () => {
-        await stack.runKeeper();
-        const rows = stack.rows(`select kind, state, reason from public.jobs where company_id = '${a.company}' and kind <> 'turn'
-          and coalesce(payload ->> 'engine_tick', '') <> 'true'`) as Array<{ kind: string; state: string; reason: string | null }>;
-        return rows.some((job) => job.kind === 'heavy' || job.state === 'failed') && rows;
-      });
-      assert.ok(jobs.some((job) => job.kind === 'heavy'), JSON.stringify(jobs));
+    await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
+      const [yes, ...others] = stack.rows(`select approval_id from public.approvals where company_id = '${a.company}' and status = 'approved'`);
+      assert.ok(yes && others.length === 0, 'there is no one yes to act on yet');
+      await stack.runKeeper();
+      const [build, ...more] = heavyJobs(a);
+      assert.ok(build, 'the yes built nothing');
+      assert.equal(more.length, 0, 'one yes, one build');
+      const { command } = build.payload;
+      assert.deepEqual([command[command.indexOf('--action') + 1], command[command.indexOf('--approval') + 1]], ['page.build', yes.approval_id]);
+      const failed = stack.rows(`select reason from public.jobs where company_id = '${a.company}' and kind = 'light' and state = 'failed'`);
+      assert.deepEqual(failed, []);
     });
 
     await step("the lists and results show the company's own rows", `JOINS1, ${TILES}`, async () => {
@@ -320,6 +346,19 @@ test('WALK: one client from start to finish', async (t) => {
       await openMenu(a, 'Results'); // the same numbers asked for a second time
       await a.page.waitForTimeout(4_000);
       assert.deepEqual(a.refused, []);
+    });
+
+    await step('unlinked, the campaigns keep their account and the work waits; linking again carries on', null, async () => {
+      const campaigns = () => stack.rows(`select record_id, text from ufa.records where client_id = '${a.company}' and kind = 'campaign' order by record_id, revision`);
+      const before = campaigns();
+      const off = await appCall(a, '/api/connect', { action: 'unlink_caf' });
+      assert.equal(off.status, 200, off.text);
+      assert.deepEqual(stack.rows(`select state from public.caf_connections where company_id = '${a.company}'`), [{ state: 'not_linked' }]);
+      assert.deepEqual(stack.rows(`select state from public.jobs where company_id = '${a.company}' and kind = 'heavy' and state in ('queued', 'running')`), []);
+      assert.equal(accountsOf(a).length, 1);
+      assert.equal((await sendSignIn(a)).status, 201);
+      assert.deepEqual(accountsOf(a).map((kept) => kept.revision), [2]);
+      assert.deepEqual(campaigns(), before);
     });
 
     await step('a second company opens the app and sees none of it', null, async () => {

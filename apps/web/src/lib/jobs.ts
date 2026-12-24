@@ -115,6 +115,9 @@ export interface JobStore {
   getDailyUsage(companyId: string, day: string): Promise<DailyUsageRow>;
   bumpDailyUsage(companyId: string, day: string, delta: DailyUsageDelta): Promise<void>;
   deleteFinishedTimedJobs(companyId: string, before: string): Promise<void>;
+  // One time for the whole app: when the keeper last ran. Null: never.
+  recordKeeperBeat(at: string): Promise<void>;
+  lastKeeperBeat(): Promise<string | null>;
 }
 
 export const DEFAULT_GLOBAL_SANDBOX_CAP = 10;
@@ -503,6 +506,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
   const leaseSeconds = Math.max(1, Math.floor(deps.leaseSeconds ?? DEFAULT_LEASE_SECONDS));
   const globalCap = Math.max(0, Math.floor(deps.globalSandboxCap ?? DEFAULT_GLOBAL_SANDBOX_CAP));
   const { store } = deps;
+  await store.recordKeeperBeat(utcSeconds(clock())).catch(() => undefined); // the work goes on even when this write fails
 
   // 1. Timed engine work: one clock for a company with the app on. Companies
   // with the app off get no timed work queued, whatever a schedule says.
@@ -755,6 +759,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
 // ---------------------------------------------------------------------------
 
 export class InMemoryJobStore implements JobStore {
+  private keeperBeat: string | null = null;
   private readonly rows = new Map<string, JobRow>();
   private readonly seqOf = new Map<string, number>();
   private readonly uniqueKeyOf = new Map<string, string>();
@@ -770,6 +775,14 @@ export class InMemoryJobStore implements JobStore {
 
   constructor(options: { companies?: CompanyAppFlag[] } = {}) {
     this.companies = (options.companies ?? []).map((company) => ({ ...company }));
+  }
+
+  async recordKeeperBeat(at: string): Promise<void> {
+    this.keeperBeat = at;
+  }
+
+  async lastKeeperBeat(): Promise<string | null> {
+    return this.keeperBeat;
   }
 
   async listCompanies(): Promise<CompanyAppFlag[]> {
@@ -1216,6 +1229,17 @@ export class SupabaseJobStore implements JobStore {
       .in('state', ['done', 'failed', 'stopped'])
       .lt('updated_at', before);
     if (error) throw new Error(`could not clear finished timed jobs: ${error.message}`);
+  }
+
+  async recordKeeperBeat(at: string): Promise<void> {
+    const { error } = await this.client.rpc('app_record_keeper_beat', { p_beat_at: at });
+    if (error) throw new Error(`could not record the keeper run: ${error.message}`);
+  }
+
+  async lastKeeperBeat(): Promise<string | null> {
+    const { data, error } = await this.client.rpc('app_last_keeper_beat');
+    if (error) throw new Error(`could not read the last keeper run: ${error.message}`);
+    return contractTime(data as string | null);
   }
 }
 

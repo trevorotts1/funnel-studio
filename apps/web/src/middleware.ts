@@ -7,7 +7,8 @@ import { SESSION_COOKIE, SESSION_HEADER } from './lib/auth/session-constants';
 // The frame rule on every answer names only paired Command Center addresses
 // (F96-A4). A page outside the public set and without a session token is sent
 // to /sign-in. Framed endpoints (/embed, /api/session pass trade) never read a
-// cookie: the token check runs only on pages that need a session.
+// cookie: the token check runs only on pages that need a session, and the pages
+// under /embed are drawn from a request whose cookies were taken away here.
 
 export const PAIRED_BOXES_CACHE_MS = 60_000;
 let pairedBoxesCache: { boxes: FrameBox[]; checkedAt: number } | null = null;
@@ -54,6 +55,10 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     url.pathname = decision.location;
     url.search = '';
     response = NextResponse.redirect(url, 307);
+  } else if (pathname === '/embed' || pathname.startsWith('/embed/')) {
+    const headers = new Headers(request.headers);
+    headers.delete('cookie');
+    response = NextResponse.next({ request: { headers } });
   } else {
     response = NextResponse.next();
   }
