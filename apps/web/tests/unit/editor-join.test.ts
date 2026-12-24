@@ -680,7 +680,7 @@ test('F82-A4: asking for a new section and changing one put words in the agent b
     return refused();
   };
   const place = `${BLOCK_TEXT.new_section} between section 1 and section 2 of 2`;
-  const box = createElement(ThreadComposer, { chat_id: null, page_ref: 'solo:A', working_mode: 'do_it_for_me' });
+  const box = createElement(ThreadComposer, { chat_id: null, page_ref: 'solo:A', working_mode: 'do_it_for_me', campaign_run_id: null });
   await withScreen(createElement(Fragment, null, editor(3), box), answer, async ({ container, find, press, message, sent, requests }) => {
     const words = () => find((entry) => entry.localName === 'textarea')?.value;
     const before = [sent.length, requests.length];

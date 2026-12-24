@@ -97,6 +97,7 @@ export type ComposerSlotProps = {
   page_ref: string | null;
   working_mode: WorkingMode;
   on_sent?: (chat_id: string) => void;
+  campaign_run_id: string | null;
 };
 // newest_event_id: the last event the open chat has; a new one means the steps are asked for again.
 export type StepsSlotProps = { chat_id: string; origin_tag: string; turn_id: string; newest_event_id: string | null };
@@ -108,6 +109,7 @@ export type CardsSlotProps = {
   viewer: ApprovalViewer | null;
   on_decide: ApprovalDecider;
   on_send_message: MessageSender;
+  confirmed_audience_event_ids: string[];
 };
 export type QuestionCardSlotProps = { chat_id: string; question_id: string };
 // refresh_key changes when a turn starts or ends, so the bar reads its list again.

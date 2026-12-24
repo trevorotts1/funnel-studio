@@ -24,7 +24,13 @@ import {
 import { ThreadApprovals } from '../approvals/ThreadApprovals';
 import { PUT_IN_BOX_EVENT, putInBox, screenBox } from '../../lib/box';
 import { openAppHref } from '../frame/open-app';
-import type { ApprovalDecider, ApprovalRecord, ApprovalViewer, MessageSender } from '../../lib/cards';
+import {
+  confirmedAudienceEventIds,
+  type ApprovalDecider,
+  type ApprovalRecord,
+  type ApprovalViewer,
+  type MessageSender,
+} from '../../lib/cards';
 
 // F75 — the conversation, drawn once for both places: full width in the
 // middle (S4) and as the docked column on S6 to S11. Every turn comes from the
@@ -599,6 +605,7 @@ export function ThreadPanel({
                       viewer,
                       on_decide: on_decide ?? noApprovalDecider,
                       on_send_message: sendMessage,
+                      confirmed_audience_event_ids: confirmedAudienceEventIds([...view.turns, ...view.queued]),
                     })
                   : null}
                 <div className="fs-thread-meta">
@@ -710,6 +717,7 @@ export function ThreadPanel({
             page_ref: openPageRef,
             working_mode: view.working_mode,
             on_sent: onSent,
+            campaign_run_id: view.chat?.campaign_run_ids[0] ?? null,
           })
         ) : (
           <div className="fs-thread-composer-missing" data-slot="composer">
