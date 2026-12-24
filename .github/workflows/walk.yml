@@ -1,0 +1,83 @@
+name: One client from start to finish
+
+# WALK: the app's real server, the pinned engine, real PostgreSQL behind Supabase's own data service, and Command
+# Center's own routes and frame, in one browser. Only the model, Convert & Flow, the Vercel sandbox, Supabase Auth
+# and Cloudflare Access are stood in for (apps/web/tests/walk/stack.ts). No live service, key or Docker is used.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  walk:
+    name: Walk test (one client from start to finish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: 'true'
+      POSTGREST_SHA256: b71a3d14938c9539d04080d14ecfb21bf2ee010feb8f20261abd38eabcaf2fac
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Command Center half of the pairing and the frame is on this branch until it is released to main there.
+      - uses: actions/checkout@v4
+        with:
+          repository: trevorotts1/blackceo-command-center
+          ref: ufa-app/build
+          path: command-center
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            apps/web/package-lock.json
+            command-center/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install packages
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check -r engine/requirements.txt
+          (cd apps/web && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
+          (cd command-center && npm ci --no-audit --no-fund)
+
+      - name: PostgreSQL and Supabase's data service
+        run: |
+          set -euo pipefail
+          if ! ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
+          echo "WALK_PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" >> "$GITHUB_ENV"
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz -o "$RUNNER_TEMP/postgrest.tar.xz"
+          echo "$POSTGREST_SHA256  $RUNNER_TEMP/postgrest.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/postgrest.tar.xz" -C "$RUNNER_TEMP"
+          echo "WALK_POSTGREST=$RUNNER_TEMP/postgrest" >> "$GITHUB_ENV"
+          echo "WALK_PYTHON=$(command -v python3)" >> "$GITHUB_ENV"
+          echo "WALK_CC_DIR=$GITHUB_WORKSPACE/command-center" >> "$GITHUB_ENV"
+
+      - name: Build the pinned pack from the pinned onboarding commit
+        run: |
+          set -euo pipefail
+          PIN_VERSION="$(python3 -I -c 'import json; print(json.load(open("engine/pin.json"))["version"])')"
+          PIN_COMMIT="$(python3 -I -c 'import json; print(json.load(open("engine/pin.json"))["commit"])')"
+          curl -fsSL "https://github.com/trevorotts1/openclaw-onboarding/archive/${PIN_COMMIT}.tar.gz" -o "$RUNNER_TEMP/onboarding-src.tar.gz"
+          mkdir -p "$RUNNER_TEMP/onboarding-src"
+          tar -xzf "$RUNNER_TEMP/onboarding-src.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/onboarding-src"
+          python3 -I "$RUNNER_TEMP/onboarding-src/86-ultimate-funnel-ai/scripts/build_pack.py" \
+            --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
+          echo "WALK_PACK=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Walk one client through the app
+        working-directory: apps/web
+        env:
+          WALK_LOGS: '1'
+        run: node --import tsx --test tests/walk/walk.test.ts

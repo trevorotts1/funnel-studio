@@ -14,6 +14,7 @@ import argparse
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -145,6 +146,26 @@ def _run_engine_wall(schema: str, cloud_fixture) -> None:
     assert not errors, f"concurrent two-company engine calls failed: {errors[0]!r}"
 
 
+def _check_link_builder(engine_dir: Path) -> None:
+    """F108-A4: no ad link, split test or redirect points at the app's address. The pinned engine's one
+    link builder must be there, name no address or app setting, and hand out only each page's own address."""
+    source = (engine_dir / "ufa" / "campaign" / "routes" / "rules.py").read_text(encoding="utf-8")
+    assert "def links_for(" in source, "the pack has no link builder"
+    found = re.search(r"https?://|APP_ADDRESS|APP_URL|STUDIO|environ|getenv", source)
+    assert found is None, f"the link builder names an address or a setting: {found and found.group(0)}"
+
+    from ufa.campaign.routes import rules
+    from ufa.core.contracts import contract_tests
+
+    destination = contract_tests.example("destination")
+    pages = {page["page_key"]: page["address"] for page in destination["pages"]}
+    links = rules.links_for(destination)
+    assert links, "the link builder made no link"
+    for link in links:
+        own = pages[link["page_key"]]
+        assert link["address"] in (own, f"{own}?aud={link['audience_tag']}"), f"a link leaves its page's own address: {link}"
+
+
 def _run_app_join(schema: str, cloud_fixture) -> None:
     """The pinned engine's app composition stands on this host: its store, its commands and its approvals."""
     from engine.host.approvals import CloudApprovals, CloudApprovalsModule, MemoryApprovalStore
@@ -228,6 +249,9 @@ def run(pin_path: Path, source: Optional[str], *, fake: bool, dsn: Optional[str]
         test_result = _run_pack_store_tests(tests_dir)
         summary.update({"tests_run": test_result.testsRun, "failures": len(test_result.failures), "errors": len(test_result.errors)})
         ok = test_result.wasSuccessful()
+        if not fake:
+            _check_link_builder(engine_dir)
+            summary["link_builder"] = True
         if real_engine:
             schema = cloud_fixture.new_path()
             _run_engine_wall(schema, cloud_fixture)
