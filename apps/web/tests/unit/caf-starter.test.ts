@@ -58,6 +58,8 @@ class CloudSandbox implements FoundSandbox {
         : {};
     return { exitCode: 0, stdout: async () => JSON.stringify({ ok: true, ...extra }), stderr: async () => '' };
   }
+  async update(): Promise<void> {}
+
   async stop(): Promise<void> {
     this.status = 'stopped';
   }

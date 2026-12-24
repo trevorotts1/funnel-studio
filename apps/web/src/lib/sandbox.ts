@@ -24,6 +24,9 @@ export const MAX_SANDBOX_TIME_LIMIT_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_FILES_BUCKET = 'company-files';
 export const RUNNER_SPEC_PATH = '/vercel/sandbox/ufa/job.json';
 export const RUNNER_HEARTBEAT_PATH = '/vercel/sandbox/ufa/heartbeat.json';
+// Skill 6 writes a Preview link here that it could not open (open_preview in skill6_playwright.py), and
+// reads the answer beside it.
+export const PREVIEW_ASK_PATH = '/vercel/sandbox/ufa/preview-link';
 export const DEFAULT_HEARTBEAT_EVERY_MS = 30 * 1000;
 export const DEFAULT_POLL_MS = 1000;
 
@@ -279,6 +282,7 @@ export interface SandboxLike {
   writeFiles(files: Array<{ path: string; content: Buffer }>, opts?: { signal?: AbortSignal }): Promise<void>;
   runCommand(params: SandboxRunCommandParams): Promise<SandboxCommandResult>;
   readFileToBuffer(file: { path: string }, opts?: { signal?: AbortSignal }): Promise<Buffer | null>;
+  update(params: { networkPolicy: NetworkPolicy }): Promise<void>;
   stop(opts?: { signal?: AbortSignal }): Promise<unknown>;
 }
 
@@ -595,6 +599,7 @@ export function buildJobEnv(
     COMPANY_SLUG: job.company_id, // whose yes Skill 44's plan check asks for
     UFA_RUN_ID: job.run_id,
     UFA_ATTEMPT: String(job.attempts),
+    UFA_PREVIEW_ASK: PREVIEW_ASK_PATH,
   };
   assertNoModelKey(env, credential);
   return env;
@@ -611,6 +616,8 @@ export type SandboxJobRunnerOptions = {
   heartbeatEveryMs?: number;
   pollMs?: number;
   files?: BuildJobSpecOptions['files'];
+  // The host to open for a Preview link the job could not reach, or null to leave it closed.
+  confirmPreview?: (job: JobRow, link: string) => Promise<string | null>;
 };
 
 function safeReason(error: unknown, secrets: string[], credential?: ModelCredential | null): string {
@@ -638,6 +645,28 @@ async function readRunnerHeartbeat(sandbox: SandboxLike): Promise<Record<string,
   } catch {
     return null;
   }
+}
+
+// Answers a job that waits for its page's Preview link. Whatever goes wrong here leaves the address closed.
+async function answerPreviewAsk(
+  sandbox: SandboxLike,
+  network: { addresses: SandboxAddresses; modelCredential: ModelCredential | null },
+  confirm: (link: string) => Promise<string | null>,
+): Promise<void> {
+  const asked = await sandbox.readFileToBuffer({ path: PREVIEW_ASK_PATH }).catch(() => null);
+  if (!asked) return;
+  let answer = 'closed';
+  try {
+    const host = await confirm(asked.toString('utf8'));
+    if (host) {
+      const convertAndFlow = [...network.addresses.convertAndFlow, host];
+      await sandbox.update({ networkPolicy: buildNetworkPolicy({ ...network, addresses: { ...network.addresses, convertAndFlow } }) });
+      answer = 'open';
+    }
+  } catch {
+    // stays closed
+  }
+  await sandbox.writeFiles([{ path: `${PREVIEW_ASK_PATH}.answer`, content: Buffer.from(answer) }]).catch(() => undefined);
 }
 
 async function outputText(result: SandboxCommandResult): Promise<string> {
@@ -735,6 +764,10 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
           try {
             await ctx.heartbeat();
             await readRunnerHeartbeat(handle!.sandbox);
+            if (options.confirmPreview) {
+              const confirm = (link: string) => options.confirmPreview!(job, link);
+              await answerPreviewAsk(handle!.sandbox, { addresses, modelCredential: credential }, confirm);
+            }
           } catch {
             // a lost lease means another attempt owns the job; destroy this sandbox
             leaseLost = true;
