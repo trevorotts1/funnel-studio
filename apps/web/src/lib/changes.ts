@@ -22,6 +22,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { SESSION_COOKIE, SESSION_HEADER } from './auth/session-constants';
 import type { SessionVerifier } from './auth/issuer';
 import { ID_PATTERN, idSchema, lineSchema, timeSchema } from './contract/common';
@@ -401,8 +402,11 @@ export function buildChangesOverview(input: {
           'An approval for these changes could not be read right now.',
         );
       }
+      // A request that ran out takes nothing live: its change is a draft again.
       const ranOut = input.now !== undefined && Date.parse(found.request.expires_at) <= Date.parse(input.now);
-      if (found.status === 'pending') approval = ranOut ? null : found;
+      if (found.status === 'pending' || found.status === 'expired') {
+        approval = ranOut || found.status === 'expired' ? null : found;
+      }
       // Already accepted or approved in chat or Telegram: not listed again. A discard answers
       // the request with changes_requested; when its undo failed, the change is a draft again.
       else if (!(undoFailed && found.status === 'changes_requested')) continue;
@@ -1402,7 +1406,7 @@ function newChangeRequestKey(): string {
 async function changesRequest(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  return fetch(path, {
+  return apiFetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
