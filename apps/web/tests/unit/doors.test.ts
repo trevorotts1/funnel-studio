@@ -1742,7 +1742,7 @@ test('MOVEBACK: the company is switched off only after the engine gave the campa
       update: (row: Record<string, unknown>) => (Object.assign(company, row), query),
       upsert: (rows: Array<Record<string, any>>) => (stored.push(...rows), query),
     };
-    for (const name of ['select', 'order', 'limit', 'eq']) query[name] = () => query;
+    for (const name of ['select', 'order', 'limit', 'eq', 'range']) query[name] = () => query;
     return query;
   };
   let engine: () => unknown = () => ({ state: 'refused', message: 'Campaign run_1 has a job running.' });

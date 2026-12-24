@@ -953,14 +953,16 @@ export class SupabaseDoorStore implements DoorStore {
     if (topError) throw new Error('campaigns could not be read');
     let seq = top ? Number((top as { seq: unknown }).seq) : 0;
     // A company that went back to its box and comes again has stamps already; the engine reads the newest.
-    const { data: stamps, error: stampError } = await this.client
+    const { data: stamps, error: stampError } = await readAllRows((from, to) => this.client
       .schema(ENGINE_SCHEMA).from('records')
       .select('record_id, revision')
       .eq('client_id', companyId)
       .eq('kind', 'campaign_move')
-      .order('revision', { ascending: true });
+      .order('revision', { ascending: true })
+      .order('record_id', { ascending: true })
+      .range(from, to));
     if (stampError) throw new Error('campaigns could not be read');
-    const stamped = new Map(((stamps ?? []) as Record<string, unknown>[]).map((row) => [String(row.record_id), Number(row.revision)]));
+    const stamped = new Map((stamps as Record<string, unknown>[]).map((row) => [String(row.record_id), Number(row.revision)]));
     const rows: Record<string, unknown>[] = [];
     const row = (kind: string, recordId: string, runId: string | null, revision: number, body: unknown) =>
       rows.push({ client_id: companyId, kind, record_id: recordId, revision, seq, run_id: runId, text: canonicalJson(body) });
@@ -998,13 +1000,14 @@ export class SupabaseDoorStore implements DoorStore {
   }
 
   async exportCampaigns(companyId: string): Promise<DoorCampaign[]> {
-    const { data, error } = await this.readEngineTable(companyId, () => this.client
+    const { data, error } = await readAllRows((from, to) => this.readEngineTable(companyId, () => this.client
       .schema(ENGINE_SCHEMA).from('records')
       .select('record_id, revision, seq, text')
       .eq('client_id', companyId)
       .eq('kind', 'campaign')
       .order('record_id', { ascending: true })
-      .order('revision', { ascending: false }));
+      .order('revision', { ascending: false })
+      .range(from, to)));
     if (error) throw new Error('campaigns could not be read');
     const seen = new Map<string, DoorCampaign>();
     for (const raw of (data ?? []) as Record<string, unknown>[]) {
@@ -1019,13 +1022,16 @@ export class SupabaseDoorStore implements DoorStore {
 
   async staysInApp(companyId: string): Promise<{ pages: number; quizzes: number }> {
     const count = async (kind: string): Promise<number> => {
-      const { data, error } = await this.readEngineTable(companyId, () => this.client
+      const { data, error } = await readAllRows((from, to) => this.readEngineTable(companyId, () => this.client
         .schema(ENGINE_SCHEMA).from('records')
         .select('record_id')
         .eq('client_id', companyId)
-        .eq('kind', kind));
+        .eq('kind', kind)
+        .order('record_id', { ascending: true })
+        .order('revision', { ascending: true })
+        .range(from, to)));
       if (error) throw new Error('records could not be read');
-      return new Set(((data ?? []) as Record<string, unknown>[]).map((row) => row.record_id)).size;
+      return new Set((data as Record<string, unknown>[]).map((row) => row.record_id)).size;
     };
     return { pages: await count('page_revision'), quizzes: await count('quiz') };
   }
