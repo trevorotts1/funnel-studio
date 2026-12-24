@@ -54,6 +54,14 @@ export const RECORDS_NOT_READY_WORDS = 'The app is getting its records ready. Tr
 export const ENGINE_NOT_ANSWERING_WORDS =
   "The app's engine is not answering, so its records are not ready. Support must check the engine first.";
 
+export const CAMPAIGNS_CHANGED_WORDS = 'The campaigns changed since the move file was made. Nothing was changed; run the move again.';
+export const STILL_WORKING_WORDS = 'The app is still working for this company. Wait for that work to end or stop it, then run the move again.';
+
+// What `campaigns_move_digest` starts with once the company went back to its box.
+const WENT_BACK = 'back:';
+// The engine's own stamp for a whole company (ufa/campaign/move/move.py).
+const COMPANY_MARK = 'company:all-campaigns';
+
 export const DOOR_CALLS = INTERFACE_CALLS;
 export type DoorCallName = (typeof INTERFACE_CALLS)[number];
 
@@ -133,9 +141,13 @@ export interface DoorStore {
   getCompanyOwner(companyId: string): Promise<string | null>;
   // Stores the box's campaigns, stamps each one moved, and marks the company moved in.
   importCampaigns(companyId: string, file: MoveFile, nowIso: string): Promise<void>;
-  // The digest of the move file this company was moved in with, or null.
+  // The digest of the move file this company was moved in with, `back:` before it once it went back, or null.
   importedMove(companyId: string): Promise<string | null>;
   exportCampaigns(companyId: string): Promise<DoorCampaign[]>;
+  // What the app holds and a move file has no place for.
+  staysInApp(companyId: string): Promise<{ pages: number; quizzes: number }>;
+  // Gives the campaigns of a file the box holds back to the box and switches the app off; the reason when it may not.
+  handBack(companyId: string, file: MoveFile): Promise<string | null>;
 }
 
 export type KeeperStatus = { running: boolean; last_seen_at: string | null };
@@ -537,6 +549,16 @@ export class MemoryDoorStore implements DoorStore {
       .sort()
       .map((runId) => JSON.parse(JSON.stringify(map.get(runId))) as DoorCampaign);
   }
+
+  async staysInApp(): Promise<{ pages: number; quizzes: number }> {
+    return { pages: 0, quizzes: 0 };
+  }
+
+  async handBack(companyId: string, file: MoveFile): Promise<string | null> {
+    if (canonicalJson(await this.exportCampaigns(companyId)) !== canonicalJson(file.campaigns)) return CAMPAIGNS_CHANGED_WORDS;
+    this.moves.set(companyId, WENT_BACK + file.digest);
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -602,6 +624,11 @@ export class SupabaseDoorStore implements DoorStore {
     private readonly client: SupabaseClient,
     private readonly openEngineStore: (companyId: string) => Promise<unknown> = (companyId) =>
       callEngine('records', { company_id: companyId, kinds: ['campaign'] }),
+    private readonly engineHandOver: (companyId: string, file: MoveFile) => Promise<unknown> = (companyId, file) =>
+      callEngine('command', {
+        company_id: companyId,
+        command: { client_id: companyId, action: 'engine.hand_over', inputs: { move_file: file } },
+      }),
   ) {}
 
   // No migration makes the engine's tables: the engine does, the first time it opens its store. On a
@@ -893,7 +920,7 @@ export class SupabaseDoorStore implements DoorStore {
   }
 
   async importCampaigns(companyId: string, file: MoveFile, nowIso: string): Promise<void> {
-    if (file.campaigns.length > 0) await this.storeCampaigns(companyId, file, nowIso);
+    await this.storeCampaigns(companyId, file, nowIso);
     const { error } = await this.client
       .from('companies')
       .update({ campaigns_moved_at: nowIso, campaigns_move_digest: file.digest })
@@ -911,29 +938,44 @@ export class SupabaseDoorStore implements DoorStore {
       .maybeSingle());
     if (topError) throw new Error('campaigns could not be read');
     let seq = top ? Number((top as { seq: unknown }).seq) : 0;
+    // A company that went back to its box and comes again has stamps already; the engine reads the newest.
+    const { data: stamps, error: stampError } = await this.client
+      .schema(ENGINE_SCHEMA).from('records')
+      .select('record_id, revision')
+      .eq('client_id', companyId)
+      .eq('kind', 'campaign_move')
+      .order('revision', { ascending: true });
+    if (stampError) throw new Error('campaigns could not be read');
+    const stamped = new Map(((stamps ?? []) as Record<string, unknown>[]).map((row) => [String(row.record_id), Number(row.revision)]));
     const rows: Record<string, unknown>[] = [];
+    const row = (kind: string, recordId: string, runId: string | null, revision: number, body: unknown) =>
+      rows.push({ client_id: companyId, kind, record_id: recordId, revision, seq, run_id: runId, text: canonicalJson(body) });
+    const stamp = (recordId: string, runId: string | null, scope: DoorCampaign) => {
+      const revision = (stamped.get(recordId) ?? 0) + 1;
+      seq += 1;
+      row('campaign_move', recordId, runId, revision, {
+        schema_version: '1.0',
+        client_id: companyId,
+        workspace_id: scope.workspace_id ?? companyId,
+        location_id: scope.location_id ?? 'not-connected',
+        run_id: runId,
+        kind: 'campaign_move',
+        record_id: recordId,
+        revision,
+        body: { state: 'moved', from: 'box', to: 'app', digest: file.digest, exported_at: file.exported_at, at: nowIso },
+      });
+    };
     for (const record of file.campaigns) {
       const runId = String(record.run_id);
-      const row = (kind: string, revision: number, body: unknown) =>
-        rows.push({ client_id: companyId, kind, record_id: runId, revision, seq, run_id: runId, text: canonicalJson(body) });
       // The engine refuses the next change of a record whose revisions do not run from 1 without a gap.
       seq += 1;
       for (let revision = 1; revision <= Number(record.revision); revision += 1) {
-        row('campaign', revision, { ...record, revision });
+        row('campaign', runId, runId, revision, { ...record, revision });
       }
-      seq += 1;
-      row('campaign_move', 1, {
-        schema_version: '1.0',
-        client_id: companyId,
-        workspace_id: record.workspace_id ?? companyId,
-        location_id: record.location_id ?? 'not-connected',
-        run_id: runId,
-        kind: 'campaign_move',
-        record_id: runId,
-        revision: 1,
-        body: { state: 'moved', from: 'box', to: 'app', digest: file.digest, exported_at: file.exported_at, at: nowIso },
-      });
+      stamp(runId, runId, record);
     }
+    if (stamped.has(COMPANY_MARK)) stamp(COMPANY_MARK, null, {});
+    if (rows.length === 0) return;
     // One statement, so a company is never moved in by half.
     const { error } = await this.client
       .schema(ENGINE_SCHEMA).from('records')
@@ -959,6 +1001,39 @@ export class SupabaseDoorStore implements DoorStore {
       seen.set(recordId, parsed);
     }
     return [...seen.keys()].sort().map((runId) => seen.get(runId) as DoorCampaign);
+  }
+
+  async staysInApp(companyId: string): Promise<{ pages: number; quizzes: number }> {
+    const count = async (kind: string): Promise<number> => {
+      const { data, error } = await this.readEngineTable(companyId, () => this.client
+        .schema(ENGINE_SCHEMA).from('records')
+        .select('record_id')
+        .eq('client_id', companyId)
+        .eq('kind', kind));
+      if (error) throw new Error('records could not be read');
+      return new Set(((data ?? []) as Record<string, unknown>[]).map((row) => row.record_id)).size;
+    };
+    return { pages: await count('page_revision'), quizzes: await count('quiz') };
+  }
+
+  // The engine gives up the campaigns in one transaction of its own store, where it alone knows its writers and jobs.
+  // The company's row follows; a cut between the two is finished by the same call again.
+  async handBack(companyId: string, file: MoveFile): Promise<string | null> {
+    let answer: unknown;
+    try {
+      answer = await this.engineHandOver(companyId, file);
+    } catch {
+      throw new RecordsNotReady(ENGINE_NOT_ANSWERING_WORDS);
+    }
+    const said = isObject(answer) ? answer : {};
+    if (said.state === 'refused') return String(said.message);
+    if (said.state !== 'done') throw new RecordsNotReady(ENGINE_NOT_ANSWERING_WORDS);
+    const { error } = await this.client
+      .from('companies')
+      .update({ app_on: false, campaigns_moved_at: null, campaigns_move_digest: WENT_BACK + file.digest })
+      .eq('company_id', companyId);
+    if (error) throw new Error('the company could not be marked as moved back');
+    return null;
   }
 }
 
@@ -1101,6 +1176,15 @@ async function handleStartChat(ctx: CallContext, call: StartChatCall): Promise<R
       throw new Error('chat belongs to another company');
     }
     chat = created.chat;
+    // A command handed over from the box names its campaign, or a page of it, here; the agent works on the chat's campaign.
+    if (call.page_ref !== null) {
+      const ref = call.page_ref;
+      const run = (await deps.store.exportCampaigns(companyId))
+        .map((record) => String(record.run_id))
+        .filter((runId) => ref === runId || ref.startsWith(`${runId}:`))
+        .sort((a, b) => b.length - a.length)[0];
+      if (run) await deps.store.linkChatRun(companyId, chat.chat_id, run);
+    }
   }
 
   const appended = await deps.store.appendTurn({
@@ -1367,7 +1451,8 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
   const { deps, companyId, nowIso } = ctx;
   if (call.direction === 'export') {
     const campaigns = await deps.store.exportCampaigns(companyId);
-    if (!campaigns.some((record) => record.run_id === call.run_id)) {
+    // The box cannot name a campaign it never had, so it asks for 'none': the file always holds every campaign.
+    if (call.run_id !== 'none' && !campaigns.some((record) => record.run_id === call.run_id)) {
       return refuse('door_campaign_not_found', 'That campaign is not in this company.', 404);
     }
     const unsigned: Omit<MoveFile, 'digest'> = {
@@ -1379,7 +1464,8 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
       campaigns,
     };
     const file = moveFileSchema.parse({ ...unsigned, digest: moveFileDigest(unsigned) });
-    return jsonResponse(okBody(ctx, call, { direction: 'export', run_id: call.run_id, move_file: file }));
+    const stays = await deps.store.staysInApp(companyId);
+    return jsonResponse(okBody(ctx, call, { direction: 'export', run_id: call.run_id, move_file: file, stays }));
   }
 
   const file = call.move_file;
@@ -1388,9 +1474,6 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
   }
   if (file.company_id !== companyId) {
     return refuse('door_move_file_company', 'The move file names another company.', 403);
-  }
-  if (file.from !== 'box' || file.to !== 'app') {
-    return refuse('door_move_file_direction', 'An import carries a file moved from the box to the app.', 400);
   }
   const { digest: givenDigest, ...unsigned } = file;
   if (moveFileDigest(unsigned) !== givenDigest) {
@@ -1413,12 +1496,30 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
   if (file.campaigns.length > 0 && !file.campaigns.some((record) => record.run_id === call.run_id)) {
     return refuse('door_campaign_not_found', 'The move file does not hold that campaign.', 400);
   }
+  const answer = () =>
+    jsonResponse(
+      okBody(ctx, call, {
+        direction: 'import',
+        run_id: call.run_id,
+        imported_run_ids: file.campaigns.map((record) => String(record.run_id)),
+        campaign_count: file.campaigns.length,
+      }),
+    );
+  // The box sends the app's own file back: it holds these campaigns now, and asks the app to give them up.
+  if (file.from === 'app') {
+    const jobs = await deps.jobs.listJobs({ company_id: companyId, states: ['queued', 'running'] });
+    const no = jobs.length > 0 ? STILL_WORKING_WORDS : await deps.store.handBack(companyId, file);
+    return no === null ? answer() : refuse('door_move_back_refused', no, 409);
+  }
   // The same file again is already here, and the app may have changed those campaigns since.
-  if ((await deps.store.importedMove(companyId)) !== file.digest) {
+  const before = await deps.store.importedMove(companyId);
+  if (before !== file.digest) {
     const here = new Map((await deps.store.exportCampaigns(companyId)).map((record) => [record.run_id, record]));
     const other = file.campaigns.find((record) => {
       const kept = here.get(record.run_id);
-      return kept !== undefined && canonicalJson(kept) !== canonicalJson(record);
+      if (kept === undefined || canonicalJson(kept) === canonicalJson(record)) return false;
+      // While the company was back on its box, only the box could change it.
+      return !(before?.startsWith(WENT_BACK) && Number(kept.revision) < Number(record.revision));
     });
     if (other) {
       return refuse(
@@ -1429,14 +1530,7 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
     }
     await deps.store.importCampaigns(companyId, file, nowIso);
   }
-  return jsonResponse(
-    okBody(ctx, call, {
-      direction: 'import',
-      run_id: call.run_id,
-      imported_run_ids: file.campaigns.map((record) => String(record.run_id)),
-      campaign_count: file.campaigns.length,
-    }),
-  );
+  return answer();
 }
 
 // ---------------------------------------------------------------------------

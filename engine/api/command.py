@@ -27,6 +27,7 @@ from engine.host.compose import EngineHost, NeedsSandbox, company_files, compose
 PACK_DIR_ENV = "UFA_PACK_ROOT"
 DSN_ENV = "UFA_WORKER_DB_URL"
 TICK_ACTION = "engine.tick"  # the app's keeper is the one clock; this is what it asks for
+HAND_OVER_ACTION = "engine.hand_over"  # the app's door asks for it when the company goes back to its box (F116)
 _CACHED_PACK_ROOT: Optional[Path] = None
 
 
@@ -126,6 +127,8 @@ def handle_command(payload: Any, *, dispatcher_factory: Optional[Callable[[], An
         if command["action"] == TICK_ACTION:
             dispatcher.host.composed = False  # timed work never becomes a heavy job: what is not here is simply not known
             return {"ok": True, "summary": dispatcher.engine.scheduler.tick(client_id)}
+        if command["action"] == HAND_OVER_ACTION:
+            return hand_over(dispatcher, client_id, command["inputs"]["move_file"])
         result = dispatcher.submit(dict(command))
     except NeedsSandbox:
         result = queue_for_sandbox(dispatcher, command)
@@ -134,6 +137,19 @@ def handle_command(payload: Any, *, dispatcher_factory: Optional[Callable[[], An
     if not isinstance(result, dict):
         return {"ok": False, "error": "the engine returned no Result"}
     return result
+
+
+def hand_over(dispatcher: Any, client_id: str, move_file: Mapping[str, Any]) -> dict:
+    """The engine gives up every campaign of the file, or says why not; nothing is changed by a no."""
+    from ufa.core.contracts.interfaces import Refusal  # type: ignore
+
+    if move_file["company_id"] != client_id:
+        return {"ok": False, "error": "the move file names another company"}
+    try:
+        dispatcher.engine.move.hand_over(move_file)
+    except Refusal as why:
+        return {"state": "refused", "message": str(why)}
+    return {"state": "done"}
 
 
 def _json_response(result: Mapping[str, Any]) -> tuple[int, bytes]:

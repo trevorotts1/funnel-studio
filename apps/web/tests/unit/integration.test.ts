@@ -854,6 +854,14 @@ class BridgeDoorStore implements DoorStore {
     for (const record of file.campaigns) this.seedCampaign(companyId, record);
   }
 
+  async staysInApp(): Promise<{ pages: number; quizzes: number }> {
+    return { pages: 0, quizzes: 0 };
+  }
+
+  async handBack(): Promise<string | null> {
+    return 'not in this walk';
+  }
+
   async exportCampaigns(companyId: string): Promise<DoorCampaign[]> {
     return this.listCampaigns(companyId).sort((a, b) => String(a.run_id).localeCompare(String(b.run_id)));
   }

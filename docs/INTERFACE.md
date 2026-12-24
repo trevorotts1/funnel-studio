@@ -81,7 +81,7 @@ after signing makes the check fail with `door_wrong_signature`.
 | `answer_question` | `chat_id`, `question_id`, `answer`, `choice_index` (or `null`) | answers the one waiting question of that chat: stores one owner turn, clears the waiting question and queues one `turn` job |
 | `owner_link` | none | returns the owner's open link: one-use, good for ten minutes |
 | `read_events` | `after` (event id or `null`), `run_id` (or `null`) | returns the company's events after that point, in stored order |
-| `transfer_campaign` | `direction` (`import` or `export`), `run_id`, `move_file` (a move file on import, `null` on export) | exports a company's campaigns as a move file, or imports a box-to-app move file |
+| `transfer_campaign` | `direction` (`import` or `export`), `run_id`, `move_file` (a move file on import, `null` on export) | exports a company's campaigns as a move file, imports a box-to-app move file, or gives the campaigns back to the box |
 
 ### start_chat and answer_question: one request key, one chat, one job
 
@@ -193,9 +193,10 @@ A move file is F64's `move-file` shape of `docs/CONTRACT.md` section 6
   store holds for it (canonical JSON text rows of `records` with
   `kind = 'campaign'`, latest revision per `run_id`), sorted by `run_id`. The
   requested `run_id` must be one of them (`door_campaign_not_found`, 404
-  otherwise). The digest is the lowercase SHA-256 hex of the canonical JSON of
+  otherwise), or `none` for the whole company. `stays` counts the `pages` and
+  `quizzes` the file has no place for. An export changes nothing. The digest is the lowercase SHA-256 hex of the canonical JSON of
   the file without `digest`.
-- `import` accepts only `from: "box"`, `to: "app"` and a file whose `company_id`
+- `import` of a file `from: "box"`, `to: "app"` moves campaigns in. Its `company_id`
   is the caller's company
   (`door_move_file_company`, 403 otherwise). Every campaign record must name a
   valid `run_id`, and any record that names a `client_id` must name the
@@ -209,7 +210,14 @@ A move file is F64's `move-file` shape of `docs/CONTRACT.md` section 6
   asks for before it turns the app on. The same file again answers yes and
   writes nothing. Another file that names a campaign the app already holds with
   other content is refused with `door_campaign_differs` (409) and overwrites
-  nothing.
+  nothing; a company that went back to its box brings newer revisions.
+- `import` of the app's own file, `from: "app"`, `to: "box"`, is the way back: the
+  box holds these campaigns and asks the app to stop writing them. The engine
+  stamps every campaign and the company "moved to the box" in one transaction,
+  and the company is switched off and counts as not moved in. If a campaign
+  changed since the export, or work is queued or running, the answer is
+  `door_move_back_refused` (409) and the app writes as before. Sent again after
+  a lost answer it says yes again.
 
 No door ever moves a campaign to a different company, and no door reads or
 writes another company's campaigns.
@@ -248,7 +256,7 @@ open-link trade's 303.
 | `door_campaign_not_found` | 404 | the campaign is not in the caller's company's store or move file |
 | `door_move_file_missing` | 400 | an import carried no move file |
 | `door_move_file_company` | 403 | the move file or a record names another company |
-| `door_move_file_direction` | 400 | an import file is not `from: "box"`, `to: "app"` |
+| `door_move_back_refused` | 409 | the app may not give the campaigns back now; `message` says why |
 | `door_move_file_digest` | 400 | the move file digest does not match its contents |
 | `door_move_file_malformed` | 400 | a campaign record in the move file has no valid `run_id` |
 | `door_link_unknown`, `door_link_used`, `door_link_expired` | 401 | the open link is unknown, used before, or older than ten minutes |

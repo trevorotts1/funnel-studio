@@ -15,6 +15,7 @@ import { INTERFACE_CALLS, interfaceCallSchema, moveFileSchema, type MoveFile } f
 import { moveFileDigest } from '../../src/lib/contract/digest';
 import { originTagForChat } from '../../src/lib/contract/header';
 import {
+  CAMPAIGNS_CHANGED_WORDS,
   DOOR_BOX_HEADER,
   DOOR_CALLS,
   DOOR_CALL_WINDOW_MS,
@@ -30,6 +31,7 @@ import {
   OPEN_LINK_ROUTE,
   RECORDS_NOT_READY_WORDS,
   SLOW_DOWN_WORDS,
+  STILL_WORKING_WORDS,
   SlidingWindowRateLimiter,
   SupabaseDoorStore,
   defaultKeeperStatus,
@@ -1420,7 +1422,7 @@ test('transfer_campaign exports and imports a company move file with its digest,
   assert.equal(r.res.status, 200);
   assert.deepEqual((await h.store.exportCampaigns(COMPANY_A)).map((c) => c.run_id), ['run_demo_a', 'run_move_1', 'run_move_2']);
 
-  // A move file naming another company, a changed digest, a wrong direction and a
+  // A move file naming another company, a changed digest, an app file the app never made and a
   // campaign record of another client are each refused and import nothing.
   const otherCompany = buildMove('box', 'app', COMPANY_B, [campaignRecord(COMPANY_B, 'run_other_1')]);
   r = await callA(h, { ...importCall, request_key: 'req_import_other', move_file: otherCompany });
@@ -1433,10 +1435,10 @@ test('transfer_campaign exports and imports a company move file with its digest,
   assert.equal(r.res.status, 400);
   assert.equal(r.json?.refusal, 'door_move_file_digest');
 
-  const wrongDirection = buildMove('app', 'box', COMPANY_A, [campaignRecord(COMPANY_A, 'run_wrong_dir_1')]);
-  r = await callA(h, { ...importCall, request_key: 'req_import_dir', run_id: 'run_wrong_dir_1', move_file: wrongDirection });
-  assert.equal(r.res.status, 400);
-  assert.equal(r.json?.refusal, 'door_move_file_direction');
+  const neverMade = buildMove('app', 'box', COMPANY_A, [campaignRecord(COMPANY_A, 'run_wrong_dir_1')]);
+  r = await callA(h, { ...importCall, request_key: 'req_import_dir', run_id: 'run_wrong_dir_1', move_file: neverMade });
+  assert.equal(r.res.status, 409);
+  assert.equal(r.json?.refusal, 'door_move_back_refused');
 
   const mixedClient = buildMove('box', 'app', COMPANY_A, [
     { ...campaignRecord(COMPANY_A, 'run_mixed_1'), client_id: COMPANY_B },
@@ -1513,11 +1515,12 @@ test('MOVEIN: the database gets every revision from 1, a moved stamp for each ca
   const reads: Record<string, unknown> = { records: { seq: 7 }, companies: { campaigns_move_digest: null } };
   const from = (table: string) => {
     const query: any = {
-      then: (done: (result: unknown) => unknown) => Promise.resolve({ data: null, error: fail === table ? { message: 'no' } : null }).then(done),
+      then: (done: (result: unknown) => unknown) => Promise.resolve({ data: null, error: fail === table && query.wrote ? { message: 'no' } : null }).then(done),
       maybeSingle: async () => ({ data: reads[table], error: null }),
       upsert: (rows: Array<Record<string, any>>, options: unknown) => {
         assert.deepEqual(options, { onConflict: 'client_id,kind,record_id,revision', ignoreDuplicates: true });
         written.push({ table, rows });
+        query.wrote = true;
         return query;
       },
       update: (row: Record<string, any>) => {
@@ -1620,6 +1623,104 @@ test('MOVEIN: tables that are still missing are said in plain words, and nobody 
   const other = newDatabase('42501');
   assert.equal((await callA(other.h, MOVE_CHECK)).res.status, 500);
   assert.deepEqual(other.opened, [], 'another fault does not wake the engine');
+});
+
+test('MOVEBACK: the box takes the app\'s file, hands it back to end the app\'s writing, and may move in again later', async () => {
+  const h = makeHarness();
+  let asked = 0;
+  const transfer = (direction: 'import' | 'export', move_file: MoveFile | null, run_id = 'none') =>
+    callA(h, { version: 1, call: 'transfer_campaign', request_key: `req_back_${(asked += 1)}`, door: 'chat', direction, run_id, move_file });
+  assert.equal((await transfer('import', buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_1')]), 'run_1')).res.status, 200);
+  h.store.seedCampaign(COMPANY_A, campaignRecord(COMPANY_A, 'run_1', 2));
+  h.store.seedCampaign(COMPANY_A, campaignRecord(COMPANY_A, 'run_2'));
+
+  const offered = await transfer('export', null);
+  assert.deepEqual([offered.res.status, offered.json?.stays], [200, { pages: 0, quizzes: 0 }]);
+  const file = moveFileSchema.parse(offered.json?.move_file);
+  assert.deepEqual([file.from, file.to, file.campaigns.map((c) => [c.run_id, c.revision])], ['app', 'box', [['run_1', 2], ['run_2', 1]]]);
+
+  // The app still writes: a change after the file was made keeps the company in the app.
+  h.store.seedCampaign(COMPANY_A, campaignRecord(COMPANY_A, 'run_2', 2));
+  const late = await transfer('import', file, 'run_1');
+  assert.deepEqual([late.res.status, late.json?.refusal, late.json?.message], [409, 'door_move_back_refused', CAMPAIGNS_CHANGED_WORDS]);
+  const fresh = moveFileSchema.parse((await transfer('export', null)).json?.move_file);
+
+  // So does work that is queued or running; another company's work does not count.
+  await createJob(h.jobs, { company_id: COMPANY_B, kind: 'turn', request_key: 'other', chat_id: 'chat_b', payload: {} }, new Date(T0));
+  const { job } = await createJob(h.jobs, { company_id: COMPANY_A, kind: 'turn', request_key: 'mine', chat_id: 'chat_a', payload: {} }, new Date(T0));
+  assert.equal((await transfer('import', fresh, 'run_1')).json?.message, STILL_WORKING_WORDS);
+  await h.jobs.transition(job.job_id, { company_id: COMPANY_A, state: 'queued', attempts: job.attempts }, { state: 'stopped', updated_at: iso(T0) });
+
+  for (let time = 0; time < 2; time += 1) {
+    const given = await transfer('import', fresh, 'run_1');
+    assert.deepEqual([given.res.status, given.json?.campaign_count], [200, 2], 'the same answer when the first one was lost');
+  }
+  assert.equal(await h.store.importedMove(COMPANY_A), `back:${fresh.digest}`);
+
+  // Back on its box the campaign went on; an older copy than the app's own is still refused.
+  const old = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_1'), campaignRecord(COMPANY_A, 'run_2', 2)]);
+  assert.equal((await transfer('import', old, 'run_1')).json?.refusal, 'door_campaign_differs');
+  const again = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_1', 5), campaignRecord(COMPANY_A, 'run_2', 2)]);
+  assert.equal((await transfer('import', again, 'run_1')).res.status, 200);
+  assert.deepEqual((await h.store.exportCampaigns(COMPANY_A)).map((c) => c.revision), [5, 2]);
+  assert.equal(await h.store.importedMove(COMPANY_A), again.digest);
+});
+
+test('MOVEBACK: the company is switched off only after the engine gave the campaigns up, and comes in again above its old stamps', async () => {
+  const file = buildMove('app', 'box', COMPANY_A, [campaignRecord(COMPANY_A, 'run_1')]);
+  const company: Record<string, unknown> = {};
+  const stamps = [
+    { record_id: 'run_1', revision: 1 }, { record_id: 'company:all-campaigns', revision: 1 }, { record_id: 'run_1', revision: 3 },
+  ];
+  const stored: Array<Record<string, any>> = [];
+  const from = () => {
+    const query: any = {
+      then: (done: (result: unknown) => unknown) => Promise.resolve({ data: stamps, error: null }).then(done),
+      maybeSingle: async () => ({ data: { seq: 9 }, error: null }),
+      update: (row: Record<string, unknown>) => (Object.assign(company, row), query),
+      upsert: (rows: Array<Record<string, any>>) => (stored.push(...rows), query),
+    };
+    for (const name of ['select', 'order', 'limit', 'eq']) query[name] = () => query;
+    return query;
+  };
+  let engine: () => unknown = () => ({ state: 'refused', message: 'Campaign run_1 has a job running.' });
+  const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient, undefined, async (companyId, given) => {
+    assert.deepEqual([companyId, given], [COMPANY_A, file]);
+    return engine();
+  });
+  assert.equal(await store.handBack(COMPANY_A, file), 'Campaign run_1 has a job running.');
+  for (const broken of [() => ({}), () => { throw new Error('no engine'); }]) {
+    engine = broken;
+    await assert.rejects(store.handBack(COMPANY_A, file), { message: ENGINE_NOT_ANSWERING_WORDS });
+  }
+  assert.deepEqual(company, {});
+  engine = () => ({ state: 'done' });
+  assert.equal(await store.handBack(COMPANY_A, file), null);
+  assert.deepEqual(company, { app_on: false, campaigns_moved_at: null, campaigns_move_digest: `back:${file.digest}` });
+
+  const again = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_1', 2)]);
+  await store.importCampaigns(COMPANY_A, again, iso(T0));
+  assert.deepEqual(
+    stored.map((row) => [row.kind, row.record_id, row.run_id, row.revision, JSON.parse(row.text).revision]),
+    [
+      ['campaign', 'run_1', 'run_1', 1, 1], ['campaign', 'run_1', 'run_1', 2, 2],
+      ['campaign_move', 'run_1', 'run_1', 4, 4], ['campaign_move', 'company:all-campaigns', null, 2, 2],
+    ],
+  );
+  stored.length = 0;
+  await store.importCampaigns(COMPANY_A, buildMove('box', 'app', COMPANY_A, []), iso(T0));
+  assert.deepEqual(stored.map((row) => row.record_id), ['company:all-campaigns'], 'a company with no campaign may start one again');
+});
+
+test('MOVEBACK: a command handed over from the box opens its chat on the campaign it names', async () => {
+  const h = makeHarness();
+  for (const runId of ['run_1', 'run_1:x']) h.store.seedCampaign(COMPANY_A, campaignRecord(COMPANY_A, runId));
+  h.store.seedCampaign(COMPANY_B, campaignRecord(COMPANY_B, 'run_other'));
+  for (const [ref, runs] of [['run_1', ['run_1']], ['run_1:x:solo:A', ['run_1:x']], ['run_other', []], [null, []]] as const) {
+    const r = await callA(h, { version: 1, call: 'start_chat', request_key: `req_${ref}`, door: 'chat', chat_id: null, words: 'stop', page_ref: ref });
+    assert.equal(r.res.status, 200);
+    assert.deepEqual(await h.store.listChatRunIds(COMPANY_A, String(r.json?.chat_id)), runs, String(ref));
+  }
 });
 
 // ---------------------------------------------------------------------------

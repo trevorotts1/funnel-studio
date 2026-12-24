@@ -103,7 +103,21 @@ move: when the box also holds pages or quizzes the command says so and stops,
 unless `--campaigns-only` is added.
 Supabase is then the one authority for that company's campaigns; the box's
 engine hands every command to the app's cloud door (F115). Running the move a
-second time changes nothing; the move can be reversed the same way.
+second time changes nothing.
+
+**Back to the box.** The same command with `--back`, on the client's box:
+
+```
+python3 -m ufa.campaign.commands.run move --client <the company id Command Center uses> --back
+```
+
+The box takes the app's move file and stores it, the app's engine stamps the
+campaigns moved to the box, and only then does the box write them again. The app
+switches itself off for the company, and `/admin` shows "Campaigns not moved yet"
+until it is moved in again. A campaign that changes meanwhile, or work that is
+queued or running, stops it: the app goes on writing. If the line breaks, run the
+same command again. Pages and quizzes made in the app stay there, and the command
+says so first.
 
 **Off again.** Switching back to the box is the same move in the other
 direction (export from the app, import on the box, stamp both sides). Freezing
@@ -429,4 +443,4 @@ settled.
    runs the move from start to finish and `/admin` checks that it was done. The
    pages, quizzes and files a campaign made on the box stay there, because the
    move file of `docs/CONTRACT.md` has no place for them; the command stops and
-   says so. There is no command yet that moves a company back to its box.
+   says so. The way back (`--back`) is the same.
