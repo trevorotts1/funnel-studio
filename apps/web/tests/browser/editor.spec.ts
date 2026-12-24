@@ -47,7 +47,9 @@ async function openEditor(page: Page, base: string) {
       if (command.action === 'page.block_map') {
         return route.fulfill({ json: { state: 'done', message: 'Done.', details: { page: PAGE_REF, revision: 1, blocks: BLOCKS } } });
       }
-      if (!command.action.startsWith('page.list') && !command.action.includes('version')) commands.push(command);
+      // the agent box reads which tools are linked when it opens (F74); a read is not something sent
+      const read = command.action === 'design.link_state' || command.action.startsWith('page.list') || command.action.includes('version');
+      if (!read) commands.push(command);
       return route.fulfill({ json: { state: 'refused', message: 'Not in this check.' } });
     }
     if (pathname.startsWith('/api/chats') && body) {
