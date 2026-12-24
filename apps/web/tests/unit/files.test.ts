@@ -24,6 +24,8 @@ import {
   TOO_LARGE_LINE,
   TYPE_REFUSED_LINE,
   createFileLink,
+  getFilesDeps,
+  getPreviewDeps,
   isSafeId,
   makeFilesHandlers,
   makePreviewHandler,
@@ -809,4 +811,33 @@ test('SEEIT: the engine\'s records are asked for by company, and a row of anothe
   ]);
   rows = [row(COMPANY_B)];
   assert.equal(await engine.record(COMPANY_A, 'page_revision', 'run_1:solo:A', 3), null);
+});
+
+test('SEEIT: the real files and preview routes are given the engine reader, on the company-files bucket and the engine schema', async () => {
+  const saved = { fetch: globalThis.fetch, url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  const asked: string[] = [];
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://supabase.example.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'standin-server-value';
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input as RequestInfo, init);
+    const path = new URL(request.url).pathname;
+    asked.push(`${request.method} ${path} ${request.headers.get('accept-profile') ?? ''}`.trim());
+    if (path.startsWith('/rest/')) return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const picture = `companies/${COMPANY_A}/runs/run_1/solo/A/r3-390.png`;
+    for (const deps of [getFilesDeps(), getPreviewDeps()]) {
+      assert.deepEqual(await deps?.engine?.file(picture), new Uint8Array([1, 2, 3]));
+      assert.equal(await deps?.engine?.record(COMPANY_A, 'page_revision', 'run_1:solo:A', 3), null);
+    }
+    const wanted = [`GET /storage/v1/object/company-files/${picture}`, 'GET /rest/v1/records ufa'];
+    assert.deepEqual(asked, [...wanted, ...wanted]);
+  } finally {
+    globalThis.fetch = saved.fetch;
+    for (const [name, value] of [['NEXT_PUBLIC_SUPABASE_URL', saved.url], ['SUPABASE_SERVICE_ROLE_KEY', saved.key]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
