@@ -1,0 +1,48 @@
+{
+  "name": "funnel-studio-web",
+  "version": "0.0.0",
+  "private": true,
+  "engines": {
+    "node": "^22.19.0 || >=24"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node --import tsx --test --test-timeout=120000 tests/unit/*.test.ts"
+  },
+  "postcss": {
+    "plugins": {
+      "tailwindcss": {},
+      "autoprefixer": {}
+    }
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.121.0",
+    "@vercel/sandbox": "^5.4.1",
+    "@xyflow/react": "13.1.0",
+    "framer-motion": "^12.43.0",
+    "lucide-react": "^0.577.0",
+    "next": "16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-grid-layout": "3.1.0",
+    "react-markdown": "^9.1.0",
+    "recharts": "^3.11.3",
+    "tailwindcss": "^3.4.19",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.1",
+    "@types/node": "^20.19.43",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.35",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

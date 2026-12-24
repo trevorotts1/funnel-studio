@@ -1,0 +1,13 @@
+{
+  "page": "run-a:solo:A",
+  "revision": 3,
+  "blocks": [
+    { "block_id": "block_section_1", "kind": "section", "parent_id": null, "start": 0, "end": 420 },
+    { "block_id": "block_heading_1", "kind": "heading", "parent_id": "block_section_1", "start": 14, "end": 60 },
+    { "block_id": "block_text_1", "kind": "text", "parent_id": "block_section_1", "start": 70, "end": 150 },
+    { "block_id": "block_list_item_1", "kind": "list_item", "parent_id": "block_section_1", "start": 160, "end": 220 },
+    { "block_id": "block_picture_1", "kind": "picture", "parent_id": "block_section_1", "start": 230, "end": 320 },
+    { "block_id": "block_button_1", "kind": "button", "parent_id": "block_section_1", "start": 330, "end": 380 },
+    { "block_id": "block_form_1", "kind": "form", "parent_id": "block_section_1", "start": 390, "end": 415 }
+  ]
+}

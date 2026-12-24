@@ -1,0 +1,13 @@
+{
+  "target": { "target_kind": "quiz", "target_id": "quiz_demo_1" },
+  "boxes": [
+    { "box_id": "box_step_1", "box_number": 1, "box_name": "Question one", "picture_ref": "media_demo_1", "state": "ready" },
+    { "box_id": "box_step_2", "box_number": 2, "box_name": "Question two", "picture_ref": null, "state": "draft" },
+    { "box_id": "box_end", "box_number": 3, "box_name": "Audience page: solo owners", "picture_ref": null, "state": "ready" }
+  ],
+  "connections": [
+    { "from_box_id": "box_step_1", "to_box_id": "box_step_2", "label": "Answer: Yes" },
+    { "from_box_id": "box_step_1", "to_box_id": "box_end", "label": "Answer: Not yet" },
+    { "from_box_id": "box_step_2", "to_box_id": "box_end", "label": "Always" }
+  ]
+}

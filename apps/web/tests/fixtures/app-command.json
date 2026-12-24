@@ -1,0 +1,10 @@
+{
+  "name": "page.set_style",
+  "input": {
+    "page": "run-a:solo:A",
+    "revision": 3,
+    "block_id": "block_picture_1",
+    "property": "corner",
+    "value": 12
+  }
+}

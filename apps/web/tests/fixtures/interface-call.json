@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "call": "start_chat",
+  "request_key": "request_demo_1",
+  "door": "chat",
+  "chat_id": null,
+  "words": "Make me a page for the evening class.",
+  "page_ref": null
+}
