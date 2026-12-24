@@ -240,7 +240,7 @@ class Engine(unittest.TestCase):
         host = self.command.make_dispatcher(company_id=self.company).host
         body = json.loads(json.dumps(tables.examples()["shapes"]["page_revision"]))
         body.update(page_key="solo", version="A", html_file=host.keep_file(self.company, run_id, "solo/A/r1.html", PAGE.encode()),
-                    paste_ready_file="solo/A/r1-paste.html", undo_point=None)
+                    paste_ready_file=host.keep_file(self.company, run_id, "solo/A/r1-paste.html", PAGE.encode()), undo_point=None)
         self.store.put("page_revision", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id,
             kind="page_revision", record_id=f"{run_id}:solo:A", revision=1, body=body))
