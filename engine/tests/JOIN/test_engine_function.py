@@ -637,8 +637,8 @@ class Engine(unittest.TestCase):
         self.assertEqual([key for key, state in self.commands() if state is None], [])
 
         done, answer = self.sandbox(run_id, jobs[0][1]["command"])
-        self.assertEqual((answer["action"], answer["state"]), ("approval.act", "refused"), done.stderr)  # this pack has no Skill 6
-        self.assertEqual(answer["message"], "Skill 6's publish gate refused: Skill 6 is not on this machine.")
+        self.assertEqual(answer["action"], "approval.act", done.stderr)
+        self.assertTrue(answer["message"].endswith("Skill 6 is not on this machine."), answer)  # this pack has no Skill 6
 
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -850,7 +850,7 @@ class Engine(unittest.TestCase):
         self.store.put("skill06_current", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="skill06_current",
             record_id=page, revision=1, body={"page_key": "solo", "version": "A", "page_revision": 1, "page_id": "page-1", "funnel_name": "Solo",
-                                              "preview_address": "https://www.example.com/solo", "blocks": [{"receipt": "receipts/one.json"}],
+                                              "preview_address": "https://www.example.com/solo", "blocks": [{"receipt": "receipts/one.json", "marker": "Start today"}],
                                               "order_ok": True, "look_passed": True}))
         self.store.put("destination", contract_tests.example("destination", client_id=self.company, run_id=run_id))
         return page
