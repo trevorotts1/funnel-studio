@@ -21,7 +21,8 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from engine.host.compose import EngineHost  # noqa: E402
-from engine.host.models import sight  # noqa: E402
+from engine.host.models import sight, wire  # noqa: E402
+from engine.host.pageworker import look  # noqa: E402
 
 ARCHIVE = os.environ.get("UFA_PACK_ARCHIVE")
 NO_SIGHT = "no model here can see pictures"
@@ -72,6 +73,20 @@ class Look(unittest.TestCase):
         self.assertNotIn(answer["exit_code"], (0, 1), "the engine reads 0 and 1 as a look that was taken")
         self.assertTrue(answer["output"].startswith(NO_SIGHT), answer)
         self.assertEqual(list(self.look.iterdir()), [])
+
+    def test_the_look_has_the_writers_room_and_time_and_less_where_a_model_allows_less(self):
+        rooms, post = [], wire._post_json
+
+        def allows_64000(url, headers, body, timeout):
+            rooms.append((body["max_tokens"], timeout))
+            if body["max_tokens"] > 64000:  # as Claude Haiku 4.5 and Opus 4.5 answer
+                raise wire._BadRequest()
+            return post(url, headers, body, timeout)
+
+        _, connection, model = look._connected()
+        with mock.patch.object(wire, "_post_json", allows_64000):
+            self.assertEqual(look._ask(connection, model, [{"type": "text", "text": "Look."}]), "I see words but no picture.")
+        self.assertEqual(rooms, [(65536, 300), (32768, 300)])
 
     @unittest.skipUnless(ARCHIVE and importlib.util.find_spec("PIL"), "needs the pinned pack and Pillow")
     def test_a_model_that_sees_takes_both_looks_with_the_real_skill_71(self):

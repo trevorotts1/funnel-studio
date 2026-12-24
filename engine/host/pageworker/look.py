@@ -31,7 +31,7 @@ from .worker import ItemFailed, _json_answer
 CONNECTION = "UFA_LOOK_CONNECTION"
 STAGE_FLAGS = {"responsive-html": [], "look-only": ["--look-only"], "ghl-install-test": ["--live"]}
 LONGEST_SIDE = 2000  # providers refuse a larger picture when many are sent; the packet's parts show the detail
-TIMEOUT = 180
+TIMEOUT = 300  # the writer's, as compose.py gives it; Skill 71 ends the whole session after 900 seconds
 ASK = (
     "You are the independent reviewer of a built web page. Look at every picture, then score every line in lines_to_score "
     "from 0 to 10 against standard.lines. Score only what you see. Give each score a note of 40 characters or more that says "
@@ -76,7 +76,8 @@ def _picture(path: Path) -> dict:
 
 
 def _ask(connection: Mapping[str, Any], model: str, content: List[dict]) -> str:
-    return wire.complete_turn(connection, model, [{"role": "user", "content": content}], (), timeout=TIMEOUT, max_tokens=16384)["text"]
+    # A model that thinks was cut off at 16,384 in 8 of 10 answers; one that allows less is asked again with less (wire.py).
+    return wire.complete_turn(connection, model, [{"role": "user", "content": content}], (), timeout=TIMEOUT, max_tokens=65536)["text"]
 
 
 def review(run_dir: Path, stage: str, scripts: Path) -> None:
