@@ -189,10 +189,24 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       port: auth,
       env: { WALK_PG_DSN: `postgresql://postgres@${HOST}:${pg}/postgres`, WALK_JWT_SECRET: jwtKey },
     });
+    // The company files: kept and handed back, for the server's own key only.
+    const files = new Map<string, Buffer>();
+    const fileStore = async (req: IncomingMessage, res: ServerResponse, path: string) => {
+      const parts: Buffer[] = [];
+      for await (const part of req) parts.push(part);
+      if (req.headers.authorization !== `Bearer ${serviceKey}`) return void res.writeHead(403).end();
+      if (req.method === 'POST') {
+        files.set(path, Buffer.concat(parts));
+        return void res.writeHead(200).end('{}');
+      }
+      const kept = files.get(path);
+      res.writeHead(kept ? 200 : 404).end(kept);
+    };
     await listen(
       createHttps(tls, (req, res) => {
         const url = req.url ?? '/';
         if (url.startsWith('/rest/v1/')) pass(req, res, rest, url.slice('/rest/v1'.length));
+        else if (url.startsWith('/storage/v1/object/company-files/')) void fileStore(req, res, url);
         else if (url.startsWith('/auth/v1/')) pass(req, res, auth, url.slice('/auth/v1'.length));
         else pass(req, res, null);
       }),
