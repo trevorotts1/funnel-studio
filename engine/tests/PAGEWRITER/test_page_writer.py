@@ -150,6 +150,10 @@ class PageWriter(unittest.TestCase):
         self.assertEqual(brand["logo_only_colors"], {"black": "#3B2A1E", "white": "#FFFFFF"}, "the logo's colors are the client's answer")
         self.assertNotIn("composition_cues", brand, "no approved layout is shut out")
         page = (self.folder / "responsive-html/index.html").read_text()
+        self.assertEqual(brand["palette_roles"], {"primary": "#3B2A1E", "background": ["#FFFFFF"], "text": "#3B2A1E"})
+        self.assertIn("--sl-color-accent: #3B2A1E", page)
+        for invented in page_author.INTAKE_COLOURS:
+            self.assertNotIn(invented, (json.dumps(brand) + page).upper())
         self.assertRegex(page, r'<section data-treatment="band-light-field"[^>]*>\s*<div class="sl-offer-head[^>]*>\s*<div class="[^"]* sl-field-drawn"')
         self.assertEqual(self.build()[1], [], "the same page asked again writes nothing again")
         self.answers(offer_name="Evening Bread Class", audience="Grandparents who bake with children")
@@ -203,6 +207,19 @@ class PageWriter(unittest.TestCase):
         self.answers(logo_colors="the usual ones")
         self.assertIn("I need the colors of your logo before this page can be made", self.build()[0])
         self.assertEqual(self.asked, [])
+
+    def test_one_logo_colour_stops_the_page_and_asks_for_one_more(self):
+        self.answers(logo_colors="#3B2A1E")
+        self.assertIn("What is one more color of your logo?", self.build()[0])
+        self.assertEqual(self.asked, [])
+
+    def test_the_brands_colours_come_before_the_logos(self):
+        self.answers(brand_colors="primary #7A1F3D, background #F5F0E8, text #1B2A4A")
+        self.assertTrue(self.build()[0].startswith("Skill 71's page checks refused"))
+        page = (self.folder / "responsive-html/index.html").read_text()
+        for one in ("accent: #7A1F3D", "ground-dark: #1B2A4A", "ground-light: #F5F0E8"):
+            self.assertIn(f"--sl-color-{one};", page)
+        self.assertNotIn("#7A1F3D", json.dumps(self.asked), "no sentence is made from a color code")
 
     def test_the_brands_own_fonts_are_used_and_one_nobody_has_stops_the_page(self):
         self.answers(fonts="Playfair Display and Nobodys Face")

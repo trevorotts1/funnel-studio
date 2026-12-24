@@ -22,13 +22,21 @@ import page_author  # noqa: E402
 import test_real_publish as real  # noqa: E402
 
 join, MODEL, LIBRARY = real.join, "model.example.test", "storage.googleapis.com"
+DESK = "86-ultimate-funnel-ai/ufa/adapters/skill71/desk.py"
 
 
-def ready():
-    if not real.ready():
-        return False
+def writes_pages():
     with tarfile.open(join.ARCHIVE) as pack:
-        return "86-ultimate-funnel-ai/ufa/adapters/skill71/desk.py" in pack.getnames()
+        return DESK in pack.getnames()
+
+
+@unittest.skipUnless(join.ARCHIVE, "needs a pack (UFA_PACK_ARCHIVE)")
+class EnginePack(unittest.TestCase):
+    """Not skipped where the rest of this file is: an engine that writes no page may never look like a green check."""
+
+    def test_the_engine_pack_writes_pages(self):
+        self.assertTrue(writes_pages(), f"no client would get a page: the engine pack has no {DESK}. Move engine/pin.json to an onboarding "
+                                        "commit that has it")
 
 
 class Outside(real.Played):
@@ -47,7 +55,7 @@ class Outside(real.Played):
         self.say(page_author.completion(page_author.answer(messages, self.test.image / "pack")))
 
 
-@unittest.skipUnless(ready(), "needs what engine/tests/REALPUBLISH needs, and a pack whose engine writes pages")
+@unittest.skipUnless(real.ready() and writes_pages(), "needs what engine/tests/REALPUBLISH needs, and a pack whose engine writes pages")
 class ClientPage(real.RealPublish):
     MORE = (MODEL, LIBRARY, *page_author.FONTS)
     locals().update({name: None for name in dir(real.RealPublish) if name.startswith("test_")})  # its helpers, not its tests
@@ -159,6 +167,9 @@ class ClientPage(real.RealPublish):
             for one in (words, said["business_name"], said["offer_name"], said["checkout_url"], "msgsndr/location-a/media/bread", "msgsndr/location-a/media/logo"):
                 self.assertIn(one, html)
             self.assertNotIn(said["price"], html, "Skill 71 keeps the price on the checkout page")
+            self.assertIn("--sl-color-accent: #3B2A1E", html, "the page is painted in the colors of the client's logo")
+            for invented in page_author.INTAKE_COLOURS:
+                self.assertNotIn(invented, html.upper(), "a color the client never gave")
         self.assertEqual([page["name"] for page in self.state["pages"].values()], ["Bread class A", "Bread class B"])
         self.assertEqual(self.store.find(self.company, "skill06_publish"), [])
 

@@ -28,6 +28,8 @@ ANSWERS = {
     "funnel_shape": "One offer", "logo_colors": "#3B2A1E and #FFFFFF", "design_style": "A", "price": "$97", "checkout_url": "https://pay.example.com/bread",
     "checkout_price": "$97", "page_pictures": "\n".join(
         f"https://storage.googleapis.com/msgsndr/{{location}}/media/bread{n}.png Bread on the table, picture {n}" for n in range(1, 13))}
+# the palette Skill 71's intake falls back to when a client gives no color: never on a client's page
+INTAKE_COLOURS = ("#3D5A6C", "#8FA3AF", "#E07A5F", "#1F2933", "#1A1A1A")
 
 TITLE, CLOSING = "{offer_name} by {business_name}", "Your own bread can be on the table this week."
 # section: headline, body, button, short line under it
