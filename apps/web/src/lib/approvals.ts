@@ -442,6 +442,9 @@ export function approvalActionRequestKey(approvalId: string): string {
 export function decidedTurnState(state: Record<string, unknown>, approval: ApprovalRecord): Record<string, unknown> {
   const action = approval.request.action;
   const answer = (left: unknown) => {
+    if (approval.status === 'expired') {
+      return `The owner did not answer in time, so the request for ${action} ran out. It is not approved and nothing was done. It needs a new request if the owner still wants it.`;
+    }
     if (approval.status !== 'approved') return `The owner asked for changes to ${action}. It is not approved.`;
     return Array.isArray(left) && left.length > 0
       ? `The owner said yes to ${action}. Nothing is started yet: this is your work. Send ${action} now with all its inputs (the yes does not say ${left.join(', ')}). Your command carries this yes, and the yes works once.`
@@ -488,8 +491,8 @@ export class SupabaseApprovalTurnStates implements ApprovalTurnStates {
 }
 
 // A yes queues one durable job per approval id that carries the action out.
-// Both answers put the turn that asked back in the keeper's queue, so the agent
-// hears them and the chat is not left waiting.
+// Both answers, and a request that ran out, put the turn that asked back in the
+// keeper's queue, so the agent hears it and the chat is not left waiting.
 export function makeApprovalActionRunner(
   jobs: JobStore,
   turns: ApprovalTurnStates,
@@ -904,6 +907,17 @@ function approvalFromRow(row: ApprovalDbRow, companyId: string): ApprovalRecord 
   return parsed.data;
 }
 
+// One company's row that cannot be read holds up no other company.
+function readableApprovals(data: unknown): ApprovalRecord[] {
+  return (Array.isArray(data) ? (data as ApprovalDbRow[]) : []).flatMap((row) => {
+    try {
+      return [approvalFromRow(row, String(row.company_id))];
+    } catch {
+      return [];
+    }
+  });
+}
+
 function isUniqueViolation(error: { code?: unknown; message?: unknown } | null): boolean {
   return error?.code === '23505' || /duplicate key/i.test(String(error?.message ?? ''));
 }
@@ -1022,6 +1036,40 @@ export class SupabaseApprovalsStore implements ApprovalsStore {
     const existing = await this.get(companyId, approvalId);
     return { updated: null, existing };
   }
+
+  // For the keeper, over all companies. A stored time is always YYYY-MM-DDTHH:MM:SSZ, so the text sorts as the time.
+  async listRunOut(at: Date): Promise<ApprovalRecord[]> {
+    const { data, error } = await this.client
+      .from('approvals')
+      .select('*')
+      .eq('status', 'pending')
+      .lte('request->>expires_at', isoSeconds(at.getTime()));
+    if (error) throw new Error('the approvals that ran out could not be read');
+    return readableApprovals(data);
+  }
+
+  // The yeses that may still be acted on, newest first.
+  // shortcut: one answer of the database (1,000 rows); read every page if that many yeses are ever open at once.
+  async listOpenYeses(at: Date): Promise<ApprovalRecord[]> {
+    const { data, error } = await this.client
+      .from('approvals')
+      .select('*')
+      .eq('status', 'approved')
+      .gt('request->>expires_at', isoSeconds(at.getTime()))
+      .order('decided_at', { ascending: false });
+    if (error) throw new Error('the open yeses could not be read');
+    return readableApprovals(data);
+  }
+
+  async expire(companyId: string, approvalId: string): Promise<void> {
+    const { error } = await this.client
+      .from('approvals')
+      .update({ status: 'expired' })
+      .eq('company_id', companyId)
+      .eq('approval_id', approvalId)
+      .eq('status', 'pending');
+    if (error) throw new Error('an approval that ran out could not be closed');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,8 +1172,8 @@ export async function decideApproval(input: {
     await recordApprovalEvent(eventWriter, first);
     return { approval: first, replayed: true, action_ran: false };
   };
-  if (record.status !== 'pending') return replay(record);
-  if (Date.parse(record.request.expires_at) <= nowMs) {
+  if (record.status !== 'pending' && record.status !== 'expired') return replay(record);
+  if (record.status === 'expired' || Date.parse(record.request.expires_at) <= nowMs) {
     throw new ApprovalsError('approval_expired', 409, 'This approval has run out.');
   }
   if (input.decision === 'approved' && !runner) {
