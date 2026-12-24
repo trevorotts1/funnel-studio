@@ -23,6 +23,9 @@ from pathlib import Path
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "engine/tests/F95"))
+import job_login  # noqa: E402
+
 DSN, ADMIN = os.environ.get("UFA_CLOUD_TEST_DSN"), os.environ.get("UFA_CLOUD_TEST_ADMIN_DSN")
 ARCHIVE = os.environ.get("UFA_PACK_ARCHIVE")
 SECRET = "engine-function-test"
@@ -376,9 +379,15 @@ class Engine(unittest.TestCase):
                     (Path(folder) / path).parent.mkdir(parents=True, exist_ok=True)
                     (Path(folder) / path).write_bytes(content)
             engine = self.root / "apps/web/api/_engine"
+            # As the keeper does it: the job runs, and the sandbox holds that job's own login, never the shared worker.
+            job_id = self.sql("UPDATE public.jobs SET state = 'running', attempts = 1 WHERE company_id = %s AND kind = 'heavy' AND id = "
+                              "(SELECT id FROM public.jobs WHERE company_id = %s AND kind = 'heavy' ORDER BY created_at LIMIT 1) RETURNING id",
+                              self.company, self.company)[0][0]
+            login = job_login.open_login(ADMIN, job_id)
+            self.addCleanup(self.sql, "SELECT public.app_close_job_logins(%s)", login.name)
             done = subprocess.run([sys.executable, *argv[1:]], cwd=folder, capture_output=True, text=True, timeout=120, env={
                 **os.environ, "PYTHONPATH": os.pathsep.join([str(engine), os.environ.get("PYTHONPATH", "")]),
-                "UFA_PACK_ROOT": str(engine / "pack")})
+                "UFA_PACK_ROOT": str(engine / "pack"), "UFA_WORKER_DB_URL": login.dsn})
         return done, json.loads(done.stdout)
 
     def test_records_and_emit(self):

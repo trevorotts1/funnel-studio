@@ -1,5 +1,5 @@
 import { createSupabaseJobStore, currentJobRunner, type JobStore } from '../../../lib/jobs';
-import { createProductionJobRunner, wakeWaitingJobs } from '../../../lib/job-runner';
+import { closeJobLogins, createProductionJobRunner, wakeWaitingJobs } from '../../../lib/job-runner';
 import { createDailyCapsResolver } from '../../../lib/limits';
 import { createKeeperHandler, isVercelScheduler } from './route-factory';
 
@@ -39,6 +39,7 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return Response.json({ error: 'keeper is not configured' }, { status: 503 });
   }
+  await closeJobLogins().catch(() => undefined); // logins a keeper that was cut off left behind
   await wakeWaitingJobs({ jobs: store }).catch(() => undefined); // queued work starts even when this read fails
   return createKeeperHandler({ store, runner, killSwitch, dailyCaps: createDailyCapsResolver() }, { schedulerToken: token })(request);
 }
