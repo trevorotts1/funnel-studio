@@ -324,7 +324,10 @@ class RealPublish(join.Engine):
     def test_two_versions_go_in_and_skill_6s_publish_gate_reads_the_owners_yes(self):
         run_id = self.start()
         from ufa.core.contracts import contract_tests
-        self.store.put("destination", contract_tests.example("destination", client_id=self.company, run_id=run_id))
+        destination = contract_tests.example("destination", client_id=self.company, run_id=run_id)
+        for version in (v for p in destination["pages"] for v in p["versions"]):
+            version["page_id"] = None  # no install writes it: the yes must find the page by what Skill 6 made
+        self.store.put("destination", destination)
         a = self.install(run_id, "A")
         b = self.install(run_id, "B", funnel_id=a["funnel_id"])
         self.assertEqual([p["name"] for p in self.state["pages"].values()], ["Solo A", "Solo B"])
