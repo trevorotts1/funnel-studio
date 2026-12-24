@@ -127,6 +127,7 @@ type Client = { box: Box; company: string; name: string; code: string; page: Pag
 test('WALK: one client from start to finish', async (t) => {
   const stack: Stack = await startStack(replyAsModel);
   let browser = null as Browser | null;
+  const calls: string[] = [];
   const clients: Client[] = stack.boxes.map((box, index) => ({ box, name: `Walk Bakery ${index + 1}`, refused: [] }) as unknown as Client);
   const [a, b] = clients;
 
@@ -143,7 +144,7 @@ test('WALK: one client from start to finish', async (t) => {
   const visibleText = (client: Client) => client.frame.locator('body').innerText();
   const shows = (client: Client, words: string, ms = 30_000) =>
     client.frame.getByText(words, { exact: false }).last().waitFor({ state: 'visible', timeout: ms }).catch(async () => {
-      assert.fail(`"${words}" is not on the screen.\nRefused: ${client.refused.slice(-6).join(' | ')}\nScreen: ${(await visibleText(client)).slice(-900)}`);
+      assert.fail(`"${words}" is not on the screen.\nRefused: ${client.refused.slice(-6).join(' | ')}\nScreen: ${(await visibleText(client)).slice(-6000)}\nCALLS ${new Date().toISOString()}\n${calls.slice(-25).join('\n')}\nDB ${JSON.stringify(stack.rows(`select seq, event_id, kind, left(text, 700) as text from ufa.events where client_id = '${client.company}' order by seq desc limit 3`), null, 1)}`);
     });
   const openMenu = async (client: Client, label: string) => {
     const entry = NAV_ENTRIES.find((known) => known.label === label);
@@ -210,6 +211,13 @@ test('WALK: one client from start to finish', async (t) => {
         client.refused.push(`${response.request().method()} ${url.pathname} ${response.status()} ${(await response.text().catch(() => '')).slice(0, 160)}`);
       }
     });
+    client.page.on('requestfinished', async (request) => {
+      if (!request.url().includes('/api/message') && !request.url().includes('_rsc')) return;
+      const answer = await request.response(); const text = await answer?.text().catch(() => '') ?? '';
+      calls.push(`${new Date().toISOString().slice(11, 23)} ${request.method()} ${request.url().slice(-120)} ${answer?.status()} ${Math.round(request.timing().responseEnd)}ms working=${/"working":(true|false)/.exec(text)?.[1]} events=${(text.match(/"event_id"/g) ?? []).length}`);
+    });
+    client.page.on('framenavigated', (frame) => calls.push(`${new Date().toISOString().slice(11, 23)} NAV ${frame.url().slice(-120)}`));
+    client.page.on('requestfailed', (request) => calls.push(`${new Date().toISOString().slice(11, 23)} FAILED ${request.url().slice(-120)} ${request.failure()?.errorText}`));
     client.page.on('pageerror', (error) => client.refused.push(`page error: ${error.message}`));
     await client.page.goto(`${client.box.address}/walk/sign-in`);
     await client.page.goto(`${client.box.address}/funnel-studio`); // once: a box just paired opens at once
@@ -438,7 +446,7 @@ test('WALK: one client from start to finish', async (t) => {
         await openMenu(a, 'Pages');
         await a.frame.locator(`[data-row-id*="${campaign.run}:solo:${version}"] a`).first().click({ timeout: 10_000 });
         await a.frame.frameLocator('iframe[data-preview-frame]').getByText(words, { exact: false }).first().waitFor({ timeout: 30_000 }).catch(async () => {
-          assert.fail(`version ${version} is not shown at ${a.frame.url()}\nRefused: ${a.refused.join(' | ')}\nScreen: ${(await visibleText(a)).slice(-600)}`);
+          assert.fail(`version ${version} is not shown at ${a.frame.url()}\nRefused: ${a.refused.join(' | ')}\nScreen: ${(await visibleText(a)).slice(-600)}\nCALLS ${new Date().toISOString()}\n${calls.slice(-25).join('\n')}`);
         });
       }
     });
@@ -493,7 +501,13 @@ test('WALK: one client from start to finish', async (t) => {
       await say(a, PUBLISH_ASK);
       const asked = await runTurns(a);
       assert.equal(`${asked.state} ${asked.waiting_on}`, 'waiting approval', JSON.stringify(asked));
-      await shows(a, PUBLISH_PLAN);
+      const look = async (when: string) => console.log(`LOOK ${when} ${JSON.stringify({
+        cards: await a.frame.locator('[data-approval-status]').evaluateAll((all) => all.map((one) => [one.getAttribute('data-approval-status'), (one as HTMLElement).checkVisibility(), (one.textContent ?? '').slice(0, 70), one.querySelectorAll('button').length])),
+        words: await a.frame.getByText(PUBLISH_PLAN, { exact: false }).evaluateAll((all) => all.map((one) => [one.tagName, (one as HTMLElement).checkVisibility(), one.closest('details') !== null, (one.textContent ?? '').slice(0, 90)])),
+        top: (await visibleText(a)).slice(0, 900),
+      })}`);
+      for (let i = 0; i < 6; i += 1) { await look(`t+${i * 2}s`); await a.page.waitForTimeout(2_000); }
+      try { await shows(a, PUBLISH_PLAN); } finally { await look('after'); }
       const jobs = heavyJobs(a).length;
       await a.frame.getByRole('button', { name: 'Approve', exact: true }).last().click({ timeout: 10_000 });
       await until('the publish job', 60_000, async () => (await stack.runKeeper(), heavyJobs(a).length > jobs));

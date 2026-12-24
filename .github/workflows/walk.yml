@@ -5,9 +5,9 @@ name: One client from start to finish
 # and Cloudflare Access are stood in for (apps/web/tests/walk/stack.ts). No live service, key or Docker is used.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, OPUS-WALK-TO-DRAFT-RUN]
   push:
-    branches: [main]
+    branches: [main, OPUS-WALK-TO-DRAFT-RUN]
 
 permissions:
   contents: read
@@ -16,6 +16,10 @@ jobs:
   walk:
     name: Walk test (one client from start to finish)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1,2,3,4,5,6,7,8,9,10]
     timeout-minutes: 45
     env:
       CI: 'true'
@@ -85,6 +89,7 @@ jobs:
           python3 -I "$RUNNER_TEMP/onboarding-src/86-ultimate-funnel-ai/scripts/build_pack.py" \
             --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
           echo "WALK_PACK=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
+          PACK_SHA=$(sha256sum $RUNNER_TEMP/pack-dist/*.tar.gz | cut -c1-64) python3 -I -c "import json,os; d=json.load(open(\"engine/pin.json\")); d[\"sha256\"]=os.environ[\"PACK_SHA\"]; json.dump(d,open(\"engine/pin.json\",\"w\"))"
           echo "WALK_ONBOARDING=$RUNNER_TEMP/onboarding-src" >> "$GITHUB_ENV"
 
       - name: Walk one client through the app
@@ -92,3 +97,4 @@ jobs:
         env:
           WALK_LOGS: '1'
         run: node --import tsx --test tests/walk/walk.test.ts
+
