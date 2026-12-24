@@ -6,6 +6,7 @@ The signed-in rows need nothing.  The engine rows need the throwaway PostgreSQL 
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
 import shutil
@@ -732,6 +733,40 @@ class Engine(unittest.TestCase):
         StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again."]
         self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+
+    def test_a_publish_that_did_not_carry_out_its_yes_is_queued_again_when_the_agent_sends_it_again(self):
+        run_id = self.start()
+        page = self.approved_page(run_id)
+        request = self.page_plan(run_id, kind="publish", action="page.publish", object={"kind": "page", "id": page, "revision": 1})
+        approval_id = self.ask(self.engine_command(run_id, "approval.ask", {"request": request}, page, "ask-live"))["details"]["approval_id"]
+        self.sql("UPDATE public.approvals SET status = 'approved', decided_by = %s::jsonb, decided_at = now(), decided_in = 'app' "
+                 "WHERE company_id = %s AND approval_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company, approval_id)
+        inputs, count = {"page_key": "solo", "version": "A", "revision": 1, "page_id": "page-1"}, itertools.count()
+
+        def agent_sends():
+            StandInModel.script[:] = [("page__publish", inputs), "Sent."]
+            self.turn(f"turn-publish-{next(count)}", "I clicked Publish")
+            return self.heavy_jobs()
+
+        def job_is(state):
+            self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", state, self.company, self.heavy_jobs()[-1][0])
+
+        self.assertEqual(len(agent_sends()), 1)
+        for state in ("queued", "running"):  # still at work: the same job
+            job_is(state)
+            self.assertEqual(len(agent_sends()), 1, state)
+        for made, over in enumerate(("done", "failed", "stopped"), 2):  # over, and the page was not live yet
+            job_is(over)
+            jobs = agent_sends()
+            self.assertEqual(len(jobs), made, over)
+            argv = jobs[-1][1]["command"]
+            self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.publish", approval_id))
+
+        # The sandbox's own command carried the yes out: it is used, whatever the agent sends.
+        job_is("done")
+        self.sql("INSERT INTO ufa.commands (client_id, request_key, seq, run_id, digest, command_text, result_state, result_text) VALUES (%s, 'live', 900, %s, 'x', %s, "
+                 "'done', '{}')", self.company, run_id, json.dumps({"action": "page.publish", "approval_refs": [approval_id]}))
+        self.assertEqual(agent_sends(), jobs)
 
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables

@@ -29,6 +29,7 @@ import type { ModelConnectionRecord } from './connect';
 import { parseHeaderLine } from './contract';
 import { callEngine, EngineRefusal } from './engine';
 import { readEngineRecords } from './engine-records';
+import { ENGINE_SCHEMA } from './engine-store';
 import { approvalsPass, signJobPass } from './launch-approvals';
 import {
   createSupabaseJobStore,
@@ -442,6 +443,36 @@ export async function closeJobLogins(
   await database?.rpc('app_close_job_logins', { p_role: login });
 }
 
+// The company's own page domain, where the engine reads a published page back (own_page_reader in
+// engine/host/webpage.py takes it with and without www). It comes only from the account the company
+// stored for this job's campaign, never from the job or from a page's own address.
+async function ownPageHosts(client: SupabaseClient, job: JobRow): Promise<string[]> {
+  // Newest first: Supabase answers at most 1,000 rows a read.
+  const newest = (kind: string) =>
+    client
+      .schema(ENGINE_SCHEMA).from('records')
+      .select('text')
+      .eq('client_id', job.company_id)
+      .eq('kind', kind)
+      .order('revision', { ascending: false });
+  const campaign = await newest('campaign').eq('record_id', job.run_id).limit(1).maybeSingle();
+  const accounts = await newest('binding');
+  if (campaign.error || accounts.error) throw new Error("The company's own page domain could not be read.");
+  if (!campaign.data) return [];
+  const locationId = (JSON.parse(campaign.data.text) as Answer).location_id;
+  const account = (accounts.data ?? [])
+    .map((row) => JSON.parse(row.text) as Answer)
+    .find((binding) => binding.location_id === locationId);
+  const domain = words(account?.domain);
+  if (!domain) return [];
+  try {
+    const bare = domain.replace(/^www\./, '');
+    return [bare, `www.${bare}`].map(hostOfAddress);
+  } catch {
+    return []; // not a public web name: no page is read there, and the rest of the job still runs
+  }
+}
+
 function notSetUp(setting: string): JobOutcome {
   return { state: 'failed', reason: `Pages cannot be built yet: the setting ${setting} is missing or not right.` };
 }
@@ -460,6 +491,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   const appOrigin = new URL(process.env.APP_ADDRESS ?? '').origin;
 
   const connection = await chosenConnection(rt.client, job.company_id);
+  const pageHosts = await ownPageHosts(rt.client, job);
   const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
   const startedAt = rt.now().getTime();
   let login: string | null = null;
@@ -470,7 +502,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
     // start the sandbox detached if builds often outlive one keeper run.
     timeLimitSeconds,
     addresses: () => ({
-      convertAndFlow: CAF_HOSTS,
+      convertAndFlow: [...CAF_HOSTS, ...pageHosts],
       signInMint: SIGN_IN_MINT_HOSTS,
       model: connection ? [connection.address] : [],
       supabase: [rt.supabaseUrl, database.host, appOrigin], // the app's own places
