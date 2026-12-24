@@ -174,7 +174,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
     // Every public address is https, as the product demands; the certificate lives as long as this folder.
     const ca = join(dir, 'cert.pem');
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', join(dir, 'key.pem'), '-out', ca,
-      '-subj', '/CN=localhost', '-addext', 'subjectAltName=' + [`IP:${HOST}`, ...['*.example.test', '*.convertandflow.com', '*.googleapis.com', '*.gohigh' + 'level.com', '*.lead' + 'connectorhq.com'].map((name) => `DNS:${name}`)].join()], { stdio: 'ignore' });
+      '-subj', '/CN=localhost', '-addext', 'subjectAltName=' + [`IP:${HOST}`, ...['*.example.test', '*.convertandflow.com', '*.googleapis.com', '*.gstatic.com', '*.gohigh' + 'level.com', '*.lead' + 'connectorhq.com'].map((name) => `DNS:${name}`)].join()], { stdio: 'ignore' });
     const tls = { key: readFileSync(join(dir, 'key.pem')), cert: readFileSync(ca) };
 
     // Supabase's address: sign-in and data.

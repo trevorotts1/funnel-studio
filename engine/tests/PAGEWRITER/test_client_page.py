@@ -49,7 +49,7 @@ class Outside(real.Played):
 
 @unittest.skipUnless(ready(), "needs what engine/tests/REALPUBLISH needs, and a pack whose engine writes pages")
 class ClientPage(real.RealPublish):
-    MORE = (MODEL, LIBRARY)
+    MORE = (MODEL, LIBRARY, *page_author.FONTS)
     locals().update({name: None for name in dir(real.RealPublish) if name.startswith("test_")})  # its helpers, not its tests
 
     @classmethod
