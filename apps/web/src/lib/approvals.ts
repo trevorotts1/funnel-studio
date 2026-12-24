@@ -157,6 +157,9 @@ export class MemoryPublishRecordSource implements PublishRecordSource {
 // and publish records, and Skill 71's page revisions (look and pictures).
 const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision']);
 
+// The page's test and its split, as the engine keeps them (ufa/experiments/native_split).
+const SPLIT_KINDS = ['experiment', 'split_run', 'split_finish'];
+
 function storedLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const clean = value.replace(/[\r\n]+/g, ' ').trim();
@@ -184,6 +187,46 @@ function storedLookValue(receipt: Record<string, unknown> | null): 'passed' | 'r
   if (status === 'passed') return round >= 2 ? 'round 2 of 3' : 'passed';
   if (status === 'no_sight' || status === '') return 'not looked at';
   return 'blocked';
+}
+
+// The split of one page, from its one open test. A verified or restored test, or a stopped split, is over;
+// a test closed to analysis still splits visitors until split.finish stops it.
+function storedSplit(rows: readonly unknown[], locationId: string, runId: string, pageKey: string): string | null {
+  const latest = new Map<string, Record<string, unknown>>();
+  for (const raw of rows) {
+    if (!isObject(raw) || typeof raw.text !== 'string' || !SPLIT_KINDS.includes(String(raw.kind))) continue;
+    let record: unknown = null;
+    try {
+      record = JSON.parse(raw.text);
+    } catch {
+      record = null;
+    }
+    if (!isObject(record)) {
+      throw new ApprovalsError('publish_records_missing', 409, 'The stored page records could not be read.');
+    }
+    if (record.location_id !== locationId || record.run_id !== runId) continue;
+    const key = `${raw.kind}|${raw.record_id}`;
+    if (Number(record.revision) >= Number(latest.get(key)?.revision ?? 0)) latest.set(key, record);
+  }
+  const open = [...latest]
+    .filter(([key]) => key.startsWith('experiment|'))
+    .map(([, record]) => record)
+    .filter((test) => isObject(test.route) && test.route.page_key === pageKey)
+    .filter((test) => !['none', 'verified', 'restored'].includes(String(test.state)))
+    .at(-1);
+  if (!open) return null;
+  const bodyOf = (kind: string): Record<string, unknown> => {
+    const body = latest.get(`${kind}|${runId}:${open.experiment_id}`)?.body;
+    return isObject(body) ? body : {};
+  };
+  if (bodyOf('split_finish').stopped === true) return null;
+  const { control_traffic: a, variant_traffic: b } = bodyOf('split_run');
+  if (typeof a === 'number' && typeof b === 'number') {
+    return `Running now: version A gets ${a} percent, version B gets ${b} percent`;
+  }
+  return open.state === 'planned'
+    ? 'Test planned between version A and version B; it starts only with its own yes'
+    : 'A test is open on this page, but its split is not stored';
 }
 
 // Reads stored page publication records (the engine's `records` rows) and
@@ -338,7 +381,6 @@ export function publishPagesFromStoredRecords(
     }
     if (versions.length === 0) continue;
     const fromCurrent = page.versions.get('A')?.current ?? page.versions.get('B')?.current ?? {};
-    const fromRevision = page.versions.get('A')?.revisionBody ?? page.versions.get('B')?.revisionBody ?? {};
     const fromPublished = page.versions.get('A')?.published ?? page.versions.get('B')?.published ?? {};
     const seo = isObject(fromCurrent.seo) ? fromCurrent.seo : null;
     const pageName =
@@ -351,13 +393,11 @@ export function publishPagesFromStoredRecords(
     const address = addressCandidates.find(
       (value): value is string => typeof value === 'string' && httpsUrlSchema.safeParse(value).success,
     );
-    const split =
-      storedLine(fromCurrent.split) ?? storedLine(fromPublished.split) ?? storedLine(fromRevision.split);
     const parsed = storedPublishPageSchema.safeParse({
       page_id: `${runId}:${page.pageKey}`,
       page_name: pageName,
       address,
-      split,
+      split: storedSplit(rows, locationId, runId, page.pageKey),
       versions,
     });
     if (!parsed.success) {
@@ -377,7 +417,7 @@ export class SupabasePublishRecordSource implements PublishRecordSource {
       .select('client_id, kind, record_id, revision, seq, run_id, text')
       .eq('client_id', companyId)
       .eq('run_id', runId)
-      .in('kind', [...PAGE_PUBLICATION_KINDS])
+      .in('kind', [...PAGE_PUBLICATION_KINDS, ...SPLIT_KINDS])
       .order('seq', { ascending: true });
     if (error) {
       throw new ApprovalsError('publish_records_missing', 409, 'The stored page records are not available.');

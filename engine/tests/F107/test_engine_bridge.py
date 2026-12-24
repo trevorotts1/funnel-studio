@@ -404,6 +404,34 @@ class TestEngineAskWithTheEngineStore(BridgeTestCase):
         self.assertEqual(json.loads(self.stored_approvals()[0]["publish_detail"]), {"pages": [expected_page()]})
         self.assertEqual(self.store.emitted[0]["body"]["approval"]["publish_detail"], {"pages": [expected_page()]})
 
+    def test_a_publish_ask_shows_the_split_the_engine_stored_for_that_page(self):
+        """The same cases as 'a publish approval shows the split' in apps/web/tests/unit/approvals.test.ts."""
+        def experiment(state, page="solo"):   # ufa/core/contracts/schemas/experiment.json: a record with no body
+            return {"client_id": COMPANY_A, "location_id": LOCATION, "run_id": RUN, "kind": "experiment", "revision": 1,
+                    "experiment_id": "experiment-1", "state": state,
+                    "route": {"destination_id": "destination-1", "page_key": page}}
+
+        def split(kind, **body):              # the bodies ufa/experiments/native_split/split.py stores
+            return {"client_id": COMPANY_A, "location_id": LOCATION, "run_id": RUN, "kind": kind, "revision": 1,
+                    "record_id": f"{RUN}:experiment-1", "body": {"experiment_id": "experiment-1", **body}}
+
+        run = split("split_run", page_key="solo", page_ids={"A": "page_a", "B": "page_b"}, allocation="even",
+                    control_traffic=50, variant_traffic=50)
+        finish = split("split_finish", kept="A", stopped=True, page_id="page_a")
+        planned = "Test planned between version A and version B; it starts only with its own yes"
+        running = "Running now: version A gets 50 percent, version B gets 50 percent"
+        for name, stored, expected in (
+                ("planned", [experiment("planned")], planned),
+                ("running", [experiment("collecting"), run], running),
+                ("analysis closed, split still on", [experiment("closed_to_analysis"), run], running),
+                ("stopped", [experiment("closed_to_analysis"), run, finish], None),
+                ("promoted", [experiment("verified"), run], None),
+                ("another page", [experiment("collecting", "other"), run], None)):
+            with self.subTest(name):
+                self.store.stored = [*publication_records(), *stored]
+                pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
+                self.assertEqual([{**expected_page(), "split": expected}], pages)
+
     def test_a_published_address_wins_and_a_page_without_one_is_refused(self):
         self.store.stored.append(stored_record("skill06_publish", "A", {"address": "https://live.example.com/solo"}, suffix=":r1"))
         pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)

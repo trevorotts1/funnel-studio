@@ -230,6 +230,34 @@ def _picture(pictures: List[Any], view: str) -> Optional[str]:
     return _first(refs, lambda ref: isinstance(ref, str) and ID_RE.match(ref))
 
 
+def _split(store: Any, company_id: str, location_id: str, run_id: str, page_key: str) -> Optional[str]:
+    """The split of one page, from its one open test (`storedSplit` in apps/web/src/lib/approvals.ts).
+
+    A verified or restored test, or a stopped split, is over; a test closed to analysis still splits
+    visitors until split.finish stops it."""
+    def stored(kind: str) -> List[Dict[str, Any]]:
+        return [record for record in store.find(company_id, kind, run_id=run_id) if record.get("location_id") == location_id]
+
+    tests = [test for test in stored("experiment") if (test.get("route") or {}).get("page_key") == page_key
+             and test.get("state") not in ("none", "verified", "restored")]
+    if not tests:
+        return None
+    record_id = f"{run_id}:{tests[-1]['experiment_id']}"
+
+    def body(kind: str) -> Dict[str, Any]:
+        return next((record["body"] for record in stored(kind) if record.get("record_id") == record_id), {})
+
+    if body("split_finish").get("stopped") is True:
+        return None
+    shares = body("split_run")
+    if "control_traffic" in shares and "variant_traffic" in shares:
+        return (f"Running now: version A gets {shares['control_traffic']} percent, "
+                f"version B gets {shares['variant_traffic']} percent")
+    if tests[-1]["state"] == "planned":
+        return "Test planned between version A and version B; it starts only with its own yes"
+    return "A test is open on this page, but its split is not stored"
+
+
 class StoredPublishPages:
     """What a publish would put live, read from the engine's own stored records.
 
@@ -252,7 +280,8 @@ class StoredPublishPages:
                 page_key = body.get("page_key") or parts[0]
                 if version in ("A", "B") and isinstance(page_key, str) and ID_RE.match(page_key):
                     pages.setdefault(page_key, {}).setdefault(version, {})[kind] = body
-        return [page for page in (self._page(run_id, key, pages[key]) for key in sorted(pages)) if page]
+        shown = [(key, self._page(run_id, key, pages[key])) for key in sorted(pages)]
+        return [{**page, "split": _split(self.store(), company_id, location_id, run_id, key)} for key, page in shown if page]
 
     @staticmethod
     def _page(run_id: str, page_key: str, versions: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -288,8 +317,6 @@ class StoredPublishPages:
                                             seo.get("title"))), bool) or page_key,
             "address": _first((published.get("address"), current.get("preview_address"), current.get("address")),
                               lambda value: isinstance(value, str) and HTTPS_RE.match(value)),
-            "split": _first(map(_line, (current.get("split"), published.get("split"),
-                                        bodies.get("page_revision", {}).get("split"))), bool),
             "versions": shown,
         }
 

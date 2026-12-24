@@ -1035,6 +1035,26 @@ function publicationRows(): Array<Record<string, unknown>> {
   ];
 }
 
+// The split of one page, in the shapes the engine writes: ufa/core/contracts/schemas/experiment.json (a record
+// with no body) and the split_run and split_finish bodies of ufa/experiments/native_split/split.py.
+function experimentRow(state: string, revision: number, pageKey = 'solo'): Record<string, unknown> {
+  const row = storedEnvelope('experiment', 'experiment-1', revision, {});
+  const text = {
+    schema_version: '1.0', client_id: COMPANY_A, workspace_id: 'workspace_demo', location_id: LOCATION, run_id: RUN,
+    experiment_id: 'experiment-1', revision, state, route: { destination_id: 'destination-1', page_key: pageKey },
+    baseline: { version: 'A', revision: 1 }, challenger: { version: 'B', revision: 1 },
+  };
+  return { ...row, text: JSON.stringify(text) };
+}
+
+const SPLIT_RUN_ROW = storedEnvelope('split_run', `${RUN}:experiment-1`, 1, {
+  experiment_id: 'experiment-1', page_key: 'solo', page_ids: { A: 'page_a', B: 'page_b' },
+  allocation: 'even', control_traffic: 50, variant_traffic: 50, started_at: NOW, source: 'convert_and_flow',
+});
+const SPLIT_FINISH_ROW = storedEnvelope('split_finish', `${RUN}:experiment-1`, 1, {
+  experiment_id: 'experiment-1', kept: 'A', stopped: true, stopped_at: NOW, page_id: 'page_a',
+});
+
 function expectedPublicationPage(): StoredPublishPage {
   return {
     page_id: `${RUN}:solo`,
@@ -1340,6 +1360,25 @@ test('FA-1: the approval card is mounted in the thread UI, and a decision goes t
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
   assert.deepEqual(await loadThreadViewer(sessionFetch), { id: OWNER_A, role: 'owner' });
+});
+
+test('F107-A4: a publish approval shows the split the engine stored for that page', async () => {
+  const planned = 'Test planned between version A and version B; it starts only with its own yes';
+  const running = 'Running now: version A gets 50 percent, version B gets 50 percent';
+  const cases: Array<[string, Array<Record<string, unknown>>, string | null]> = [
+    ['no test', [], null],
+    ['planned', [experimentRow('planned', 1)], planned],
+    ['running', [experimentRow('planned', 1), experimentRow('collecting', 2), SPLIT_RUN_ROW], running],
+    ['analysis closed, split still on', [experimentRow('closed_to_analysis', 3), SPLIT_RUN_ROW], running],
+    ['stopped', [experimentRow('closed_to_analysis', 3), SPLIT_RUN_ROW, SPLIT_FINISH_ROW], null],
+    ['promoted', [experimentRow('verified', 4), SPLIT_RUN_ROW], null],
+    ['another page', [experimentRow('collecting', 2, 'other'), SPLIT_RUN_ROW], null],
+  ];
+  for (const [name, rows, split] of cases) {
+    const fake = makeFakeSupabase({ records: [...publicationRows(), ...rows] });
+    const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
+    assert.deepEqual(await source.loadPublishPages(COMPANY_A, LOCATION, RUN), [{ ...expectedPublicationPage(), split }], name);
+  }
 });
 
 test('FA-2: the publish detail source reads stored page records and a publish ask never silently gets []', async () => {
