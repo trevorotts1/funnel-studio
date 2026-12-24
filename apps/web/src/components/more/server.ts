@@ -466,7 +466,6 @@ export async function resolvePageCaller(
     const verified = await deps.verifier.verify(token);
     if (!verified.ok) return { state: 'refused' };
     const claims: SessionClaims = verified.claims;
-    if (claims.app_on !== true) return { state: 'refused' };
     if (typeof claims.company_id !== 'string' || !ID_PATTERN.test(claims.company_id)) return { state: 'refused' };
     if (typeof claims.owner_id !== 'string' || !ID_PATTERN.test(claims.owner_id)) return { state: 'refused' };
     const role = claims.role === 'owner' ? 'owner' : claims.role === 'member' ? 'member' : null;

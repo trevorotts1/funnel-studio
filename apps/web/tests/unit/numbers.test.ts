@@ -132,7 +132,7 @@ test('NUMBERS: with the company\'s app off every one of these routes answers not
     assert.equal(answer.status, 404, name);
     assert.equal(((await answer.json()) as { refusal: string }).refusal, 'not_found', name);
   }
-  assert.deepEqual(await resolvePageCaller({ headerToken: 'token-a', cookieToken: null }, { verifier }), { state: 'refused' });
+  assert.deepEqual(await resolvePageCaller({ headerToken: 'token-a', cookieToken: null }, { verifier }), { state: 'unverified' }, 'its pages load no records');
 });
 
 // ---------------------------------------------------------------------------
