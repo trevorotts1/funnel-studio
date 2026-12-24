@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 import {
   APP_OFF_MESSAGE,
@@ -455,36 +456,103 @@ const NAMED_COLOURS = `amber
   slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet
   wheat white whitesmoke yellow yellowgreen`.split(/\s+/);
 
-function findColours(text: string): string[] {
-  const hits: string[] = [];
-  const hexRe = /#[0-9a-fA-F]{3,8}\b/g;
-  const fnRe = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\s*\(/g;
-  for (const match of text.matchAll(hexRe)) hits.push(`hex:${match[0]}`);
-  for (const match of text.matchAll(fnRe)) hits.push(`fn:${match[0]}`);
-  const declRe =
-    /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|fill|stroke|box-shadow|text-shadow)\s*:\s*([^;{}"'`]+)/g;
-  for (const match of text.matchAll(declRe)) {
-    const value = match[1].toLowerCase().replace(/var\([^)]*\)/g, '');
-    for (const colour of NAMED_COLOURS) {
-      if (new RegExp(`\\b${colour}\\b`).test(value)) {
-        hits.push(`named:${colour} in ${match[0].trim().slice(0, 60)}`);
-      }
-    }
+// Tailwind's own colour families that are not CSS names.
+const CLASS_COLOURS = [...NAMED_COLOURS, 'slate', 'zinc', 'neutral', 'stone', 'emerald', 'sky', 'rose'];
+// A colour name standing as a whole CSS word: not part of --fs-green, not tan( the function.
+const NAME_RE = new RegExp(`(?<![\\w-])(?:${NAMED_COLOURS.join('|')})(?![\\w-]|\\s*\\()`);
+const HEX_RE = /#[0-9a-fA-F]{3,8}\b/g;
+const FN_RE = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(/g;
+// A class name that sets a colour: Tailwind's colour utilities, with or without a shade.
+const CLASS_RE = new RegExp(
+  `\\b(?:bg|text|border(?:-[xytrblse])?|outline|ring(?:-offset)?|divide|shadow|decoration|accent|caret|fill|stroke|from|via|to|placeholder)-\\[?(?:${CLASS_COLOURS.join('|')})\\b`,
+  'g',
+);
+// 'property: value' wherever it is written: a stylesheet, a style attribute, cssText, CSS kept in a string.
+// Any property counts, custom ones too. A selector (a:hover {) is not one: its 'value' ends at a brace.
+const DECL_RE = /(?:^|[;{}"'\n])\s*(--[\w-]+|[a-z-]+)\s*:\s*([^;{}"'<>]*)(?=[;}"'<>]|$)/g;
+// Every keyword the CSS grammar lets stand beside a colour in one value: border, outline and column-rule;
+// text-decoration and text-emphasis; shadows; the background shorthand; caret; and the wide keywords.
+const BESIDE_A_COLOUR = new Set(
+  `thin medium thick none hidden dotted dashed solid double groove ridge inset outset
+  underline overline line-through blink wavy auto from-font filled open dot circle double-circle triangle sesame
+  repeat repeat-x repeat-y no-repeat space round scroll fixed local left right top bottom center cover contain
+  border-box padding-box content-box text bar block underscore transparent currentcolor
+  inherit initial unset revert revert-layer !important`.split(/\s+/),
+);
+
+// Is there a colour name in this CSS value? In a stylesheet every value is CSS, so any name counts (strict).
+// A string in code may be words a person reads instead, so there the name counts when it sits inside a
+// function (a gradient, drop-shadow) or when the whole string reads as one CSS value.
+function colourIn(value: string, strict: boolean): boolean {
+  const lower = value.toLowerCase().replace(/url\([^)]*\)/g, '0');
+  if (!NAME_RE.test(lower)) return false;
+  if (strict) return true;
+  let outer = lower;
+  let inner = '';
+  for (let before = ''; before !== outer; ) {
+    before = outer;
+    outer = outer.replace(/[\w-]+\(([^()]*)\)/g, (_call, args: string) => {
+      inner += ` ${args}`;
+      return '0';
+    });
   }
-  // Quoted names in style objects and attributes, and Tailwind colour classes.
-  const names = NAMED_COLOURS.join('|');
-  const quotedRe = new RegExp(
-    `(?:[cC]olor|background|fill|stroke|[bB]order\\w*|[oO]utline\\w*|[sS]hadow)["']?\\s*[:=][^,;\\n]*?["'\`][^"'\`\\n]*\\b(?:${names})\\b`,
-    'gi',
-  );
-  // A gradient paints whatever property holds it: background-image, backgroundImage, mask.
-  const gradientRe = new RegExp(`gradient\\([^;"'\`]*\\b(?:${names})\\b`, 'gi');
-  // A name kept on its own, to be used as a colour elsewhere. 'green' and 'amber' alone are Pill tones.
-  const aloneRe = new RegExp(`(["'\`])(?!(?:green|amber)\\b)(?:${names})\\1`, 'gi');
-  const classRe = new RegExp(`\\b(?:bg|text|border|ring|fill|stroke|outline|from|via|to)-\\[?(?:${names})\\b`, 'g');
-  const plain = text.replace(/var\([^)]*\)/g, '');
-  for (const re of [quotedRe, gradientRe, aloneRe, classRe]) {
-    for (const match of plain.matchAll(re)) hits.push(`named:${match[0].slice(0, 60)}`);
+  if (NAME_RE.test(inner)) return true;
+  return outer
+    .split(/[\s,/]+/)
+    .filter(Boolean)
+    .every((word) => NAME_RE.test(word) || BESIDE_A_COLOUR.has(word) || /^[-+.\d][\w.%-]*$/.test(word));
+}
+
+type ColourKind = 'tsx' | 'ts' | 'css' | 'text';
+
+function colourKind(file: string): ColourKind {
+  return file.endsWith('.tsx') ? 'tsx' : file.endsWith('.ts') ? 'ts' : file.endsWith('.css') ? 'css' : 'text';
+}
+
+// One rule, not a list of property names: hex, colour functions and colour classes anywhere in the file, and
+// a colour name in every value. The values are every declaration of a stylesheet, and every string of code
+// (read from the parsed file, so comments, identifiers, types and the words between tags are never values).
+function findColours(text: string, kind: ColourKind): string[] {
+  const hits: string[] = [];
+  for (const match of text.matchAll(HEX_RE)) hits.push(`hex:${match[0]}`);
+  for (const match of text.matchAll(FN_RE)) hits.push(`fn:${match[0]}`);
+  for (const match of text.matchAll(CLASS_RE)) hits.push(`class:${match[0]}`);
+  const declared = (source: string, strict: boolean): void => {
+    for (const match of source.matchAll(DECL_RE)) {
+      if (colourIn(match[2], strict)) hits.push(`named:${match[0].trim().slice(0, 60)}`);
+    }
+  };
+  // 'green' and 'amber' alone are Tag tone words, and only where a tone is being named.
+  const quoted = (value: string, tone: boolean): void => {
+    declared(value, false);
+    if (tone && /^(?:green|amber)$/.test(value)) return;
+    if (colourIn(value, false)) hits.push(`named:${value.slice(0, 60)}`);
+  };
+  if (kind === 'css') {
+    declared(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(["'])(?:\\.|(?!\1).)*\1/g, '0'), true);
+  } else if (kind === 'text') {
+    declared(text, false);
+    for (const match of text.matchAll(/(["'`])([^"'`\n]*)\1/g)) quoted(match[2], true);
+  } else {
+    const source = ts.createSourceFile(
+      `x.${kind}`,
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+      kind === 'tsx' ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+    const visit = (node: ts.Node, inTone: boolean): void => {
+      if (ts.isLiteralTypeNode(node)) return;
+      const tone =
+        inTone ||
+        ((ts.isJsxAttribute(node) || ts.isVariableDeclaration(node)) && /tone/i.test(node.name.getText(source)));
+      if (ts.isStringLiteralLike(node)) quoted(node.text, tone);
+      else if (ts.isTemplateExpression(node)) {
+        quoted(node.head.text + node.templateSpans.map((span) => `0${span.literal.text}`).join(''), tone);
+      }
+      ts.forEachChild(node, (child) => visit(child, tone));
+    };
+    visit(source, false);
   }
   return hits;
 }
@@ -512,7 +580,7 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
   assert.equal(prefsFromScreenPrefs({ look: 'light' }).look, 'light');
 
   const tokenSource = readFileSync(TOKEN_FILE, 'utf8');
-  assert.ok(findColours(tokenSource).length > 0, 'the token file is where the colours live');
+  assert.ok(findColours(tokenSource, 'ts').length > 0, 'the token file is where the colours live');
   assert.ok(TOKEN_CSS.includes(`--fs-bg: ${COLOURS.dark.bg}`));
   assert.ok(TOKEN_CSS.includes(`--fs-bg: ${COLOURS.light.bg}`));
   assert.ok(TOKEN_CSS.includes(`--fs-accent: ${COLOURS.dark.accent}`));
@@ -539,33 +607,93 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
   assert.match(darkChoice, /checked=""[^>]*value="dark"|value="dark"[^>]*checked/);
   assert.ok(darkChoice.includes('Dark') && darkChoice.includes('Light'));
 
-  // The colour check, with a self-check that it catches planted colours.
-  assert.ok(findColours('const bad = "#123456";').length > 0);
-  assert.ok(findColours('.x { background: rgba(1, 2, 3, 0.4); }').length > 0);
-  assert.ok(findColours('.x { border-color: white; }').length > 0);
-  assert.deepEqual(findColours('.x { color: var(--fs-ink); white-space: nowrap; }'), []);
-  for (const planted of [
-    "style={{ backgroundColor: 'white' }}",
-    "style={{ color: on ? 'red' : undefined }}",
-    '<path fill="black" />',
-    'className="text-white"',
-    '.x { color: darkred; }',
-    '.x { background: whitesmoke; }',
-    "style={{ color: 'lightgray' }}",
-    "const ink = 'rebeccapurple';",
-    "style={{ backgroundImage: 'linear-gradient(white, black)' }}",
-    '.x { background-image: linear-gradient(to right,\n  red, blue); }',
-  ]) {
-    assert.ok(findColours(planted).length > 0, `caught: ${planted}`);
+  // The colour check, with a self-check that it catches planted colours of every kind.
+  assert.equal(NAMED_COLOURS.length, 149, 'the 148 CSS names and amber');
+  const caught: Array<[ColourKind, string]> = [
+    // each written form, in a stylesheet and in code
+    ['css', '.x { color: #123456; }'],
+    ['css', '.x { background: rgba(1, 2, 3, 0.4); }'],
+    ['css', '.x { color: hsl(0 100% 50%); }'],
+    ['css', '.x { color: hwb(0 0% 0%); }'],
+    ['css', '.x { color: lab(50% 40 59); }'],
+    ['css', '.x { color: lch(50% 70 30); }'],
+    ['css', '.x { color: oklab(0.6 0.1 0.1); }'],
+    ['css', '.x { color: oklch(0.6 0.2 30); }'],
+    ['css', '.x { color: color(display-p3 1 0 0); }'],
+    ['ts', 'const bad = "#123456";'],
+    ['ts', "const bad = 'oklch(0.6 0.2 30)';"],
+    ['ts', "const bad = 'color(display-p3 1 0 0)';"],
+    // 1) any property in a stylesheet, custom properties included
+    ['css', '.x { border-color: white; }'],
+    ['css', '.x { color: darkred; }'],
+    ['css', '.x { background: whitesmoke; }'],
+    ['css', '.x { background-image: linear-gradient(to right,\n  red, blue); }'],
+    ['css', '.p{--x: darkred;}'],
+    ['css', ':root { --fs-accent: white }'],
+    ['css', '.x { text-decoration: underline darkred; }'],
+    ['css', '.x { filter: drop-shadow(0 0 2px darkred); }'],
+    ['css', '.x { scrollbar-color: Red transparent; }'],
+    ['css', '.x { some-new-property: 2px tomato; }'],
+    ['css', '.x { color: var(--fs-ink, red); }'],
+    // 2) any style value in code, on its own or inside a longer value
+    ['tsx', "const a = <b style={{ backgroundColor: 'white' }} />;"],
+    ['tsx', "const a = <b style={{ color: on ? 'red' : undefined }} />;"],
+    ['tsx', '<path fill="black" />'],
+    ['tsx', "const a = <b style={{ color: 'lightgray' }} />;"],
+    ['tsx', "const a = <b style={{ color: 'green' }} />;"],
+    ['ts', "const ink = 'rebeccapurple';"],
+    ['ts', "const ink = 'White';"],
+    ['ts', "const EDGE = '1px solid darkred';"],
+    ['tsx', "const a = <b style={{ textDecoration: 'underline darkred' }} />;"],
+    ['tsx', "const a = <b style={{ filter: 'drop-shadow(0 0 2px darkred)' }} />;"],
+    ['tsx', "const a = <b style={{ backgroundImage: 'linear-gradient(white, black)' }} />;"],
+    ['tsx', "const a = <b style={{ background: 'white no-repeat' }} />;"],
+    ['tsx', "const a = <b style={{ boxShadow: 'inset 0 0 0 1px red, 0 2px 4px blue' }} />;"],
+    ['tsx', "const a = <b style={{ ['--fs-accent' as string]: 'white' }} />;"],
+    ['ts', 'const edge = `1px solid ${on ? "red" : "blue"}`;'],
+    ['ts', 'const edge = `${width}px dashed red`;'],
+    ['ts', "node.style.cssText = 'padding:0;--x: darkred';"],
+    ['ts', "node.style.setProperty('--fs-accent', 'white');"],
+    ['ts', 'const css = `.p{--x: darkred;}\n.q{text-decoration:underline darkred}`;'],
+    ['ts', 'const html = \'<p style="color: red">x</p>\';'],
+    // 3) any class name that sets a colour
+    ['tsx', '<p className="text-white" />'],
+    ['tsx', '<p className="p-2 hover:bg-red-500" />'],
+    ['tsx', '<p className="border-b-slate-200 to-black/50" />'],
+    ['ts', "const cls = cx('fs-tag', on && 'ring-emerald-400');"],
+    ['css', '.x { @apply decoration-sky-500; }'],
+    // the documentation is held to the same forms
+    ['text', 'Use `color: red;` here.'],
+    ['text', "Set it to 'white'."],
+  ];
+  for (const [kind, planted] of caught) {
+    assert.ok(findColours(planted, kind).length > 0, `caught in ${kind}: ${planted}`);
   }
-  assert.deepEqual(findColours("style={{ color: 'var(--fs-green)', whiteSpace: 'nowrap' }}"), []);
+  // Words a person reads, comments, identifiers and token names are not colours.
+  const clean: Array<[ColourKind, string]> = [
+    ['css', '.x { color: var(--fs-ink); white-space: nowrap; }'],
+    ['css', '/* grey outline panels, white text */\n.fs-tag-green:not(.red) { color: var(--fs-green); }'],
+    ['css', '.x::after { content: "red"; width: calc(1px * tan(45deg)); }'],
+    ['tsx', "const a = <b style={{ color: 'var(--fs-green)', whiteSpace: 'nowrap' }} />;"],
+    ['tsx', '<Tag tone={on ? "green" : "amber"}>Red items are late</Tag>'],
+    ['ts', "const STATE_TONE = { ready: 'green', late: 'amber' } as const;"],
+    ['ts', "type TagTone = 'neutral' | 'green' | 'red';"],
+    ['ts', "// white on black\nconst white = 1;\nfunction red(): void {}"],
+    ['ts', "const label = 'Mark the red ones';"],
+    ['ts', "const label = 'Brand colour: gold';"],
+    ['ts', "const label = 'red flag';"],
+    ['text', "BlackCEO's green is the app's one accent beside gold."],
+  ];
+  for (const [kind, planted] of clean) {
+    assert.deepEqual(findColours(planted, kind), [], `not a colour in ${kind}: ${planted}`);
+  }
 
   const files = colourScopeFiles();
   assert.ok(files.length >= 10, 'scanned the app source, docs and browser test');
   const hits: string[] = [];
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
-    for (const hit of findColours(text)) hits.push(`${relative(repoRoot, file)}: ${hit}`);
+    for (const hit of findColours(text, colourKind(file))) hits.push(`${relative(repoRoot, file)}: ${hit}`);
   }
   assert.deepEqual(hits, [], `colours written outside the token file: ${hits.join('; ')}`);
 });
