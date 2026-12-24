@@ -1,5 +1,5 @@
-"""Serves apps/web/api/engine.py over the pinned pack for F93-A3 of apps/web/tests/database/real-database.test.ts. The engine, its store and its
-rules are the real ones. Stand-ins: the model (/v1), Skill 71's checking scripts (the pack's own, tests/F92), the company's
+"""Serves apps/web/api/engine.py over the pinned pack for F93-A3 of apps/web/tests/database/real-database.test.ts.
+The engine, its store and its rules are the real ones. Stand-ins: the model (/v1), Skill 71's checking scripts (the pack's own, tests/F92), the company's
 file bucket (memory), and what a finished build and an install leave behind (/plant). Prints its port when it is ready.
 
 Settings: UFA_PACK_ARCHIVE, UFA_WORKER_DB_URL, UFA_ENGINE_SECRET.
@@ -93,7 +93,7 @@ def plant(asked):
         body = json.loads(json.dumps(fixtures.tables.examples()["shapes"]["page_revision"]))
         body.update(page_key="solo", version="A", page_kind="opt_in", pictures=[], version_b=None, undo_point=None, needs_look=False,
                     html_file=made.host.keep_file(company, run, "solo/A/r1.html", fixtures.PAGE_HTML.encode()),
-                    paste_ready_file="solo/A/r1-paste.html", look_receipt=fixtures.LOOK_PASSED)
+                    paste_ready_file=made.host.keep_file(company, run, "solo/A/r1-paste.html", fixtures.PAGE_HTML.encode()), look_receipt=fixtures.LOOK_PASSED)
         put("page_revision", page, body)
         made.store.put("destination", contract_tests.example("destination", client_id=company, run_id=run))
     else:
