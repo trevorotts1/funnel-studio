@@ -24,6 +24,7 @@ import PagesPage from '../../src/app/pages/page';
 import ConversationPage from '../../src/app/c/[chatId]/page';
 import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
 import QuizPage from '../../src/app/q/[quiz]/page';
+import ResultsPage from '../../src/app/results/page';
 import { SettingsScreen } from '../../src/components/more/SettingsScreen';
 import { NotFoundContent } from '../../src/components/frame/NotFoundContent';
 import {
@@ -1305,15 +1306,8 @@ test('JOINS1-S1 routes: the framed entry resolves every app route and forwards i
   assert.ok((settings.props as { today_limits?: unknown }).today_limits, "Settings keeps its Today's limits part");
 
   const results = embedFrameChild({ params: { path: ['results'] } });
-  assert.notEqual(results.type, NotFoundContent, '/results routes through the page loader like any other route');
-  const loadScreen = results.type as (props: { path: string; query: Record<string, unknown> }) => Promise<ReactElement>;
-  const lazyPages = await loadScreen({ path: '/pages', query: { campaign: 'run_demo_1' } });
-  assert.equal(lazyPages.type, PagesPage, 'the page loader resolves the real page file for a route');
-  assert.deepEqual(
-    await (lazyPages.props as { searchParams: Promise<unknown> }).searchParams,
-    { campaign: 'run_demo_1' },
-  );
-  assert.equal((await loadScreen({ path: '/../secret', query: {} })).type, NotFoundContent);
+  assert.equal(results.type, ResultsPage);
+  assert.equal(embedFrameChild({ params: { path: ['..', 'secret'] } }).type, NotFoundContent);
 
   const unknown = embedFrameChild({ params: { path: ['not-here'] } });
   assert.equal(unknown.type, NotFoundContent);
