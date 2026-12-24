@@ -39,12 +39,14 @@ SPEND_KINDS = ("paid_asset_budget", "paid_launch")
 ASK_ACTORS = ("agent", "owner", "member", "worker")
 ACTOR_KINDS = ("owner", "member", "support", "agent", "worker")
 
-ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$")
-TIME_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\dZ$")
-LINE_RE = re.compile(r"^[^\r\n]{1,300}$")
-HTTPS_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]+)?([/?#][^\s]*)?$")
-ACTION_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
-CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+# \Z, not $: Python lets $ pass a closing line break, which the app and Command Center refuse.
+ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}\Z")
+TIME_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\dZ\Z")
+LINE_RE = re.compile(r"^[^\r\n]{1,300}\Z")
+PLAN_RE = re.compile(r"^[^\r\n]{1,2500}\Z")  # the whole words of what is approved
+HTTPS_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:[0-9]+)?([/?#][^\s]*)?\Z")
+ACTION_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\Z")
+CURRENCY_RE = re.compile(r"^[A-Z]{3}\Z")
 
 
 class ApprovalError(Exception):
@@ -115,7 +117,9 @@ def check_approval_request(raw) -> dict:
         isinstance(obj["revision"], int) and not isinstance(obj["revision"], bool) and obj["revision"] >= 1
     ):
         raise ApprovalError("bad_request", 400, "request.object.revision must be a positive integer")
-    for field in ("plan", "audience", "undo"):
+    if not isinstance(request["plan"], str) or not PLAN_RE.match(request["plan"]):
+        raise ApprovalError("bad_request", 400, "request.plan must be one plain line of at most 2500 characters")
+    for field in ("audience", "undo"):
         if not _is_line(request[field]):
             raise ApprovalError("bad_request", 400, f"request.{field} must be one plain line")
     if not _is_time(request["expires_at"]):

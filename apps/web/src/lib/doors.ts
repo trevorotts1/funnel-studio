@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { z } from 'zod';
+import { agentWordsForTurn, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
 import { canonicalJson, idSchema } from './contract/common';
 import { INTERFACE_CALLS, interfaceCallSchema, moveFileSchema, type MoveFile } from './contract/cloud';
 import { moveFileDigest } from './contract/digest';
@@ -15,7 +16,8 @@ import { appBasePath } from './auth/session-route';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
-import { ENGINE_SCHEMA } from './engine-store';
+import { callEngine } from './engine';
+import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from './engine-store';
 
 // F97 — the secure interface (doors), Design 7, C05.
 //
@@ -48,6 +50,10 @@ export const KEEPER_STOPPED_WORDS =
   'The keeper is stopped right now. Your work is queued and will start when the keeper runs again.';
 export const SLOW_DOWN_WORDS =
   'Slow down: too many calls from this door this minute. Nothing was lost; try again shortly.';
+
+export const RECORDS_NOT_READY_WORDS = 'The app is getting its records ready. Try again in a minute.';
+export const ENGINE_NOT_ANSWERING_WORDS =
+  "The app's engine is not answering, so its records are not ready. Support must check the engine first.";
 
 export const DOOR_CALLS = INTERFACE_CALLS;
 export type DoorCallName = (typeof INTERFACE_CALLS)[number];
@@ -126,7 +132,10 @@ export interface DoorStore {
     nowIso: string,
   ): Promise<{ ok: true; link: DoorOwnerLink } | { ok: false; reason: 'unknown' | 'used' | 'expired' }>;
   getCompanyOwner(companyId: string): Promise<string | null>;
-  importCampaigns(companyId: string, records: ReadonlyArray<DoorCampaign>): Promise<void>;
+  // Stores the box's campaigns, stamps each one moved, and marks the company moved in.
+  importCampaigns(companyId: string, file: MoveFile, nowIso: string): Promise<void>;
+  // The digest of the move file this company was moved in with, or null.
+  importedMove(companyId: string): Promise<string | null>;
   exportCampaigns(companyId: string): Promise<DoorCampaign[]>;
 }
 
@@ -300,6 +309,7 @@ export class MemoryDoorStore implements DoorStore {
   private readonly ownerLinks: DoorOwnerLink[] = [];
   private readonly owners = new Map<string, string>();
   private readonly campaigns = new Map<string, Map<string, DoorCampaign>>();
+  private readonly moves = new Map<string, string>();
 
   private chatKey(companyId: string, chatId: string): string {
     return `${companyId}|${chatId}`;
@@ -507,13 +517,18 @@ export class MemoryDoorStore implements DoorStore {
     return this.owners.get(companyId) ?? null;
   }
 
-  async importCampaigns(companyId: string, records: ReadonlyArray<DoorCampaign>): Promise<void> {
+  async importedMove(companyId: string): Promise<string | null> {
+    return this.moves.get(companyId) ?? null;
+  }
+
+  async importCampaigns(companyId: string, file: MoveFile): Promise<void> {
     const map = this.campaigns.get(companyId) ?? new Map<string, DoorCampaign>();
-    for (const record of records) {
+    for (const record of file.campaigns) {
       const runId = String(record.run_id);
       map.set(runId, JSON.parse(JSON.stringify(record)) as DoorCampaign);
     }
     this.campaigns.set(companyId, map);
+    this.moves.set(companyId, file.digest);
   }
 
   async exportCampaigns(companyId: string): Promise<DoorCampaign[]> {
@@ -575,8 +590,35 @@ function isUniqueViolation(error: DbError): boolean {
   return error?.code === '23505' || /duplicate key/i.test(error?.message ?? '');
 }
 
+// PGRST205: Supabase's data interface does not know the table. 42P01: PostgreSQL does not have it.
+function isMissingTable(error: DbError): boolean {
+  return error?.code === 'PGRST205' || error?.code === '42P01';
+}
+
+// The engine's tables are not there yet; the message is for the person who made the call.
+class RecordsNotReady extends Error {}
+
 export class SupabaseDoorStore implements DoorStore {
-  constructor(private readonly client: SupabaseClient) {}
+  constructor(
+    private readonly client: SupabaseClient,
+    private readonly openEngineStore: (companyId: string) => Promise<unknown> = (companyId) =>
+      callEngine('records', { company_id: companyId, kinds: ['campaign'] }),
+  ) {}
+
+  // No migration makes the engine's tables: the engine does, the first time it opens its store. On a
+  // new database a company is moved in before that, so a missing table opens the store and reads again.
+  private async readEngineTable<T extends { error: DbError }>(companyId: string, read: () => PromiseLike<T>): Promise<T> {
+    const first = await read();
+    if (!isMissingTable(first.error)) return first;
+    try {
+      await this.openEngineStore(companyId);
+    } catch {
+      throw new RecordsNotReady(ENGINE_NOT_ANSWERING_WORDS);
+    }
+    const second = await read();
+    if (isMissingTable(second.error)) throw new RecordsNotReady(RECORDS_NOT_READY_WORDS);
+    return second;
+  }
 
   async getChat(companyId: string, chatId: string): Promise<DoorChat | null> {
     const { data, error } = await this.client
@@ -723,6 +765,7 @@ export class SupabaseDoorStore implements DoorStore {
       .select('payload')
       .eq('company_id', companyId)
       .eq('chat_id', chatId)
+      .eq('kind', 'turn')
       .eq('state', 'waiting')
       .eq('waiting_on', 'owner')
       .order('sort_seq', { ascending: false })
@@ -731,28 +774,40 @@ export class SupabaseDoorStore implements DoorStore {
     if (error) throw new Error('waiting question could not be read');
     if (!data) return null;
     const payload = (data as { payload?: unknown }).payload;
-    if (!isObject(payload)) return null;
-    const questionId = payload.question_id;
-    const choices = payload.choices;
+    // Written by the job runner when a turn stops at a question (lib/job-runner.ts).
+    const question = isObject(payload) ? payload.waiting_question : null;
+    if (!isObject(question)) return null;
+    const questionId = question.question_id;
+    const choices = question.choices;
     if (typeof questionId !== 'string' || !Array.isArray(choices)) return null;
     const lines = choices.filter((choice): choice is string => typeof choice === 'string');
     return { question_id: questionId, choices: lines };
   }
 
-  // shortcut: a waiting question is derived from the waiting job; clearing it
-  // is F100's resume path when it picks the answer up. Nothing is deleted here.
-  async clearWaitingQuestion(_companyId: string, _chatId: string): Promise<void> {
-    return;
+  // The answer is its own turn, so the turn that asked is over. Should this write
+  // fail, the job runner ends it when the answer's turn starts.
+  async clearWaitingQuestion(companyId: string, chatId: string): Promise<void> {
+    await this.client
+      .from('jobs')
+      .update({ state: 'done', waiting_on: null, reason: null, updated_at: new Date().toISOString() })
+      .eq('company_id', companyId)
+      .eq('chat_id', chatId)
+      .eq('kind', 'turn')
+      .eq('state', 'waiting')
+      .eq('waiting_on', 'owner');
   }
 
   async listEvents(companyId: string): Promise<DoorEvent[]> {
-    const { data, error } = await this.client
-      .schema(ENGINE_SCHEMA).from('events')
-      .select('client_id, event_id, run_id, seq, text')
-      .eq('client_id', companyId)
-      .order('seq', { ascending: true });
+    const { data, error } = await readAllRows((from, to) =>
+      this.readEngineTable(companyId, () => this.client
+        .schema(ENGINE_SCHEMA).from('events')
+        .select('client_id, event_id, run_id, seq, text')
+        .eq('client_id', companyId)
+        .order('seq', { ascending: true })
+        .range(from, to)),
+    );
     if (error) throw new Error('events could not be read');
-    return ((data ?? []) as Record<string, unknown>[]).map((row) => {
+    return (data as Record<string, unknown>[]).map((row) => {
       if (String(row.client_id) !== companyId) throw new Error('event belongs to another company');
       return {
         event_id: String(row.event_id),
@@ -840,45 +895,74 @@ export class SupabaseDoorStore implements DoorStore {
     return data ? String((data as { user_id: unknown }).user_id) : null;
   }
 
-  async importCampaigns(companyId: string, records: ReadonlyArray<DoorCampaign>): Promise<void> {
-    if (records.length === 0) return;
-    const { data: top, error: topError } = await this.client
+  async importedMove(companyId: string): Promise<string | null> {
+    const { data, error } = await this.client
+      .from('companies')
+      .select('campaigns_move_digest')
+      .eq('company_id', companyId)
+      .maybeSingle();
+    if (error || !data) throw new Error('the company could not be read');
+    const digest = (data as { campaigns_move_digest?: unknown }).campaigns_move_digest;
+    return typeof digest === 'string' ? digest : null;
+  }
+
+  async importCampaigns(companyId: string, file: MoveFile, nowIso: string): Promise<void> {
+    if (file.campaigns.length > 0) await this.storeCampaigns(companyId, file, nowIso);
+    const { error } = await this.client
+      .from('companies')
+      .update({ campaigns_moved_at: nowIso, campaigns_move_digest: file.digest })
+      .eq('company_id', companyId);
+    if (error) throw new Error('the company could not be marked as moved in');
+  }
+
+  private async storeCampaigns(companyId: string, file: MoveFile, nowIso: string): Promise<void> {
+    const { data: top, error: topError } = await this.readEngineTable(companyId, () => this.client
       .schema(ENGINE_SCHEMA).from('records')
       .select('seq')
       .eq('client_id', companyId)
       .order('seq', { ascending: false })
       .limit(1)
-      .maybeSingle();
+      .maybeSingle());
     if (topError) throw new Error('campaigns could not be read');
     let seq = top ? Number((top as { seq: unknown }).seq) : 0;
-    for (const record of records) {
+    const rows: Record<string, unknown>[] = [];
+    for (const record of file.campaigns) {
       const runId = String(record.run_id);
-      const revision = typeof record.revision === 'number' && record.revision >= 1 ? Math.floor(record.revision) : 1;
+      const row = (kind: string, revision: number, body: unknown) =>
+        rows.push({ client_id: companyId, kind, record_id: runId, revision, seq, run_id: runId, text: canonicalJson(body) });
+      // The engine refuses the next change of a record whose revisions do not run from 1 without a gap.
       seq += 1;
-      const row = {
+      for (let revision = 1; revision <= Number(record.revision); revision += 1) {
+        row('campaign', revision, { ...record, revision });
+      }
+      seq += 1;
+      row('campaign_move', 1, {
+        schema_version: '1.0',
         client_id: companyId,
-        kind: 'campaign',
-        record_id: runId,
-        revision,
-        seq,
+        workspace_id: record.workspace_id ?? companyId,
+        location_id: record.location_id ?? 'not-connected',
         run_id: runId,
-        text: canonicalJson(record),
-      };
-      const { error } = await this.client
-        .schema(ENGINE_SCHEMA).from('records')
-        .upsert(row, { onConflict: 'client_id,kind,record_id,revision', ignoreDuplicates: true });
-      if (error) throw new Error('campaign could not be stored');
+        kind: 'campaign_move',
+        record_id: runId,
+        revision: 1,
+        body: { state: 'moved', from: 'box', to: 'app', digest: file.digest, exported_at: file.exported_at, at: nowIso },
+      });
     }
+    // One statement, so a company is never moved in by half.
+    const { error } = await this.client
+      .schema(ENGINE_SCHEMA).from('records')
+      .upsert(rows, { onConflict: 'client_id,kind,record_id,revision', ignoreDuplicates: true });
+    if (error) throw new Error('campaigns could not be stored');
   }
 
   async exportCampaigns(companyId: string): Promise<DoorCampaign[]> {
-    const { data, error } = await this.client
+    const { data, error } = await this.readEngineTable(companyId, () => this.client
       .schema(ENGINE_SCHEMA).from('records')
       .select('record_id, revision, seq, text')
       .eq('client_id', companyId)
       .eq('kind', 'campaign')
       .order('record_id', { ascending: true })
-      .order('revision', { ascending: false });
+      .order('revision', { ascending: false }));
     if (error) throw new Error('campaigns could not be read');
     const seen = new Map<string, DoorCampaign>();
     for (const raw of (data ?? []) as Record<string, unknown>[]) {
@@ -1092,15 +1176,19 @@ async function handleReadChat(ctx: CallContext, call: ReadChatCall): Promise<Res
   const origin = originTagForChat(chat.chat_id);
   const events = await deps.store.listEvents(companyId);
   const cards: unknown[] = [];
+  const chatEvents: ThreadEvent[] = [];
   for (const event of events) {
-    if (event.run_id === null || !runIds.includes(event.run_id)) continue;
     const parsed = JSON.parse(event.text) as unknown;
-    if (!isObject(parsed) || parsed.event_type !== 'card') continue;
-    const eventOrigin = parsed.origin;
-    if (isObject(eventOrigin) && eventOrigin.ref === origin) cards.push(parsed);
+    if (!isObject(parsed) || !isObject(parsed.origin) || parsed.origin.ref !== origin) continue;
+    // What the agent says is stored even before the chat has a campaign.
+    const threadEvent = normalizeThreadEvent(liftChatEvent(parsed), chat.chat_id);
+    if (threadEvent) chatEvents.push(threadEvent);
+    if (parsed.event_type === 'card' && event.run_id !== null && runIds.includes(event.run_id)) cards.push(parsed);
   }
   const latestOwner = [...turns].reverse().find((turn) => turn.role === 'owner') ?? null;
-  const latestAgent = [...turns].reverse().find((turn) => turn.role === 'agent') ?? null;
+  // The agent's words are the engine's events, never a stored turn.
+  const agentTurnId =
+    [...chatEvents].reverse().find((event) => event.turn_id !== null && agentWordsForTurn([event], event.turn_id))?.turn_id ?? null;
   const waiting = await deps.store.getWaitingQuestion(companyId, call.chat_id);
   const chatRecord = chatRecordFromRow(
     {
@@ -1118,8 +1206,8 @@ async function handleReadChat(ctx: CallContext, call: ReadChatCall): Promise<Res
     okBody(ctx, call, {
       chat: chatRecord,
       latest_owner_words: latestOwner ? latestOwner.text : null,
-      latest_agent_words: latestAgent ? latestAgent.text : null,
-      latest_turn_id: latestOwner?.turn_id ?? latestAgent?.turn_id ?? null,
+      latest_agent_words: agentTurnId ? agentWordsForTurn(chatEvents, agentTurnId) : null,
+      latest_turn_id: turns.at(-1)?.turn_id ?? null,
       waiting_question: waiting,
       cards,
     }),
@@ -1288,6 +1376,9 @@ async function handleReadEvents(ctx: CallContext, call: ReadEventsCall): Promise
   );
 }
 
+// shortcut: every earlier revision is stored as a full row; raise it when a real campaign has more.
+const MAX_MOVED_REVISION = 5000;
+
 type TransferCampaignCall = Extract<z.infer<typeof interfaceCallSchema>, { call: 'transfer_campaign' }>;
 
 async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCall): Promise<Response> {
@@ -1331,11 +1422,31 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
     if (record.client_id !== undefined && record.client_id !== companyId) {
       return refuse('door_move_file_company', 'A campaign in the move file names another company.', 403);
     }
+    const revision = record.revision;
+    if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1 || revision > MAX_MOVED_REVISION) {
+      return refuse('door_move_file_malformed', 'A campaign in the move file has no usable revision.', 400);
+    }
   }
-  if (!file.campaigns.some((record) => record.run_id === call.run_id)) {
+  // A box with no campaign sends an empty file: the company is moved in with nothing to carry.
+  if (file.campaigns.length > 0 && !file.campaigns.some((record) => record.run_id === call.run_id)) {
     return refuse('door_campaign_not_found', 'The move file does not hold that campaign.', 400);
   }
-  await deps.store.importCampaigns(companyId, file.campaigns);
+  // The same file again is already here, and the app may have changed those campaigns since.
+  if ((await deps.store.importedMove(companyId)) !== file.digest) {
+    const here = new Map((await deps.store.exportCampaigns(companyId)).map((record) => [record.run_id, record]));
+    const other = file.campaigns.find((record) => {
+      const kept = here.get(record.run_id);
+      return kept !== undefined && canonicalJson(kept) !== canonicalJson(record);
+    });
+    if (other) {
+      return refuse(
+        'door_campaign_differs',
+        `The app already has campaign ${String(other.run_id)} with other content. Nothing was overwritten.`,
+        409,
+      );
+    }
+    await deps.store.importCampaigns(companyId, file, nowIso);
+  }
   return jsonResponse(
     okBody(ctx, call, {
       direction: 'import',
@@ -1495,7 +1606,8 @@ export function makeDoorHandler(getDeps: () => DoorsDeps | null): DoorHandler {
           return refuse('door_call_malformed', 'The call is not one of the six version 1 calls.', 400);
         }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof RecordsNotReady) return refuse('door_unavailable', error.message, 503);
       return refuse('door_unavailable', 'The app could not answer this call right now.', 500);
     }
   };

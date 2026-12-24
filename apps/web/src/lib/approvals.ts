@@ -398,8 +398,9 @@ export function currentPublishRecordSource(): PublishRecordSource | null {
   return source && typeof source === 'object' ? (source as PublishRecordSource) : null;
 }
 
-// Runs once, on the first decision, a no included. Answers false when the
-// decision set nothing going.
+// Called on the first decision, a no included, and again when the same approval is
+// decided again, because the first call may have failed: it must do its work once per
+// approval, however often it is called. Answers false when it set nothing going.
 export type ApprovedActionRunner = (approval: ApprovalRecord) => Promise<boolean | void> | boolean | void;
 
 const APPROVED_ACTION_SLOT = Symbol.for('funnel-studio.approvals.action-runner');
@@ -462,7 +463,8 @@ export class SupabaseApprovalTurnStates implements ApprovalTurnStates {
         .from('turn_states')
         .update({ state: decidedTurnState(row.state, approval), updated_at: isoSeconds(now.getTime()) })
         .eq('company_id', approval.company_id)
-        .eq('state_key', row.state_key);
+        .eq('state_key', row.state_key)
+        .eq('state->outcome->>approval_id', approval.approval_id); // never over a turn that has gone on since
       if (saved.error) throw new Error('the waiting turn could not be updated');
       turnIds.push(row.state.turn_id);
     }
@@ -510,7 +512,9 @@ export function makeApprovalActionRunner(
     let resumed = false;
     const waiting = await jobs.listJobs({ company_id: approval.company_id, kind: 'turn', states: ['waiting'] });
     for (const job of waiting) {
-      if (job.waiting_on !== 'approval' || !turnIds.includes(String(job.payload.turn_id))) continue;
+      const asked =
+        job.payload.waiting_approval_id === approval.approval_id || turnIds.includes(String(job.payload.turn_id));
+      if (job.waiting_on !== 'approval' || !asked) continue;
       const row = await resumeWaitingJob(jobs, job.job_id, approval.company_id, now());
       if (row?.state === 'queued') resumed = true;
     }
@@ -1090,14 +1094,25 @@ export async function decideApproval(input: {
   const record = parseApprovalRecord(existing);
   const nowMs = input.now.getTime();
   const eventWriter = input.events === undefined ? currentApprovalEventWriter() : input.events;
-  if (record.status !== 'pending') {
-    await recordApprovalEvent(eventWriter, record);
-    return { approval: record, replayed: true, action_ran: false };
-  }
+  const runner = input.runApprovedAction === undefined ? currentApprovalActionRunner() : input.runApprovedAction;
+  const setGoing = async (decided: ApprovalRecord): Promise<boolean> => {
+    if (!runner) return false;
+    try {
+      return (await runner(decided)) !== false;
+    } catch {
+      // The decision is stored; deciding again calls the runner again.
+      throw new ApprovalsError('action_failed', 500, 'The decision was saved, but the action could not run.');
+    }
+  };
+  const replay = async (first: ApprovalRecord): Promise<DecisionResult> => {
+    await setGoing(first);
+    await recordApprovalEvent(eventWriter, first);
+    return { approval: first, replayed: true, action_ran: false };
+  };
+  if (record.status !== 'pending') return replay(record);
   if (Date.parse(record.request.expires_at) <= nowMs) {
     throw new ApprovalsError('approval_expired', 409, 'This approval has run out.');
   }
-  const runner = input.runApprovedAction === undefined ? currentApprovalActionRunner() : input.runApprovedAction;
   if (input.decision === 'approved' && !runner) {
     throw new ApprovalsError(
       'action_failed',
@@ -1117,21 +1132,10 @@ export async function decideApproval(input: {
   );
   if (outcome.updated === null) {
     if (!outcome.existing) throw new ApprovalsError('not_found', 404, 'That approval is not in this company.');
-    const winner = parseApprovalRecord(outcome.existing);
-    await recordApprovalEvent(eventWriter, winner);
-    return { approval: winner, replayed: true, action_ran: false };
+    return replay(parseApprovalRecord(outcome.existing));
   }
   const updated = parseApprovalRecord(outcome.updated);
-  let actionRan = false;
-  if (runner) {
-    try {
-      actionRan = (await runner(updated)) !== false;
-    } catch {
-      // The decision is stored and only the winning caller reaches the runner;
-      // a retry returns the first decision and never runs the action twice.
-      throw new ApprovalsError('action_failed', 500, 'The decision was saved, but the action could not run.');
-    }
-  }
+  const actionRan = await setGoing(updated);
   await recordApprovalEvent(eventWriter, updated);
   return { approval: updated, replayed: false, action_ran: actionRan };
 }

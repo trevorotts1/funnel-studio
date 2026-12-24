@@ -152,13 +152,15 @@ export type JobOutcome =
   | { state: 'done'; reason?: string | null }
   | { state: 'stopped'; reason?: string | null }
   | { state: 'failed'; reason: string }
-  | { state: 'waiting'; waiting_on: WaitingOn; reason: string }
+  // payload: what the waiting job must keep about its wait, in place of the job's payload.
+  | { state: 'waiting'; waiting_on: WaitingOn; reason: string; payload?: Record<string, unknown> }
   | { state: 'queued'; reason: typeof REASON_DATABASE_BUSY } // it could not begin: the next keeper starts it
   | { state: 'running' };
 
 export type JobRunContext = {
   now: () => Date;
-  heartbeat: () => Promise<JobRow>;
+  // A longer lease than usual keeps the job from being started again for that long.
+  heartbeat: (leaseSeconds?: number) => Promise<JobRow>;
   shouldStop: () => Promise<boolean>;
 };
 
@@ -393,6 +395,7 @@ export async function finishJob(
       reason: oneLine(outcome.reason, 'waiting reason'),
       lease_expires_at: null,
       updated_at: at,
+      ...(outcome.payload ? { payload: checkPayload(outcome.payload) } : {}),
     });
   }
   if (outcome.state === 'failed') {
@@ -699,8 +702,11 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     try {
       const ctx: JobRunContext = {
         now: () => clock(),
-        heartbeat: async () => {
-          const renewed = await heartbeatJob(store, claimed.job_id, claimed.company_id, claimed.attempts, deps);
+        heartbeat: async (longer = 0) => {
+          const renewed = await heartbeatJob(store, claimed.job_id, claimed.company_id, claimed.attempts, {
+            ...deps,
+            leaseSeconds: Math.max(longer, leaseSeconds),
+          });
           if (!renewed) throw new Error('The job lease was lost.');
           return renewed;
         },

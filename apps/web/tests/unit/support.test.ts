@@ -833,6 +833,13 @@ test('admin console: make a company, make a pairing code, switch the app, set ca
   assert.equal(JSON.stringify(await h.store.listLog()).includes('owner_a@example.test'), false, 'the owner email is never written to the log');
   assert.equal(JSON.stringify(await h.store.listLog()).includes(code), false, 'the code is never written to the log');
 
+  // Not before the box's campaigns are moved in (Design 7).
+  const early = await callAdmin(h.adminRoute, 'POST', `companies/${company.company_id}/app`, { token: TOKEN_ADMIN, body: { app_on: true } });
+  assert.deepEqual([early.status, early.json?.refusal], [409, 'campaigns_not_moved']);
+  assert.match(String(early.json?.message), /commands\.run move --client/);
+  assert.equal((await h.store.getCompany(company.company_id))?.app_on, false);
+  h.store.companies.find((row) => row.company_id === company.company_id)!.campaigns_moved_at = isoSeconds(T0);
+
   // Switch the app on and off; a bad value or unknown company is refused.
   const on = await callAdmin(h.adminRoute, 'POST', `companies/${company.company_id}/app`, {
     token: TOKEN_ADMIN,
