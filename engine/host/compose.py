@@ -34,7 +34,7 @@ from engine.host.pageworker import look
 from engine.host.runner.files import RunnerFilesError, SupabaseStorageFiles
 from engine.host.store_conn import CloudStoreHost, install_cloud_dialect
 from engine.host.toolbox import SkillPack, ToolboxHost
-from engine.host.webpage import page_reader
+from engine.host.webpage import own_page_reader, page_reader
 
 FILES_BUCKET = "company-files"  # the name lib/sandbox.ts hands every job
 CONNECTION_FIELDS = ("connection_id", "company_id", "connection_name", "kind", "address", "key_name")
@@ -173,7 +173,9 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
         if exc.name not in ("ufa", "ufa.studio", "ufa.studio.composition"):
             raise
         return None
-    engine = composition.compose(host, now=clock, page_fetch=page_reader(lambda site: owner_words(host, site)))
+    engine = composition.compose(host, now=clock, page_fetch=page_reader(lambda site: owner_words(host, site)),
+                                 page_read=own_page_reader(lambda: [account["domain"] for account in engine.store.find(
+                                     host.connector.company_id, "binding") if account["domain"]]))
     dispatcher, box = engine.dispatcher, engine.approvals
     bridge = cloud_approvals_module(host, now=clock, inner=box)
     for part in vars(engine).values():
