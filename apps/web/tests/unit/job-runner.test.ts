@@ -341,7 +341,7 @@ test('a turn that asks for an approval waits, and the keeper takes it up again o
   assert.equal(turnCalls(h), 2);
   assert.equal(h.db.tables.turn_states[0].state.steps[0].result.details.status, 'approved', 'the agent hears the answer');
   await h.keep(false);
-  assert.equal((await h.jobs.listJobs({ kind: 'light' })).length, 1, 'what the yes allows is queued once');
+  assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 1, 'what the yes allows is queued once');
   assert.equal(turnCalls(h), 2);
 });
 
@@ -357,7 +357,7 @@ test('a decision made before the job is saved as waiting still wakes the turn, w
     await h.keep(false);
     assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
     assert.equal(turnCalls(h), 2);
-    assert.equal((await h.jobs.listJobs({ kind: 'light' })).length, 1);
+    assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 1);
   }
 });
 
@@ -384,7 +384,7 @@ test('an approval that runs out undecided is told to its turn, frees the chat an
   assert.deepEqual(h.told.map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'expired']]);
   await h.keep(false);
   assert.deepEqual([h.told.length, turnCalls(h)], [1, 2], 'closed once');
-  assert.equal((await h.jobs.listJobs({ kind: 'light' })).length, 0);
+  assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 0);
 
   const client = h.db as unknown as SupabaseClient;
   const deps = { ...createSessionThreadDeps({ url: 'x', publicKey: 'x', token: 'x', client, engineClient: client, now: h.now }), jobs: h.jobs };
