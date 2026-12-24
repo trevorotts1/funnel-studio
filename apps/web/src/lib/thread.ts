@@ -52,6 +52,8 @@ import {
   type Turn,
   type WorkingMode,
 } from '../components/thread/view';
+import { lookOf } from './cards';
+import { pagePictureRef } from './engine-files';
 import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from './engine-store';
 
 export type { WorkingMode };
@@ -1085,15 +1087,6 @@ function isScreenRead(event: Record<string, unknown>): boolean {
 }
 
 // The look of a stored revision in the words lib/cards.ts reads.
-function lookOf(receipt: unknown): { look: string; look_lines?: string[] } | null {
-  if (!isRecord(receipt) || typeof receipt.status !== 'string') return null;
-  if (receipt.status === 'failed' || receipt.status === 'third_look_needed') {
-    return { look: `round ${receipt.round} of 3`, look_lines: receipt.failing_lines as string[] };
-  }
-  if (receipt.status === 'blocked') return { look: 'blocked', look_lines: receipt.failing_lines as string[] };
-  return { look: receipt.status === 'passed' ? 'passed' : 'not looked at' };
-}
-
 const PAGE_CARD_STATES: Record<string, string> = { live: 'live', waiting_on_owner: 'waiting_for_yes' };
 
 // The engine's page and quiz cards name their stored record; the card on screen
@@ -1145,7 +1138,14 @@ async function withRecordPayloads(
       payload: {
         ...(isQuiz
           ? { quiz_id: record.id, quiz_name: body.title ?? event.title }
-          : { page_id: record.id, page_name: event.title, campaign_run_id: event.run_id }),
+          : {
+              page_id: record.id,
+              page_name: event.title,
+              campaign_run_id: event.run_id,
+              picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'phone'),
+              narrow_picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'phone'),
+              wide_picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'desktop'),
+            }),
         state: PAGE_CARD_STATES[String(event.state)] ?? 'draft',
         layout_name: design.layout ?? null,
         art_direction: design.direction ?? null,

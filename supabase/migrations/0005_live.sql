@@ -87,7 +87,7 @@ $$;
 do $$
 begin
   if to_regclass('realtime.messages') is not null then
-    execute 'alter table realtime.messages enable row level security';
+    -- Its row rules are on already, and the table is Supabase's own: "alter table" here stops the migration (42501).
 
     if not exists (
       select 1 from pg_policies

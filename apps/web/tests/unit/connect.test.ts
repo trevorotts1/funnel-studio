@@ -826,16 +826,16 @@ test('F112-A2 the browser sends a pasted key once over the session', async () =>
     assert.equal(calls[0].init.method, 'POST');
     assert.equal(calls[0].init.credentials, 'same-origin', 'top page rides the first-party cookie');
     assert.equal(calls[0].init.cache, 'no-store');
-    const topHeaders = calls[0].init.headers as Record<string, string>;
-    assert.equal(topHeaders['x-fs-frame'], '0');
-    assert.equal(topHeaders[SESSION_HEADER], undefined);
+    const topHeaders = new Headers(calls[0].init.headers);
+    assert.equal(topHeaders.get('x-fs-frame'), '0');
+    assert.equal(topHeaders.get(SESSION_HEADER), null);
     const bodyText = String(calls[0].init.body);
     const body = JSON.parse(bodyText) as Record<string, unknown>;
     assert.equal(body.action, 'add_model');
     assert.equal(body.model, 'example-model');
     assert.equal(body.key, FAKE_KEY);
     assert.equal(bodyText.split(FAKE_KEY).length - 1, 1, 'the key appears once in the request');
-    assert.equal(JSON.stringify(calls[0].init.headers ?? {}).includes(FAKE_KEY), false);
+    assert.equal(JSON.stringify([...topHeaders]).includes(FAKE_KEY), false);
     assert.equal(calls[0].url.includes(FAKE_KEY), false);
     assert.equal(JSON.stringify(result).includes(FAKE_KEY), false);
   } finally {

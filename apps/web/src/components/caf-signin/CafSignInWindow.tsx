@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { apiFetch } from '../../lib/auth/client';
 import { Button, Window } from '../ui/primitives';
 import {
   CAF_SIGNIN_DONE_LINE,
@@ -52,7 +53,7 @@ async function postWindow(
   body: unknown,
   headers: Record<string, string>,
 ): Promise<Record<string, unknown>> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     credentials: 'same-origin',

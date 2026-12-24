@@ -4,6 +4,7 @@
 
 import type { ReactNode } from 'react';
 import { z } from 'zod';
+import { apiFetch } from '../../lib/auth/client';
 import {
   chatSchema,
   jobStateSchema,
@@ -431,10 +432,9 @@ export function buildFetchTransport(options: {
   fetchImpl?: typeof fetch;
 } = {}): ThreadTransport {
   const base = options.basePath ?? '/api/message';
-  const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
+  const fetchImpl = options.fetchImpl ?? apiFetch;
 
   async function call(path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!fetchImpl) throw new ThreadTransportError('Chat is not available right now.', 'message_failed', 503);
     const response = await fetchImpl(`${base}${path}`, {
       method: body ? 'POST' : 'GET',
       credentials: options.frame ? 'omit' : 'same-origin',

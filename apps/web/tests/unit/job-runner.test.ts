@@ -98,6 +98,7 @@ class StandInDatabase {
       }
       return found.slice(0, most).map((row) => ({ ...row }));
     };
+    const at = (row: Row, column: string) => column.split(/->>?/).reduce<any>((value, key) => value?.[key], row);
     const query: any = {
       select: () => query,
       insert: (row: Row) => {
@@ -108,8 +109,10 @@ class StandInDatabase {
       },
       update: (values: Row) => ((patch = values), query),
       // Also PostgREST's paths into a JSON column, such as state->outcome->>approval_id.
-      eq: (column: string, value: unknown) => (tests.push((row) => column.split(/->>?/).reduce<any>((at, key) => at?.[key], row) === value), query),
+      eq: (column: string, value: unknown) => (tests.push((row) => at(row, column) === value), query),
       is: (column: string, value: unknown) => (tests.push((row) => (row[column] ?? null) === value), query),
+      lte: (column: string, value: string) => (tests.push((row) => String(at(row, column)) <= value), query),
+      gt: (column: string, value: string) => (tests.push((row) => String(at(row, column)) > value), query),
       in: (column: string, values: unknown[]) => (tests.push((row) => values.includes(row[column])), query),
       order: (column: string, how: { ascending?: boolean } = {}) => ((sort = { column, ascending: how.ascending !== false }), query),
       limit: (count: number) => ((most = count), query),
@@ -183,6 +186,8 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
   const files: string[] = [];
   let stopped = 0;
   let clock = NOW.getTime();
+  const told: Row[] = [];
+  const events = { emit: async (approval: Row) => void told.push(approval) };
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as Row;
     calls.push({ url: String(url), authorization: new Headers(init.headers).get('authorization'), body });
@@ -212,13 +217,13 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
     });
   // As the keeper route does it: first the waiting jobs that can go on, then the run.
   const keep = async (timedEngine?: false) => {
-    await wakeWaitingJobs({ client: db as unknown as SupabaseClient, jobs, now: () => new Date(clock) });
+    await wakeWaitingJobs({ client: db as unknown as SupabaseClient, jobs, events, now: () => new Date(clock) });
     const runner = makeRunner();
     assert.ok(runner, 'the settings are there, so there is a runner');
     return keeperRun({ store: jobs, runner, timedEngine, now: () => new Date(clock) });
   };
   return {
-    db, jobs, calls, sandboxes, files, makeRunner, keep,
+    db, jobs, calls, sandboxes, files, makeRunner, keep, events, told,
     stopped: () => stopped,
     later: (ms: number) => void (clock += ms),
     now: () => new Date(clock),
@@ -344,7 +349,7 @@ test('a turn that asks for an approval waits, and the keeper takes it up again o
   assert.equal(turnCalls(h), 2);
   assert.equal(h.db.tables.turn_states[0].state.steps[0].result.details.status, 'approved', 'the agent hears the answer');
   await h.keep(false);
-  assert.equal((await h.jobs.listJobs({ kind: 'light' })).length, 1, 'what the yes allows is queued once');
+  assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 1, 'what the yes allows is queued once');
   assert.equal(turnCalls(h), 2);
 });
 
@@ -360,8 +365,90 @@ test('a decision made before the job is saved as waiting still wakes the turn, w
     await h.keep(false);
     assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
     assert.equal(turnCalls(h), 2);
-    assert.equal((await h.jobs.listJobs({ kind: 'light' })).length, 1);
+    assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 1);
   }
+});
+
+// Company B's stored yes has no job either, so the keeper tells of that one too.
+const toldOwn = (h: { told: Row[] }) => h.told.filter((row) => row.company_id === A);
+
+test('a no whose waking failed is told by the keeper to the turn, the chat and Command Center', async () => {
+  const h = engineThatAsks();
+  const job = await queueTurn(h.jobs);
+  await h.keep(false);
+  Object.assign(h.db.tables.approvals[1], YES, { status: 'changes_requested' }); // saved, and nothing after it
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.deepEqual(toldOwn(h).map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'changes_requested']]);
+  assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 0);
+});
+
+const DAY = 24 * 60 * 60_000;
+
+test('an approval that runs out undecided is told to its turn, frees the chat and carries nothing out', async () => {
+  const h = engineThatAsks();
+  h.db.tables.approvals.push({ company_id: A, ...UNDECIDED, approval_id: 'approval_later', request: { ...APPROVAL.request, expires_at: '2027-01-24T18:00:00Z' } });
+  const job = await queueTurn(h.jobs);
+  await h.keep(false);
+  h.later(Date.parse(APPROVAL.request.expires_at) - h.now().getTime()); // the owner may be deciding in this very second
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'waiting');
+  assert.equal(toldOwn(h).length, 0);
+
+  h.later(60_000);
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal(h.db.tables.chats[0].state, 'idle');
+  const { message, details } = h.db.tables.turn_states[0].state.steps[0].result;
+  assert.equal(details.status, 'expired');
+  assert.match(message, /ran out\. It is not approved and nothing was done\./);
+  assert.deepEqual(h.db.tables.approvals.map((row) => row.status), ['approved', 'expired', 'pending']);
+  assert.deepEqual(toldOwn(h).map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'expired']]);
+  await h.keep(false);
+  assert.deepEqual([toldOwn(h).length, turnCalls(h)], [1, 2], 'closed once');
+  assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 0);
+
+  const client = h.db as unknown as SupabaseClient;
+  const deps = { ...createSessionThreadDeps({ url: 'x', publicKey: 'x', token: 'x', client, engineClient: client, now: h.now }), jobs: h.jobs };
+  const sent = await sendOwnerMessage(deps, { companyId: A, userId: OWNER, role: 'owner' }, {
+    chat_id: CHAT, text: 'Ask me again.', request_key: 'after_1',
+  } as Parameters<typeof sendOwnerMessage>[2]);
+  assert.equal(sent.kind, 'turn', 'the next message is not held in line');
+});
+
+test('closing an approval that ran out is finished by the next keeper when a part of it fails', async () => {
+  const h = engineThatAsks();
+  const job = await queueTurn(h.jobs);
+  await h.keep(false);
+  h.later(DAY + 60_000);
+  const emit = h.events.emit;
+  h.events.emit = async () => { throw new Error('the engine did not answer'); };
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done', 'the chat does not wait for the event');
+  assert.equal(h.db.tables.approvals[1].status, 'pending');
+  h.events.emit = emit;
+  await h.keep(false);
+  assert.deepEqual([h.db.tables.approvals[1].status, toldOwn(h).length, turnCalls(h)], ['expired', 1, 2]);
+});
+
+test('a yes asked from a screen whose waking failed is set going by the keeper, once, and never after it ran out', async () => {
+  const h = harness((body) => (body.op === 'command' ? { state: 'done' } : { records: [] }));
+  h.db.tables.approvals = [
+    { company_id: A, ...APPROVAL, ...YES },
+    { company_id: A, ...APPROVAL, ...YES, approval_id: 'approval_old', request: { ...APPROVAL.request, expires_at: T } },
+    { company_id: A, ...UNDECIDED, approval_id: 'approval_open' },
+    { company_id: A, ...APPROVAL, ...YES, status: 'changes_requested', approval_id: 'approval_no' },
+  ];
+  const emit = h.events.emit;
+  h.events.emit = async () => { throw new Error('the engine did not answer'); };
+  await h.keep(false);
+  h.events.emit = emit;
+  await h.keep(false);
+  await h.keep(false);
+  assert.deepEqual(h.told.map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'approved']], 'the chat and Command Center hear the yes');
+  const light = await h.jobs.listJobs({ kind: 'light' });
+  assert.deepEqual(light.map((job) => [job.company_id, job.payload.approval_id, job.payload.decided_by]), [[A, 'approval_1', OWNER]]);
+  assert.equal(light[0].attempts, 1);
 });
 
 test('the door finds the question a turn stopped at, with its choices, until it is answered', async () => {
