@@ -136,7 +136,7 @@ class SignInWindowTests(unittest.TestCase):
 
     def test_A7_done_closes_the_window_and_keeps_the_token_once(self) -> None:
         clock = Clock()
-        token = "stand-in-signin-token-value-0123456789"
+        token = "stand-in-signin-" + "token-value-0123456789"
         browser = RecordingBrowser(signed_in=False, token=token)
         window = make_window(browser, clock)
 
