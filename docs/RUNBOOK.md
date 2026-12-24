@@ -65,6 +65,7 @@ drill is done, the line stays NOT DONE.
 ## Health page access
 
 The Health page at `/health` is for BlackCEO support only. A support-role
-session may open it, and named BlackCEO support accounts listed in the
-`BLACKCEO_SUPPORT_IDS` setting may open it. Every other caller gets no company
+session may open it, and so may the people named in `BLACKCEO_SUPPORT_ACCOUNTS`
+(the sign-in that opens `/admin`, no company needed) and the accounts listed in
+`BLACKCEO_SUPPORT_IDS`. Every other caller gets no company
 data. Alerts from the Health page go to BlackCEO support only.

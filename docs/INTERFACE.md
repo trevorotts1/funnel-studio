@@ -116,8 +116,9 @@ wrong question id or a chat with no waiting question is refused with
 is refused with `door_choice_out_of_range` (400). A right answer stores the
 owner's words as one turn, sets the chat to working, clears the waiting
 question and queues one `turn` job. The waiting question is read from the
-company's latest waiting job on that chat (`waiting_on: "owner"`, payload
-`question_id` and `choices`); F100's turn runner owns the job's resume.
+company's latest waiting job on that chat (`waiting_on: "owner"`,
+`payload.waiting_question { question_id, choices }`, written by the turn runner
+when a turn stops at a question).
 
 ### read_chat
 
@@ -125,11 +126,17 @@ Reads only the caller's company's chat. It answers with:
 
 - `chat`: the frozen `chat` shape (`chat_id`, `company_id`, `title`, `state`,
   `last_activity_at`, `hidden`, `campaign_run_ids`, `created_at`);
-- `latest_owner_words` and `latest_agent_words`: the last stored turn of each
-  role, or `null`;
-- `latest_turn_id`: the later of those two, or `null`;
+- `latest_owner_words`: the owner's last stored turn, or `null`;
+- `latest_agent_words`: what the agent said in the newest turn it spoke in: its
+  stored message events whose `origin.ref` is exactly `studio:<chat id>`, in
+  stored order, then the prompt of the question it asked, with an empty line
+  between them. A linked campaign is not needed. `null` only when the agent has
+  said nothing in this chat;
+- `latest_turn_id`: the chat's last stored turn, or `null`;
 - `cards`: the stored card events of the campaigns linked to this chat whose
-  `origin.ref` is exactly `studio:<chat id>`, in stored order;
+  `origin.ref` is exactly `studio:<chat id>`, in stored order. A question the
+  agent asks is not among them: it is stored as a named event of `event_type`
+  `question`, and arrives in `latest_agent_words` and `waiting_question`;
 - `waiting_question`: `{ question_id, choices }` or `null`.
 
 A chat id of another company answers `door_chat_not_found` (404).
@@ -200,10 +207,16 @@ A move file is F64's `move-file` shape of `docs/CONTRACT.md` section 6
   (`door_move_file_company`, 403 otherwise). Every campaign record must name a
   valid `run_id`, and any record that names a `client_id` must name the
   caller's company. The digest is recomputed: a mismatch is refused with
-  `door_move_file_digest` (400). The requested `run_id` must be in the file.
-  Importing writes the stored campaign rows unchanged and is idempotent: the
-  same file twice, or a repeat with one request key, adds no duplicate row and
-  changes no stored campaign.
+  `door_move_file_digest` (400). The requested `run_id` must be in the file,
+  unless the file is empty: a box with no campaign sends an empty file.
+  Importing writes every revision of each campaign from 1 (the engine takes no
+  gap), the newest one unchanged, with the `campaign_move` stamp that says it
+  moved to the app, in one statement. Then it marks the company
+  (`companies.campaigns_moved_at` and `campaigns_move_digest`), which `/admin`
+  asks for before it turns the app on. The same file again answers yes and
+  writes nothing. Another file that names a campaign the app already holds with
+  other content is refused with `door_campaign_differs` (409) and overwrites
+  nothing.
 
 No door ever moves a campaign to a different company, and no door reads or
 writes another company's campaigns.
@@ -247,7 +260,7 @@ open-link trade's 303.
 | `door_move_file_malformed` | 400 | a campaign record in the move file has no valid `run_id` |
 | `door_link_unknown`, `door_link_used`, `door_link_expired` | 401 | the open link is unknown, used before, or older than ten minutes |
 | `door_link_refused` | 403 | the owner's session could not be built |
-| `door_unavailable` | 503 / 500 | settings (including `UFA_OWNER_LINK_SECRET` for `owner_link`) or the session issuer are absent, or the app could not answer |
+| `door_unavailable` | 503 / 500 | settings (including `UFA_OWNER_LINK_SECRET` for `owner_link`) or the session issuer are absent, the engine's tables are not ready yet (the message says so), or the app could not answer |
 
 ## Rate limit: 20 calls a minute per server copy
 

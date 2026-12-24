@@ -812,7 +812,8 @@ class Conductor:
                     self.emit(self._question_event(req, origin, bits, question_id=question_id))
                     reason = one_line(bits["prompt"])
                     return self._finish_waiting(
-                        req, state_key, state, "owner", reason, terminal=True, question_id=question_id
+                        req, state_key, state, "owner", reason, terminal=True, question_id=question_id,
+                        choices=bits["labels"],
                     )
 
                 key = name + "\x00" + canonical_json(arguments)
@@ -875,6 +876,7 @@ class Conductor:
             "commands_run": sum(1 for step in state["steps"] if step.get("executed", True)),
             "approval_id": None,
             "question_id": None,
+            "choices": None,
             "long_job_id": None,
             "final_text": None,
         }
@@ -907,12 +909,14 @@ class Conductor:
         terminal: bool,
         approval_id: Optional[str] = None,
         question_id: Optional[str] = None,
+        choices: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         outcome = self._base_outcome(req, state, state_name="waiting")
         outcome["waiting_on"] = waiting_on
         outcome["reason"] = one_line(reason)
         outcome["approval_id"] = approval_id
         outcome["question_id"] = question_id
+        outcome["choices"] = choices
         if terminal:
             state["done"] = True
             state["outcome"] = copy.deepcopy(outcome)

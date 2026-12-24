@@ -24,9 +24,11 @@ import {
   DOOR_SIGNATURE_HEADER,
   DOOR_TIME_HEADER,
   DOORS_ROUTE,
+  ENGINE_NOT_ANSWERING_WORDS,
   KEEPER_STOPPED_WORDS,
   MemoryDoorStore,
   OPEN_LINK_ROUTE,
+  RECORDS_NOT_READY_WORDS,
   SLOW_DOWN_WORDS,
   SlidingWindowRateLimiter,
   SupabaseDoorStore,
@@ -1109,6 +1111,70 @@ test('F97-A6: with the keeper stopped each call says so in words and still queue
 // The remaining calls: read_chat, answer_question, owner_link, transfer_campaign
 // ---------------------------------------------------------------------------
 
+// As the engine stores them (EngineBridge.emit, engine/host/compose.py): the agent has no turn of its own.
+function agentEvent(companyId: string, chatId: string, turnId: string, runId: string | null, eventType: string, body: Record<string, unknown>) {
+  return {
+    client_id: companyId, run_id: runId, event_type: eventType,
+    origin: { door: 'app', ref: originTagForChat(chatId) }, occurred_at: iso(T0 - 20_000),
+    body: { chat_id: chatId, turn_id: turnId, created_at: iso(T0 - 20_000), ...body },
+  };
+}
+function seedAgentWords(h: ReturnType<typeof makeHarness>, companyId: string, chatId: string, turnId: string, text: string, runId: string | null = null): void {
+  h.store.seedEvent({
+    company_id: companyId,
+    run_id: runId,
+    event: {
+      ...agentEvent(companyId, chatId, turnId, runId, 'message', { role: 'agent', text }),
+      event_id: `message:${companyId}:${chatId}:${turnId}:${text}`,
+    },
+  });
+}
+function seedQuestionCard(h: ReturnType<typeof makeHarness>, companyId: string, chatId: string, turnId: string, prompt: string): void {
+  h.store.seedEvent({
+    company_id: companyId,
+    run_id: null,
+    event: {
+      ...agentEvent(companyId, chatId, turnId, null, 'question', {
+        kind: 'card', card_kind: 'question', state: 'waiting_on_owner', content: { text: prompt },
+        payload: { question_id: 'q_demo_1', questions: [{ question_id: 'q_demo_1', prompt, choices: [] }] },
+      }),
+      event_id: `card:question:${companyId}:${chatId}:${turnId}`,
+    },
+  });
+}
+
+test('read_chat gives the agent\'s newest words and its question in a chat with no campaign, never another chat\'s or company\'s', async () => {
+  const h = makeHarness();
+  const OTHER_CHAT = 'chat_other_same_company';
+  seedChat(h, COMPANY_A, CHAT_A, { state: 'waiting' });
+  seedChat(h, COMPANY_A, OTHER_CHAT, {});
+  const read = async (requestKey: string) =>
+    (await callA(h, { version: 1, call: 'read_chat', request_key: requestKey, door: 'chat', chat_id: CHAT_A })).json;
+
+  seedAgentWords(h, COMPANY_A, OTHER_CHAT, 'turn_other', 'Other chat words');
+  seedAgentWords(h, COMPANY_B, CHAT_A, 'turn_demo_1', 'Other company words');
+  assert.equal((await read('req_words_1'))?.latest_agent_words, null, 'the agent has said nothing here');
+
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_1', 'Hello.');
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_2', 'I can do that.');
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_2', 'One thing first.');
+  assert.equal((await read('req_words_2'))?.latest_agent_words, 'I can do that.\n\nOne thing first.');
+
+  h.store.seedWaitingQuestion(COMPANY_A, CHAT_A, { question_id: 'q_demo_1', choices: ['gold', 'blue'] });
+  seedQuestionCard(h, COMPANY_A, CHAT_A, 'turn_demo_2', 'Which colour?');
+  seedAgentWords(h, COMPANY_A, OTHER_CHAT, 'turn_other', 'Other chat words, later');
+  seedQuestionCard(h, COMPANY_A, OTHER_CHAT, 'turn_other', 'Other chat question');
+  seedQuestionCard(h, COMPANY_B, CHAT_A, 'turn_demo_2', 'Other company question');
+  const asked = await read('req_words_3');
+  assert.deepEqual((asked?.chat as Record<string, unknown>).campaign_run_ids, []);
+  assert.equal(asked?.latest_agent_words, 'I can do that.\n\nOne thing first.\n\nWhich colour?');
+  assert.deepEqual(asked?.waiting_question, { question_id: 'q_demo_1', choices: ['gold', 'blue'] });
+
+  // A turn that only asks.
+  seedQuestionCard(h, COMPANY_A, CHAT_A, 'turn_demo_3', 'Which size?');
+  assert.equal((await read('req_words_4'))?.latest_agent_words, 'Which size?');
+});
+
 test('read_chat returns the chat state, latest words, its cards and waiting question, for its company only', async () => {
   const h = makeHarness();
   seedChat(h, COMPANY_A, CHAT_A, { state: 'waiting', title: 'Evening class' });
@@ -1118,10 +1184,6 @@ test('read_chat returns the chat state, latest words, its cards and waiting ques
     text: 'Make me a page.', page_ref: null, request_key: 'req_old_1', created_at: iso(T0 - 30_000),
   });
   h.store.seedTurn({
-    turn_id: 'turn_demo_2', company_id: COMPANY_A, chat_id: CHAT_A, role: 'agent',
-    text: 'Which colour?', page_ref: null, request_key: null, created_at: iso(T0 - 20_000),
-  });
-  h.store.seedTurn({
     turn_id: 'turn_demo_3', company_id: COMPANY_B, chat_id: CHAT_B, role: 'owner',
     text: 'B secret words', page_ref: null, request_key: 'req_b_1', created_at: iso(T0 - 20_000),
   });
@@ -1129,6 +1191,7 @@ test('read_chat returns the chat state, latest words, its cards and waiting ques
   h.store.seedWaitingQuestion(COMPANY_A, CHAT_A, { question_id: 'q_demo_1', choices: ['gold', 'blue'] });
 
   const origin = originTagForChat(CHAT_A);
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_1', 'I can do that.', 'run_demo_a');
   h.store.seedEvent({
     company_id: COMPANY_A,
     run_id: 'run_demo_a',
@@ -1157,7 +1220,8 @@ test('read_chat returns the chat state, latest words, its cards and waiting ques
   assert.equal((r.json?.chat as Record<string, unknown>).state, 'waiting');
   assert.deepEqual((r.json?.chat as Record<string, unknown>).campaign_run_ids, ['run_demo_a']);
   assert.equal(r.json?.latest_owner_words, 'Make me a page.');
-  assert.equal(r.json?.latest_agent_words, 'Which colour?');
+  assert.equal(r.json?.latest_agent_words, 'I can do that.');
+  assert.equal(r.json?.latest_turn_id, 'turn_demo_1');
   const cards = r.json?.cards as Array<Record<string, unknown>>;
   assert.deepEqual(cards.map((card) => card.event_id), ['evt_card_1']);
   assert.equal((r.json?.waiting_question as Record<string, unknown>).question_id, 'q_demo_1');
@@ -1465,6 +1529,159 @@ test('transfer_campaign exports and imports a company move file with its digest,
   moveFileSchema.parse(sample);
   const { digest: sampleDigest, ...sampleUnsigned } = sample;
   assert.equal(moveFileDigest(sampleUnsigned), sampleDigest);
+});
+
+test('MOVEIN: a file that would overwrite the app is refused, and the same file again leaves the app\'s later work alone', async () => {
+  const h = makeHarness();
+  const send = (move_file: MoveFile, run_id = 'run_move_1') =>
+    callA(h, {
+      version: 1, call: 'transfer_campaign', request_key: `req_${move_file.digest.slice(0, 8)}_${Math.random()}`, door: 'chat',
+      direction: 'import', run_id, move_file,
+    });
+  const file = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_move_1', 3)]);
+  assert.equal((await send(file)).res.status, 200);
+  assert.equal(await h.store.importedMove(COMPANY_A), file.digest);
+  assert.equal(await h.store.importedMove(COMPANY_B), null);
+
+  // The app has worked on the campaign since: the box asks once more after a cut line.
+  const later = { ...campaignRecord(COMPANY_A, 'run_move_1', 4), goal: 'Changed in the app' };
+  h.store.seedCampaign(COMPANY_A, later);
+  assert.equal((await send(file)).res.status, 200);
+  assert.deepEqual(await h.store.exportCampaigns(COMPANY_A), [later]);
+
+  const other = await send(buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_move_1', 3)], iso(T0 + 60_000)));
+  assert.deepEqual([other.res.status, other.json?.refusal], [409, 'door_campaign_differs']);
+  assert.deepEqual(await h.store.exportCampaigns(COMPANY_A), [later]);
+
+  for (const revision of [0, 1.5, 5001, '3', null]) {
+    const odd = buildMove('box', 'app', COMPANY_A, [{ ...campaignRecord(COMPANY_A, 'run_odd'), revision }]);
+    assert.equal((await send(odd, 'run_odd')).json?.refusal, 'door_move_file_malformed', String(revision));
+  }
+});
+
+test('MOVEIN: a box with no campaign sends an empty file and its company counts as moved', async () => {
+  const h = makeHarness();
+  const empty = buildMove('box', 'app', COMPANY_A, []);
+  const r = await callA(h, {
+    version: 1, call: 'transfer_campaign', request_key: 'req_empty', door: 'chat', direction: 'import', run_id: 'none', move_file: empty,
+  });
+  assert.deepEqual([r.res.status, r.json?.campaign_count], [200, 0]);
+  assert.equal(await h.store.importedMove(COMPANY_A), empty.digest);
+});
+
+test('MOVEIN: the database gets every revision from 1, a moved stamp for each campaign and the company mark', async () => {
+  const written: Array<{ table: string; rows: Array<Record<string, any>> }> = [];
+  let fail = '';
+  const reads: Record<string, unknown> = { records: { seq: 7 }, companies: { campaigns_move_digest: null } };
+  const from = (table: string) => {
+    const query: any = {
+      then: (done: (result: unknown) => unknown) => Promise.resolve({ data: null, error: fail === table ? { message: 'no' } : null }).then(done),
+      maybeSingle: async () => ({ data: reads[table], error: null }),
+      upsert: (rows: Array<Record<string, any>>, options: unknown) => {
+        assert.deepEqual(options, { onConflict: 'client_id,kind,record_id,revision', ignoreDuplicates: true });
+        written.push({ table, rows });
+        return query;
+      },
+      update: (row: Record<string, any>) => {
+        written.push({ table, rows: [row] });
+        return query;
+      },
+    };
+    for (const name of ['select', 'order', 'limit', 'eq', 'range']) query[name] = () => query;
+    return query;
+  };
+  const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient);
+  const file = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_m1', 3), campaignRecord(COMPANY_A, 'run_m2')]);
+  await store.importCampaigns(COMPANY_A, file, iso(T0));
+
+  assert.deepEqual(written.map((entry) => entry.table), ['records', 'companies'], 'every campaign in one statement, then the mark');
+  assert.deepEqual(
+    written[0].rows.map((row) => [row.kind, row.record_id, row.revision, row.seq]),
+    [
+      ['campaign', 'run_m1', 1, 8], ['campaign', 'run_m1', 2, 8], ['campaign', 'run_m1', 3, 8], ['campaign_move', 'run_m1', 1, 9],
+      ['campaign', 'run_m2', 1, 10], ['campaign_move', 'run_m2', 1, 11],
+    ],
+  );
+  assert.deepEqual(JSON.parse(written[0].rows[2].text), file.campaigns[0], 'the newest revision is the box record unchanged');
+  assert.deepEqual(JSON.parse(written[0].rows[3].text).body, {
+    state: 'moved', from: 'box', to: 'app', digest: file.digest, exported_at: file.exported_at, at: iso(T0),
+  });
+  assert.ok(written[0].rows.every((row) => row.client_id === COMPANY_A));
+  assert.deepEqual(written[1].rows, [{ campaigns_moved_at: iso(T0), campaigns_move_digest: file.digest }]);
+
+  written.length = 0;
+  fail = 'records';
+  await assert.rejects(store.importCampaigns(COMPANY_A, file, iso(T0)));
+  assert.deepEqual(written.map((entry) => entry.table), ['records'], 'a company whose campaigns were not stored is not marked');
+});
+
+// A new database: the engine's tables are missing until its store was opened (and, with `stale`, still unseen then).
+function newDatabase(code: string, { stale = false, engineDown = false } = {}) {
+  let tables = false;
+  const opened: string[] = [];
+  const company: Record<string, unknown> = { campaigns_moved_at: null, campaigns_move_digest: null };
+  const stored: Array<Record<string, unknown>> = [];
+  const from = (table: string) => {
+    const engineTable = table === 'events' || table === 'records';
+    const answer = (data: unknown) => (engineTable && !tables ? { data: null, error: { code, message: 'no table' } } : { data, error: null });
+    const query: any = {
+      then: (done: (result: unknown) => unknown) => Promise.resolve(answer([])).then(done),
+      maybeSingle: async () => answer(table === 'companies' ? company : null),
+      update: (row: Record<string, unknown>) => (Object.assign(company, row), query),
+      upsert: (rows: Array<Record<string, unknown>>) => (stored.push(...rows), query),
+    };
+    for (const name of ['select', 'order', 'limit', 'eq', 'range']) query[name] = () => query;
+    return query;
+  };
+  const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient, async (companyId) => {
+    opened.push(companyId);
+    if (engineDown) throw new Error('no engine');
+    tables = !stale;
+  });
+  return { h: makeHarness({ store }), store, opened, company, stored };
+}
+
+const MOVE_CHECK = { version: 1, call: 'read_events', request_key: 'req_move_check', door: 'chat', after: null, run_id: 'move-check' };
+const importCall = (file: MoveFile, runId: string) => ({
+  version: 1, call: 'transfer_campaign', request_key: 'req_first_move', door: 'chat', direction: 'import', run_id: runId, move_file: file,
+});
+
+test('MOVEIN: the first company of a new database moves in: the engine makes its missing tables once', async () => {
+  for (const code of ['PGRST205', '42P01']) {
+    const db = newDatabase(code);
+    const empty = buildMove('box', 'app', COMPANY_A, []);
+    assert.equal((await callA(db.h, MOVE_CHECK)).res.status, 200);
+    const moved = await callA(db.h, importCall(empty, 'none'));
+    assert.deepEqual([moved.res.status, moved.json?.campaign_count], [200, 0]);
+    assert.deepEqual([db.company.campaigns_moved_at, db.company.campaigns_move_digest], [iso(T0), empty.digest]);
+    assert.deepEqual(db.opened, [COMPANY_A], 'the engine is called once, for the paired company');
+  }
+  // An import that comes first, and a store that is written without a look before it.
+  const file = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_first')]);
+  const imported = newDatabase('PGRST205');
+  assert.equal((await callA(imported.h, importCall(file, 'run_first'))).res.status, 200);
+  assert.deepEqual([imported.opened.length, imported.stored.length], [1, 2]);
+  const direct = newDatabase('PGRST205');
+  await direct.store.importCampaigns(COMPANY_A, file, iso(T0));
+  assert.deepEqual([direct.opened.length, direct.stored.length], [1, 2]);
+});
+
+test('MOVEIN: tables that are still missing are said in plain words, and nobody is marked as moved', async () => {
+  const empty = buildMove('box', 'app', COMPANY_A, []);
+  for (const [db, words] of [
+    [newDatabase('PGRST205', { stale: true }), RECORDS_NOT_READY_WORDS],
+    [newDatabase('PGRST205', { engineDown: true }), ENGINE_NOT_ANSWERING_WORDS],
+  ] as const) {
+    for (const body of [MOVE_CHECK, importCall(empty, 'none')]) {
+      const r = await callA(db.h, body);
+      assert.deepEqual([r.res.status, r.json?.refusal, r.json?.message], [503, 'door_unavailable', words]);
+    }
+    assert.equal(db.opened.length, 2, 'one engine call for each door call');
+    assert.equal(db.company.campaigns_moved_at, null);
+  }
+  const other = newDatabase('42501');
+  assert.equal((await callA(other.h, MOVE_CHECK)).res.status, 500);
+  assert.deepEqual(other.opened, [], 'another fault does not wake the engine');
 });
 
 // ---------------------------------------------------------------------------
