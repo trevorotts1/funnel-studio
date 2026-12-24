@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { z } from 'zod';
+import { agentWordsForTurn, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
 import { canonicalJson, idSchema } from './contract/common';
 import { INTERFACE_CALLS, interfaceCallSchema, moveFileSchema, type MoveFile } from './contract/cloud';
 import { moveFileDigest } from './contract/digest';
@@ -16,7 +17,7 @@ import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
 import { callEngine } from './engine';
-import { ENGINE_SCHEMA } from './engine-store';
+import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from './engine-store';
 
 // F97 — the secure interface (doors), Design 7, C05.
 //
@@ -791,6 +792,7 @@ export class SupabaseDoorStore implements DoorStore {
       .select('payload')
       .eq('company_id', companyId)
       .eq('chat_id', chatId)
+      .eq('kind', 'turn')
       .eq('state', 'waiting')
       .eq('waiting_on', 'owner')
       .order('sort_seq', { ascending: false })
@@ -799,28 +801,40 @@ export class SupabaseDoorStore implements DoorStore {
     if (error) throw new Error('waiting question could not be read');
     if (!data) return null;
     const payload = (data as { payload?: unknown }).payload;
-    if (!isObject(payload)) return null;
-    const questionId = payload.question_id;
-    const choices = payload.choices;
+    // Written by the job runner when a turn stops at a question (lib/job-runner.ts).
+    const question = isObject(payload) ? payload.waiting_question : null;
+    if (!isObject(question)) return null;
+    const questionId = question.question_id;
+    const choices = question.choices;
     if (typeof questionId !== 'string' || !Array.isArray(choices)) return null;
     const lines = choices.filter((choice): choice is string => typeof choice === 'string');
     return { question_id: questionId, choices: lines };
   }
 
-  // shortcut: a waiting question is derived from the waiting job; clearing it
-  // is F100's resume path when it picks the answer up. Nothing is deleted here.
-  async clearWaitingQuestion(_companyId: string, _chatId: string): Promise<void> {
-    return;
+  // The answer is its own turn, so the turn that asked is over. Should this write
+  // fail, the job runner ends it when the answer's turn starts.
+  async clearWaitingQuestion(companyId: string, chatId: string): Promise<void> {
+    await this.client
+      .from('jobs')
+      .update({ state: 'done', waiting_on: null, reason: null, updated_at: new Date().toISOString() })
+      .eq('company_id', companyId)
+      .eq('chat_id', chatId)
+      .eq('kind', 'turn')
+      .eq('state', 'waiting')
+      .eq('waiting_on', 'owner');
   }
 
   async listEvents(companyId: string): Promise<DoorEvent[]> {
-    const { data, error } = await this.readEngineTable(companyId, () => this.client
-      .schema(ENGINE_SCHEMA).from('events')
-      .select('client_id, event_id, run_id, seq, text')
-      .eq('client_id', companyId)
-      .order('seq', { ascending: true }));
+    const { data, error } = await readAllRows((from, to) =>
+      this.readEngineTable(companyId, () => this.client
+        .schema(ENGINE_SCHEMA).from('events')
+        .select('client_id, event_id, run_id, seq, text')
+        .eq('client_id', companyId)
+        .order('seq', { ascending: true })
+        .range(from, to)),
+    );
     if (error) throw new Error('events could not be read');
-    return ((data ?? []) as Record<string, unknown>[]).map((row) => {
+    return (data as Record<string, unknown>[]).map((row) => {
       if (String(row.client_id) !== companyId) throw new Error('event belongs to another company');
       return {
         event_id: String(row.event_id),
@@ -1246,15 +1260,19 @@ async function handleReadChat(ctx: CallContext, call: ReadChatCall): Promise<Res
   const origin = originTagForChat(chat.chat_id);
   const events = await deps.store.listEvents(companyId);
   const cards: unknown[] = [];
+  const chatEvents: ThreadEvent[] = [];
   for (const event of events) {
-    if (event.run_id === null || !runIds.includes(event.run_id)) continue;
     const parsed = JSON.parse(event.text) as unknown;
-    if (!isObject(parsed) || parsed.event_type !== 'card') continue;
-    const eventOrigin = parsed.origin;
-    if (isObject(eventOrigin) && eventOrigin.ref === origin) cards.push(parsed);
+    if (!isObject(parsed) || !isObject(parsed.origin) || parsed.origin.ref !== origin) continue;
+    // What the agent says is stored even before the chat has a campaign.
+    const threadEvent = normalizeThreadEvent(liftChatEvent(parsed), chat.chat_id);
+    if (threadEvent) chatEvents.push(threadEvent);
+    if (parsed.event_type === 'card' && event.run_id !== null && runIds.includes(event.run_id)) cards.push(parsed);
   }
   const latestOwner = [...turns].reverse().find((turn) => turn.role === 'owner') ?? null;
-  const latestAgent = [...turns].reverse().find((turn) => turn.role === 'agent') ?? null;
+  // The agent's words are the engine's events, never a stored turn.
+  const agentTurnId =
+    [...chatEvents].reverse().find((event) => event.turn_id !== null && agentWordsForTurn([event], event.turn_id))?.turn_id ?? null;
   const waiting = await deps.store.getWaitingQuestion(companyId, call.chat_id);
   const chatRecord = chatRecordFromRow(
     {
@@ -1272,8 +1290,8 @@ async function handleReadChat(ctx: CallContext, call: ReadChatCall): Promise<Res
     okBody(ctx, call, {
       chat: chatRecord,
       latest_owner_words: latestOwner ? latestOwner.text : null,
-      latest_agent_words: latestAgent ? latestAgent.text : null,
-      latest_turn_id: latestOwner?.turn_id ?? latestAgent?.turn_id ?? null,
+      latest_agent_words: agentTurnId ? agentWordsForTurn(chatEvents, agentTurnId) : null,
+      latest_turn_id: turns.at(-1)?.turn_id ?? null,
       waiting_question: waiting,
       cards,
     }),

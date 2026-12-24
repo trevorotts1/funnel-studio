@@ -1,8 +1,7 @@
 """ENGINEFN: POST /api/engine as it is deployed, prepared by scripts/prepare-engine.mjs from the pinned pack.
 
 The signed-in rows need nothing.  The engine rows need the throwaway PostgreSQL of engine-pin.yml
-(UFA_CLOUD_TEST_DSN, UFA_CLOUD_TEST_ADMIN_DSN), the pinned pack (UFA_PACK_ARCHIVE), and a pack that
-has the app's composition.  The model is a stand-in on this machine and the company files are in memory.
+(UFA_CLOUD_TEST_DSN, UFA_CLOUD_TEST_ADMIN_DSN) and the pinned pack (UFA_PACK_ARCHIVE).  The model is a stand-in on this machine and the company files are in memory.
 """
 from __future__ import annotations
 
@@ -155,15 +154,48 @@ class MemoryFiles:
         return self.kept[company_id, run_id, path]
 
 
-def has_composition():
-    if not ARCHIVE:
-        return False
-    with tarfile.open(ARCHIVE) as pack:
-        return "86-ultimate-funnel-ai/ufa/studio/composition/__init__.py" in pack.getnames()
+@unittest.skipUnless(ARCHIVE, "needs the pinned pack")
+class Question(unittest.TestCase):
+    """What a turn says and asks, kept through the pinned pack's own event contract; only the disk is a stand-in."""
+
+    def test_a_question_is_stored_and_the_turn_waits_on_the_owner(self):
+        root = Path(tempfile.mkdtemp(prefix="ufa-question-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        with tarfile.open(ARCHIVE) as pack:
+            pack.extractall(root, filter="data")
+        # Other tests load their own copy of the pack: theirs is set aside here and put back afterwards.
+        self.enterContext(mock.patch.dict(sys.modules))
+        for name in [name for name in sys.modules if name.split(".")[0] == "ufa"]:
+            del sys.modules[name]
+        self.enterContext(mock.patch.object(sys, "path", [str(REPO), str(root / "86-ultimate-funnel-ai"), *sys.path]))
+        from engine.host.compose import EngineBridge
+        from engine.host.conductor import Conductor, MemoryTurnStateStore
+
+        kept = []
+        store = mock.Mock(**{"find.return_value": [], "get.return_value": None, "emit.side_effect": lambda e: kept.append(e) or e})
+        request = {"company_id": "company-1", "chat_id": "chat-1", "turn_id": "turn-1", "run_id": None,
+                   "owner_message": "make me a page", "pack_dir": str(root)}
+        bridge = EngineBridge(mock.Mock(store=store), request)
+        engine = mock.Mock(**{
+            "registry.return_value": [{"name": "audience.ask", "description": "Ask", "input_schema": {"type": "object", "properties": {}}}],
+            "run_command.return_value": {"state": "waiting_on_owner", "message": "One question.", "details": {
+                "question_id": "q_1", "question": "Which class?", "why": "It matters.", "choices": ["Morning", "Evening"]}}})
+        model = mock.Mock(**{"turn.return_value": {"state": "done", "text": "I can do that.", "tool_calls": [
+            {"id": "call-1", "name": "audience.ask", "arguments": {}}]}})
+        outcome = Conductor(model=model, engine=engine, emit=bridge.emit, state_store=MemoryTurnStateStore()).run_turn(request)
+
+        self.assertEqual((outcome["state"], outcome["waiting_on"], outcome["question_id"], outcome["choices"]),
+                         ("waiting", "owner", "q_1", ["Morning", "Evening"]))
+        said, asked = kept
+        self.assertEqual((said["event_type"], said["body"]["text"]), ("message", "I can do that."))
+        self.assertEqual((asked["event_type"], asked["origin"]["ref"]), ("question", "studio:chat-1"))
+        body = asked["body"]
+        self.assertEqual((body["chat_id"], body["turn_id"], body["kind"], body["card_kind"]), ("chat-1", "turn-1", "card", "question"))
+        self.assertEqual(body["record"], {"kind": "question", "id": "q_1"})
+        self.assertEqual(body["payload"]["questions"][0]["prompt"], "Which class?")
 
 
 @unittest.skipUnless(DSN and ADMIN and ARCHIVE, "needs the throwaway PostgreSQL and the pinned pack")
-@unittest.skipUnless(has_composition(), "the pinned pack is older than the app's composition (job PIN moves the pin)")
 class Engine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -27,7 +27,8 @@ for the build guard and the tests.
 
 Three kinds of names are in that file:
 
-- **Typed by a person** (the table below). Checks on GitHub hold none of them.
+- **Typed by a person** (the table below). Checks on GitHub hold none of them,
+  except `UFA_PACK_TOKEN` while the onboarding repository is private.
 - **`names_nobody_types`**: read by the code, but set by Vercel, GitHub, the
   worker image or one job. Do not type these.
 - **Database addresses for releasing**: `TEST_SUPABASE_DB_URL` and
@@ -57,15 +58,15 @@ Test and Live. Never send one by chat or email.
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | only without the one above | Supabase's newer public key, named "publishable" |
 | `SUPABASE_SERVICE_ROLE_KEY` | yes | SECRET. Supabase's server key, named "service_role". If the project only offers the newer key named "secret", paste that one here. It opens every company's data |
 | `SUPABASE_SECRET_KEY` | no | leave empty: the keeper does not read this name |
-| `CRON_SECRET` | yes | SECRET. Make one up. Vercel shows it when it wakes the keeper every minute |
+| `CRON_SECRET` | yes | SECRET. Make one up. Vercel shows it when it wakes the keeper every minute. The Test one is typed a second time, in the Test database (see "The clock on Test") |
 | `UFA_OWNER_LINK_SECRET` | yes | SECRET. Make one up. It signs the "let me drive" links |
 | `FILES_LINK_SECRET` | yes | SECRET. Make one up. It signs links to private files. Left empty, the app signs them with the Supabase server key instead |
 | `UFA_ENGINE_SECRET` | yes | SECRET. Make one up. It lets only the app itself call its engine |
 | `UFA_WORKER_DB_URL` | yes | SECRET. The database address for the user `worker`: Supabase, Connect, Transaction pooler, port 6543, with the user name changed from `postgres.` to `worker.` and the worker's own password (handoff, section 10, step 5). It never enters a page job: the app makes each job its own database login, limited to one company, and takes it away when the job ends (`0015_job_logins.sql`). Nobody makes those by hand |
 | `SUPABASE_JWT_SECRET` | yes, before any page is built | SECRET. Supabase's "JWT secret" (Project settings, JWT keys, legacy secret; it must not be revoked). It signs the short pass that lets one page job reach its own company's files. Empty means no page job starts |
 | `UFA_SANDBOX_IMAGE` | yes | the name of the worker image, given by the person who builds it (handoff, section 10, step 6) |
-| `UFA_PACK_SOURCE` | no | leave empty: the app then uses the release named by `engine/pin.json`. Otherwise the address of the pack file |
-| `UFA_PACK_TOKEN` | yes while the onboarding repository is private | SECRET. A GitHub key that can only read the onboarding repository |
+| `UFA_PACK_SOURCE` | no | leave empty: the app then uses the release named by `engine/pin.json`. Otherwise the address of the pack file, one that opens without a key (see "The engine pack") |
+| `UFA_PACK_TOKEN` | only while the onboarding repository is private (it was public on 23 December 2026) | SECRET. A GitHub key that can only read the onboarding repository. Type it in Vercel and in GitHub (see "The engine pack") |
 | `UFA_ENGINE_COMMAND_URL` | no | leave empty: the app then finds its engine at its own address |
 | `CAF_SIGNIN_URL` | yes | the address of Convert & Flow's own sign-in page, starting with https |
 | `BLACKCEO_SUPPORT_ACCOUNTS` | yes | who may open the admin console: the "User UID" of each person from Supabase (Authentication, Users), with commas between them. Empty means nobody. See "BlackCEO support accounts" below |
@@ -146,7 +147,7 @@ workflow sets `continue-on-error`.
 | `checks.yml` | one job: web unit tests (`npm run test:unit`), the pipeline tests (`supabase/config`) and the engine's Python tests (`engine/tests`), the production build (`npm run build`), and the phase's one browser test (`apps/web/tests/browser/funnel-studio.spec.ts` through `playwright.config.ts`, on Chromium installed in the job) |
 | `walls.yml` (F94) | the throwaway PostgreSQL migration apply, the company-wall test and the store unit test |
 | `secret-search.yml` | the secret search over the added lines of the pull request |
-| `engine-pin.yml` (F95, added with that piece) | the engine-pin check; it carries the same pull-request trigger and no may-fail marking |
+| `engine-pin.yml` (F95, added with that piece) | the engine-pin check; it carries the same pull-request trigger and no may-fail marking. It has the throwaway database and the pinned pack, so the `F95` and `JOIN` tests that `checks.yml` lists as skipped all run here |
 
 `checks.yml` carries the browser-test step from the start, so no later piece
 edits it. The check-only pull request is the only thing that starts these
@@ -194,7 +195,8 @@ must list `ufa` under API, Exposed schemas; without it the screens read nothing.
   and runs `supabase/tests/walls.test.sql`. No real database is touched.
 - **On merge to `main`:** `release.yml` runs `apply-test` in GitHub Environment
   `test` and applies the numbered migrations to the Test project with
-  `TEST_SUPABASE_DB_URL`, using `supabase/config/apply-migrations.sh`.
+  `TEST_SUPABASE_DB_URL`, using `supabase/config/apply-migrations.sh`. Then it
+  applies `supabase/config/test-clock.sql`, which only Test gets.
 - **Applying to Live is a separate, named step that waits for a person:**
   `release.yml` can run it only from the Actions page (`workflow_dispatch`,
   input `apply: live`). It never runs on a push or a pull request.
@@ -221,6 +223,91 @@ reads the release workflow and proves the Live apply job cannot start without
 `approve-live`, that only the Live path names `LIVE_SUPABASE_DB_URL`, and that
 no push can reach either Live job.
 
+## The clock on Test
+
+Vercel wakes `/api/keeper` every minute on the Production deployment only. On
+Test, the Test database does it instead, with Supabase's own Cron and `pg_net`:
+`supabase/config/test-clock.sql` makes one job there, `ufa-test-keeper`, that
+calls the Test address every minute with the Test `CRON_SECRET`. Nobody has to
+be at a keyboard. Live never gets this file: there Vercel is the clock.
+
+Type this once, in the **Test** project in Supabase, under Integrations, Vault,
+"Add new secret":
+
+| Name | Secret |
+| --- | --- |
+| `test_app_address` | the Test address, the same as `APP_ADDRESS` in Preview |
+| `test_cron_secret` | the same value as `CRON_SECRET` in Preview |
+
+The file holds no key. GitHub applies it to Test on every merge to `main`. For
+the first time, before anything is merged, paste the file into the Test
+project's SQL Editor and press Run. Running it twice does no harm.
+
+- **To check it:** `/health` on the Test address shows the keeper as beating
+  within two minutes. In Supabase, Integrations, Cron shows each run. A failed
+  run means `test_app_address` is missing. If the runs succeed and the keeper
+  still does not beat, run `select status_code, error_msg from net._http_response
+  order by id desc limit 5` in the SQL Editor: 401 means the two copies of the
+  secret differ; 503 means a setting is missing in Vercel. "Timeout" is normal
+  while the keeper works on a job: the database stops waiting after ten seconds
+  and the keeper works on.
+- **When the Test `CRON_SECRET` changes:** change `test_cron_secret` as well.
+- **To stop it:** `select cron.unschedule('ufa-test-keeper')`. The next merge
+  starts it again.
+
+Two other ways were left out. Vercel's newer Schedules can run on Preview, but
+they are in Beta and start up to 15 minutes late. GitHub's timer runs every five
+minutes at best.
+
+## The engine pack
+
+The app never holds the engine's code. Each Vercel build fetches the pack that
+`engine/pin.json` names, checks it, and puts it beside the engine function
+(`apps/web/scripts/prepare-engine.mjs`). The running app fetches nothing. The
+worker image gets its pack once, when a person builds it. With no pack to fetch,
+the Vercel build stops with an error; the version already running stays.
+
+**Before the first deploy, publish the pack once (technical person).** In the
+onboarding repository, with the `commit` and the `version` from
+`engine/pin.json`:
+
+```
+git tag ufa-pack-v<version> <commit>
+git push origin ufa-pack-v<version>
+```
+
+GitHub's `ufa-pack` workflow then builds the pack and puts it on that release.
+The commit must hold the repair of that workflow from OPUS-TESTCLOCK-ONB; from
+an older commit the last step fails, because it does not know its repository.
+Once the workflow is on `main` there, a new pack can also be published from
+Actions, `ufa-pack`, Run workflow, with "publish_release" on. The app looks for
+that release (`ufa-pack-` and the first 12 letters of the commit) first.
+
+**While the onboarding repository is public**, nothing has to be typed.
+
+**If it is made private**, make a fine-grained key in GitHub (Settings,
+Developer settings): only the `openclaw-onboarding` repository, only
+"Contents: Read-only". Type it as `UFA_PACK_TOKEN` in two places:
+
+1. Vercel, Preview and Production, marked Sensitive. Then redeploy.
+2. GitHub, the `funnel-studio` repository, Settings, Secrets and variables,
+   Actions, "New repository secret". The `engine-pin` check builds the pinned
+   pack from its source and needs the key to read it.
+
+The key is sent to GitHub's own API only, never to the address the file comes
+from and never to an address typed in `UFA_PACK_SOURCE`.
+
+**For the worker image**, on the computer with Docker:
+
+```
+python3 engine/fetch_pack.py --dest <new folder outside the repository>
+engine/image/build.sh <that folder> <image name>
+```
+
+While the repository is private, first run `read -rs UFA_PACK_TOKEN && export
+UFA_PACK_TOKEN` in the same window and paste the key: it is not shown and not
+kept in the history.
+
 ## What Trevor sets up (names and choices only)
 
 The steps, in order and in plain words, are in `docs/FUNNEL-STUDIO-HANDOFF.md`,
@@ -230,7 +317,8 @@ section 10. For the pipeline itself they come down to this:
    required reviewer for `live` (Trevor, or a person Trevor names). This is
    what makes the named approval step wait for a person.
 2. In GitHub, the environment secret `TEST_SUPABASE_DB_URL` on `test` and
-   `LIVE_SUPABASE_DB_URL` on `live`. No other secret is read by the pipeline.
+   `LIVE_SUPABASE_DB_URL` on `live`. The pipeline reads one other secret, and
+   only while the onboarding repository is private: `UFA_PACK_TOKEN`.
 3. In Vercel, the settings in the table above. Never put
    `LIVE_SUPABASE_DB_URL` in Vercel.
 4. In Supabase, the Test and Live projects named in Design 9. No value is

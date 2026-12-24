@@ -294,7 +294,7 @@ needs_attention`, `last_worked_at`, `note`), `browser` (`lane` is always
 
 **`approval`** (`approval.json`): `approval_id`, `company_id`, `location_id`,
 `run_id`, `request` (`kind` one of phase one's seven approval kinds, `action`,
-`object`, `plan`, `audience`, `amount` or null, `expires_at`, `undo`; a
+`object`, `plan` (one line, up to 2500 characters), `audience`, `amount` or null, `expires_at`, `undo`; a
 `plan_build` request for a follow-up also carries `plan_answers`: `publish` is
 `DRAFT`, `reentry` is `ONCE` or `ALLOW-MULTIPLE`),
 `status` (`pending | approved | changes_requested | revoked | superseded |
