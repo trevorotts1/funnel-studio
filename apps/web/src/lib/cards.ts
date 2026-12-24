@@ -483,10 +483,6 @@ export function defaultFileHref(mediaRef: string): string {
   return `/api/files/${encodeURIComponent(mediaRef)}`;
 }
 
-export function fileHrefOr(fileHref?: FileHref): FileHref {
-  return fileHref ?? defaultFileHref;
-}
-
 // ---------------------------------------------------------------------------
 // Numbers (F71's tile data) and links (F70's links card): stored values only.
 // ---------------------------------------------------------------------------

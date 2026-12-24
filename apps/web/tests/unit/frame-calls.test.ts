@@ -36,7 +36,7 @@ const ALLOWED: Record<string, string> = {
 };
 const OTHER_WAYS = new Set(['fetch', 'EventSource', 'WebSocket', 'XMLHttpRequest', 'sendBeacon']);
 const ADDRESS_ATTRIBUTES = new Set(['src', 'srcSet', 'href', 'action', 'formAction', 'poster', 'data']);
-const OWN_CALL = /['"`]\/api\/|\b[A-Z_]+_ROUTE\b|\bdefaultFileHref\b/;
+const OWN_CALL = /['"`]\/api\/|\b[A-Z_]+_ROUTE\b/;
 
 function otherWays(file: string, text: string): string[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
@@ -46,6 +46,9 @@ function otherWays(file: string, text: string): string[] {
   const visit = (node: ts.Node): void => {
     if (ts.isTypeNode(node)) return; // `typeof fetch` as a type calls nothing
     if (ts.isIdentifier(node) && OTHER_WAYS.has(node.text)) report(node.parent);
+    // The address of a private file is of use only to apiFetch: an <img> or a download link cannot send the session.
+    if (ts.isIdentifier(node) && node.text === 'defaultFileHref' && !ts.isImportSpecifier(node.parent)
+      && !ts.isFunctionDeclaration(node.parent) && !/^apiFetch\(/.test(node.parent.parent.getText())) report(node.parent);
     if (ts.isJsxAttribute(node) && ADDRESS_ATTRIBUTES.has(node.name.getText()) && OWN_CALL.test(node.initializer?.getText() ?? '')) report(node);
     // An address opened by the browser itself: window.open(...), location.assign(...), location.href = ...
     if (ts.isCallExpression(node) && /(^|\.)(open|assign|replace)$/.test(node.expression.getText()) && /window|location/.test(node.expression.getText())
@@ -69,6 +72,7 @@ test('the check sees each other way', () => {
     "fetch('/api/x')", 'const call = fetchImpl ?? fetch', 'function f(call: typeof fetch = fetch) {}', "window.fetch('/api/x')",
     "new EventSource('/api/x')", "navigator.sendBeacon('/api/x')", 'new XMLHttpRequest()', "window.open('/api/x')", 'location.href = `/api/x`',
     '<img src="/api/files/x" />', '<a download href={`/api/files/${x}`} />', '<form action={CHATS_ROUTE} />', '<img src={defaultFileHref(x)} />',
+    'const href = defaultFileHref(x)', 'const hrefFor = fileHref ?? defaultFileHref',
   ]) {
     assert.equal(otherWays('bad.tsx', bad).length > 0, true, bad);
   }
