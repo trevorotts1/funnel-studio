@@ -7,7 +7,8 @@ firewall is kept: a name that is not on the job's list is not found, and the mod
 Outside the product, and so played: Convert & Flow's pages (engine/tests/REALPUBLISH), the pictures of its media library,
 and what the model writes and sees for a page job (page_author.py). Settings: WALK_PORT, WALK_OUTSIDE_PORT, WALK_DIR (with
 cert.pem and key.pem), WALK_NAMES (each name of the walk and the port it is on), WALK_IMAGE_PACK (the unpacked pack),
-WALK_LOCATION, WALK_VERCEL_TOKEN, and as for engine/tests/REALPUBLISH: UFA_AGENT_BROWSER, UFA_HEADLESS_SHELL.
+WALK_LOCATION, WALK_VERCEL_TOKEN, WALK_CLOCK (the seconds its clock is ahead) and WALK_ANSWER_SECONDS (how long the model
+takes for each piece it writes or reviews, on that clock), and as for engine/tests/REALPUBLISH: UFA_AGENT_BROWSER, UFA_HEADLESS_SHELL.
 """
 import io
 import json
@@ -40,7 +41,11 @@ PICTURES, HOME = "storage.googleapis.com", "/vercel/sandbox"
 real.PREVIEW = "link.convertandflow.com"  # where Convert & Flow's own Preview link led in the cloud proof of December 22, 2026
 real.Played.test = SimpleNamespace(asked=[], tags=[], state={
     "location_id": os.environ["WALK_LOCATION"], "location_name": "Walk Bakery", "preview_host": real.PREVIEW, "funnels": {}, "pages": {}})
-IMAGE, COMPUTERS, FIREWALL = DIR / "image", {}, {}
+IMAGE, COMPUTERS, FIREWALL, WROTE = DIR / "image", {}, {}, []
+
+
+def clock():
+    return time.time() + float(Path(os.environ["WALK_CLOCK"]).read_text())
 
 
 class Outside(real.Played):
@@ -55,9 +60,16 @@ class Outside(real.Played):
         headers = {name: value for name, value in self.headers.items() if name.lower() not in ("host", "connection", "content-length")}
         headers.update(FIREWALL.get(host, {}))
         request = urllib.request.Request(f"https://{host}:{NAMES[host]}{self.path}", body, headers, method=self.command)
-        words = page_author.answer(json.loads(body)["messages"], IMAGE / "pack") if body and path.endswith("/chat/completions") else None
+        messages = json.loads(body)["messages"] if body and path.endswith("/chat/completions") else None
+        words = page_author.answer(messages, IMAGE / "pack") if messages else None
         if words is not None:
             keyed = headers.get("authorization")
+            if str(messages[0]["content"]).startswith(("You are the page worker for Skill 71.", "You are the independent reviewer for Skill 71.")):
+                WROTE.append(re.findall(r"^- (\S+)$", str(messages[-1]["content"]).rpartition("## Expected outputs")[2], re.M)
+                             if "page worker" in messages[0]["content"] else ["review"])
+                ready = clock() + float(os.environ["WALK_ANSWER_SECONDS"])
+                while clock() < ready:
+                    time.sleep(0.2)
             return self.say(page_author.completion(words) if keyed else {}, status=200 if keyed else 401)
         try:
             with urllib.request.urlopen(request, timeout=60) as told:
@@ -118,9 +130,37 @@ socket.getaddrinfo = getaddrinfo
     env = {**asked["env"], "PATH": os.pathsep.join([str(box / "bin"), os.environ["PATH"]]), "HOME": str(box / "home"), "TMPDIR": str(box),
            "PYTHONPATH": os.pathsep.join(map(str, (box / "site", IMAGE, IMAGE / "pack/86-ultimate-funnel-ai"))),
            "UFA_PACK_ROOT": str(IMAGE / "pack"), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
-    made = SimpleNamespace(id=f"sbx_{uuid.uuid4().hex}", name=asked["name"], home=box / "home", env=env, running=None, state="running")
+    made = SimpleNamespace(id=f"sbx_{uuid.uuid4().hex}", name=asked["name"], home=box / "home", env=env, running=None, state="running",
+                           ends=clock() + asked["timeout"] / 1000)
     COMPUTERS[made.id] = made
+    threading.Thread(target=watch, args=(made,), daemon=True).start()
     return made
+
+
+def stop(made):
+    made.state = "stopped"
+    if made.running and made.running.poll() is None:
+        os.killpg(made.running.pid, signal.SIGKILL)
+
+
+def watch(made):
+    """The computer's own time limit, whoever looks in on it."""
+    while made.state == "running" and clock() < made.ends:
+        time.sleep(0.5)
+    stop(made)
+
+
+def command_of(made):
+    return {**made.command, "exitCode": made.running.poll()}
+
+
+def output(made):
+    return {stream: (made.home.parent / stream).read_text() for stream in ("stdout", "stderr")}
+
+
+def ended(made):
+    made.running.wait()
+    print(json.dumps({"job": made.env.get("UFA_JOB_ID"), "exit": made.running.returncode, **output(made)}), flush=True)
 
 
 def session(made):
@@ -129,8 +169,14 @@ def session(made):
             "updatedAt": now, "cwd": HOME}
 
 
+def found(made):
+    now = int(time.time() * 1000)
+    return {"session": session(made), "routes": [], "sandbox": {
+        "name": made.name, "persistent": False, "createdAt": now, "updatedAt": now, "currentSessionId": made.id, "status": made.state}}
+
+
 class Vercel(BaseHTTPRequestHandler):
-    """The five things lib/sandbox.ts asks of the sandbox service."""
+    """What lib/sandbox.ts asks of the sandbox service."""
 
     def log_message(self, *args):
         return
@@ -144,18 +190,35 @@ class Vercel(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        """For the walk itself: what the Convert & Flow stand-in holds."""
+        path = self.path.split("?")[0]
+        if path == "/walk/wrote":  # for the walk itself: the files of each writing request, and the state of each computer
+            return self.say({"wrote": WROTE, "computers": [made.state for made in COMPUTERS.values()]})
+        if path.startswith("/v2/"):
+            return self.look(path)
+        # For the walk itself: what the Convert & Flow stand-in holds.
         self.say([{"id": page["id"], "name": page["name"], "html": "".join(block["html"] for block in page["blocks"])}
                   for page in real.Played.test.state["pages"].values()])
+
+    def look(self, path):
+        if self.headers.get("Authorization") != f"Bearer {os.environ['WALK_VERCEL_TOKEN']}":
+            return self.say({}, status=403)
+        parts = path.split("/")[3:]
+        made = COMPUTERS.get(parts[1]) if parts[0] == "sessions" else next((one for one in COMPUTERS.values() if one.name == parts[0]), None)
+        if not made or (len(parts) > 3 and (not made.running or parts[3] != made.command["id"])):
+            return self.say({}, status=404)
+        if len(parts) == 1:
+            return self.say(found(made))
+        if parts[-1] == "logs":
+            lines = [{"stream": stream, "data": text} for stream, text in output(made).items() if text]
+            return self.say("".join(json.dumps(line) + "\n" for line in lines).encode(), "application/x-ndjson")
+        self.say({"command": command_of(made)})
 
     def do_POST(self):
         body, path = self.rfile.read(int(self.headers.get("Content-Length") or 0)), self.path.split("?")[0]
         if self.headers.get("Authorization") != f"Bearer {os.environ['WALK_VERCEL_TOKEN']}":
             return self.say({}, status=403)
         if path == "/v3/sandboxes":
-            made, now = new_computer(json.loads(body)), int(time.time() * 1000)
-            return self.say({"session": session(made), "routes": [], "sandbox": {
-                "name": made.name, "persistent": False, "createdAt": now, "updatedAt": now, "currentSessionId": made.id, "status": "running"}})
+            return self.say(found(new_computer(json.loads(body))))
         _, made_id, what = re.fullmatch(r"(/v2/sandboxes/sessions/)([^/]+)/(.+)", path).groups()
         made = COMPUTERS[made_id]
         here = lambda text: text.replace(HOME, str(made.home))  # noqa: E731  the image's one fixed folder, for each computer its own
@@ -171,26 +234,18 @@ class Vercel(BaseHTTPRequestHandler):
             kept = Path(here(json.loads(body)["path"]))
             return self.say(kept.read_bytes(), "application/octet-stream") if kept.is_file() else self.say({}, status=404)
         if what == "stop":
-            made.state = "stopped"
-            if made.running and made.running.poll() is None:
-                os.killpg(made.running.pid, signal.SIGKILL)
+            stop(made)
             return self.say({"session": session(made)})
         asked = json.loads(body)
-        command = {"id": f"cmd_{uuid.uuid4().hex}", "name": asked["command"], "args": asked["args"], "cwd": HOME, "sessionId": made.id,
-                   "exitCode": None, "startedAt": int(time.time() * 1000)}
-        made.running = subprocess.Popen([asked["command"], *map(here, asked["args"])], cwd=made.home, env=made.env, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, text=True, start_new_session=True)
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson")
-        self.end_headers()
-        line = lambda said: (self.wfile.write(json.dumps(said).encode() + b"\n"), self.wfile.flush())  # noqa: E731
-        line({"command": command})
-        said = dict(zip(("stdout", "stderr"), made.running.communicate()))
-        print(json.dumps({"job": made.env.get("UFA_JOB_ID"), "exit": made.running.returncode, **said}), flush=True)
-        for stream, text in said.items():
-            if text:
-                line({"stream": stream, "data": text})
-        line({"command": {**command, "exitCode": made.running.returncode}})
+        if asked.get("wait"):
+            return self.say({}, status=400)  # no keeper call holds a command
+        made.command = {"id": f"cmd_{uuid.uuid4().hex}", "name": asked["command"], "args": asked["args"], "cwd": HOME, "sessionId": made.id,
+                        "exitCode": None, "startedAt": int(time.time() * 1000)}
+        with open(made.home.parent / "stdout", "w") as out, open(made.home.parent / "stderr", "w") as err:
+            made.running = subprocess.Popen([asked["command"], *map(here, asked["args"])], cwd=made.home, env=made.env, stdout=out, stderr=err,
+                                            start_new_session=True)
+        threading.Thread(target=ended, args=(made,), daemon=True).start()
+        self.say({"command": made.command})
 
 
 def main():

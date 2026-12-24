@@ -3,15 +3,16 @@ import type { Readable } from 'node:stream';
 import type { NetworkPolicy } from '@vercel/sandbox';
 import { CAF_NEEDS_SIGN_IN_LINE } from './caf-link';
 import { idSchema } from './contract/common';
-import { utcSeconds, type JobOutcome, type JobRow, type JobRunner, type JobRunContext } from './jobs';
+import { REASON_PICKED_UP, utcSeconds, type JobOutcome, type JobRow, type JobRunner, type JobRunContext } from './jobs';
 
 // F101 — the worker image's outside half: one starter for every sandbox the
 // app starts (a job's and the sign-in window's, F104) and the heavy-job runner
 // the keeper connects.
 //
 // Every sandbox is started with a short allowed-address list (never
-// "allow-all"), with saved copies off (`persistent: false`), with a time limit,
-// and is destroyed when the job ends. Only the job's own secrets go into its
+// "allow-all"), with saved copies off (`persistent: false`), with a time limit
+// that Vercel itself keeps, and is destroyed when the job ends. A job's sandbox
+// works on by itself: no keeper call holds it, each one looks in on it. Only the job's own secrets go into its
 // environment; the model key never enters the sandbox — the sandbox firewall
 // adds it to the model's requests on the way out. Nothing here starts a real
 // sandbox in a test: a stand-in factory is passed in.
@@ -23,12 +24,18 @@ export const DEFAULT_SIGNIN_TIME_LIMIT_MS = 10 * 60 * 1000;
 export const MAX_SANDBOX_TIME_LIMIT_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_FILES_BUCKET = 'company-files';
 export const RUNNER_SPEC_PATH = '/vercel/sandbox/ufa/job.json';
+// Beside it the job leaves its one start, its words and its exit code (RUN_ONCE).
+export const RUNNER_ONCE_PATH = '/vercel/sandbox/ufa/job';
 export const RUNNER_HEARTBEAT_PATH = '/vercel/sandbox/ufa/heartbeat.json';
 // Skill 6 writes a Preview link here that it could not open (open_preview in skill6_playwright.py), and
 // reads the answer beside it.
 export const PREVIEW_ASK_PATH = '/vercel/sandbox/ufa/preview-link';
-export const DEFAULT_HEARTBEAT_EVERY_MS = 30 * 1000;
-export const DEFAULT_POLL_MS = 1000;
+// While a sandbox is made, and between two looks: long enough that one slow or missed keeper does not
+// have the job taken back.
+export const JOB_LEASE_SECONDS = 5 * 60;
+const CALL_LIMIT_MS = 20 * 1000;
+// Past its time limit by this much, a sandbox Vercel still calls running is destroyed here.
+const OVERDUE_MS = 60 * 1000;
 
 export type AddressGroup = 'convertAndFlow' | 'signInMint' | 'model' | 'pictureService' | 'supabase';
 
@@ -276,13 +283,21 @@ export type SandboxRunCommandParams = {
   timeoutMs?: number;
 };
 
+// A command that works on by itself; its exit code is null until it has ended.
+export type SandboxCommand = {
+  readonly cmdId: string;
+  readonly exitCode: number | null;
+  stdout(opts?: { signal?: AbortSignal }): Promise<string>;
+  stderr(opts?: { signal?: AbortSignal }): Promise<string>;
+};
+
 export interface SandboxLike {
   readonly name: string;
   mkDir(path: string, opts?: { signal?: AbortSignal }): Promise<void>;
   writeFiles(files: Array<{ path: string; content: Buffer }>, opts?: { signal?: AbortSignal }): Promise<void>;
   runCommand(params: SandboxRunCommandParams): Promise<SandboxCommandResult>;
   readFileToBuffer(file: { path: string }, opts?: { signal?: AbortSignal }): Promise<Buffer | null>;
-  update(params: { networkPolicy: NetworkPolicy }): Promise<void>;
+  update(params: { networkPolicy: NetworkPolicy }, opts?: { signal?: AbortSignal }): Promise<void>;
   stop(opts?: { signal?: AbortSignal }): Promise<unknown>;
 }
 
@@ -310,13 +325,19 @@ export type FoundSandbox = SandboxLike & {
   readonly tags?: Record<string, string>;
 };
 
-// Finds a sandbox another server process started (F104's sign-in window).
+// Finds a sandbox another server process started (F104's sign-in window, a job's).
 export type SandboxFinder = (name: string) => Promise<FoundSandbox | null>;
 
-export const vercelSandboxFinder: SandboxFinder = async (name) => {
+export type JobSandbox = {
+  runCommand(params: SandboxRunCommandParams & { detached: true }): Promise<SandboxCommand>;
+  getCommand(id: string, opts?: { signal?: AbortSignal }): Promise<SandboxCommand>;
+} & FoundSandbox;
+export type JobSandboxFinder = (name: string, signal?: AbortSignal) => Promise<JobSandbox | null>;
+
+export const vercelSandboxFinder: JobSandboxFinder = async (name, signal) => {
   const { Sandbox } = await import('@vercel/sandbox');
   try {
-    return (await Sandbox.get({ name })) as unknown as FoundSandbox;
+    return (await Sandbox.get({ name, signal })) as unknown as JobSandbox;
   } catch (error) {
     if ((error as { response?: { status?: number } } | null)?.response?.status === 404) return null;
     throw error;
@@ -347,6 +368,8 @@ export type StartedSandbox = {
   readonly timedOut: boolean;
   readonly stopCalls: number;
   destroy(reason?: string): Promise<void>;
+  // Leaves it working when this process ends; from here on its time limit is Vercel's to keep.
+  leave(): void;
 };
 
 function checkTimeoutMs(value: number): number {
@@ -412,6 +435,10 @@ export async function startSandbox(input: StartSandboxInput): Promise<StartedSan
   };
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const leave = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
   const handle: StartedSandbox = {
     name,
     purpose: input.purpose,
@@ -429,12 +456,10 @@ export async function startSandbox(input: StartSandboxInput): Promise<StartedSan
       return stopCalls;
     },
     async destroy(_reason = 'ended'): Promise<void> {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
+      leave();
       await stopOnce();
     },
+    leave,
   };
 
   timer = setTimeout(() => {
@@ -456,6 +481,7 @@ export type StartJobSandboxInput = {
   jobId: string;
   companyId: string;
   runId: string;
+  name?: string;
   timeoutMs: number;
   image?: string;
   vcpus?: number;
@@ -471,6 +497,7 @@ export async function startJobSandbox(input: StartJobSandboxInput): Promise<Star
   idSchema.parse(input.runId);
   return startSandbox({
     purpose: 'job',
+    name: input.name,
     timeoutMs: input.timeoutMs,
     image: input.image,
     vcpus: input.vcpus,
@@ -605,20 +632,41 @@ export function buildJobEnv(
   return env;
 }
 
+// What the job's row keeps of its sandbox, so that every keeper finds it again. The name is stored before
+// the sandbox is made and the command once it works.
+export type JobComputer = { name: string; attempt: number; started_at: string; command_id: string | null };
+
+export function jobComputer(job: JobRow): JobComputer | null {
+  const kept = job.payload.computer as JobComputer | undefined;
+  return kept && typeof kept.name === 'string' ? kept : null;
+}
+
+// True while this attempt's own sandbox does the job: a keeper then looks in on it and starts nothing.
+export function computerAtWork(job: JobRow): boolean {
+  const computer = jobComputer(job);
+  return Boolean(computer?.command_id) && computer?.attempt === job.attempts;
+}
+
 export type SandboxJobRunnerOptions = {
   addresses: SandboxAddresses | RawAddresses | ((job: JobRow) => RawAddresses | Promise<RawAddresses>);
   readJobSecrets: (job: JobRow) => Record<string, string> | Promise<Record<string, string>>;
   readModelCredential?: (job: JobRow) => ModelCredential | null | Promise<ModelCredential | null>;
+  // Those of them a failure's words may repeat, read again for a job another keeper call started.
+  readHandedSecrets: (job: JobRow) => Promise<string[]>;
+  // Writes the computer on the job's row while this attempt still owns the job; false when it does not.
+  keepComputer: (job: JobRow, computer: JobComputer) => Promise<boolean>;
   createSandbox?: SandboxFactory;
+  findSandbox?: JobSandboxFinder;
   image?: string;
   vcpus?: number;
   timeLimitSeconds?: number;
-  heartbeatEveryMs?: number;
-  pollMs?: number;
   files?: BuildJobSpecOptions['files'];
   // The host to open for a Preview link the job could not reach, or null to leave it closed.
   confirmPreview?: (job: JobRow, link: string) => Promise<string | null>;
 };
+
+// Made for one job and kept nowhere, so they are known by their shape: a signed pass, and an address with its password.
+const PASS_OR_ADDRESS_RE = /eyJ[\w-]+\.[\w-]+\.[\w-]+|\w+:\/\/[^\s\/@]*:[^\s\/]*@/g;
 
 function safeReason(error: unknown, secrets: string[], credential?: ModelCredential | null): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
@@ -626,7 +674,7 @@ function safeReason(error: unknown, secrets: string[], credential?: ModelCredent
   for (const secret of [...secrets, ...secretValuesOf(credential)]) {
     if (secret.length >= 4) cleaned = cleaned.split(secret).join('[hidden]');
   }
-  cleaned = cleaned.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+  cleaned = cleaned.replace(PASS_OR_ADDRESS_RE, '[hidden]').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
   if (!cleaned) cleaned = 'The sandbox job failed.';
   for (const secret of [...secrets, ...secretValuesOf(credential)]) {
     if (secret.length >= 4 && cleaned.includes(secret)) cleaned = 'The sandbox job failed.';
@@ -634,60 +682,61 @@ function safeReason(error: unknown, secrets: string[], credential?: ModelCredent
   return cleaned;
 }
 
-async function readRunnerHeartbeat(sandbox: SandboxLike): Promise<Record<string, unknown> | null> {
-  try {
-    const raw = await sandbox.readFileToBuffer({ path: RUNNER_HEARTBEAT_PATH });
-    if (!raw) return null;
-    const parsed = JSON.parse(raw.toString('utf8')) as unknown;
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 // Answers a job that waits for its page's Preview link. Whatever goes wrong here leaves the address closed.
 async function answerPreviewAsk(
   sandbox: SandboxLike,
-  network: { addresses: SandboxAddresses; modelCredential: ModelCredential | null },
+  readNetwork: () => Promise<{ addresses: SandboxAddresses; modelCredential: ModelCredential | null }>,
   confirm: (link: string) => Promise<string | null>,
 ): Promise<void> {
-  const asked = await sandbox.readFileToBuffer({ path: PREVIEW_ASK_PATH }).catch(() => null);
+  const asked = await sandbox.readFileToBuffer({ path: PREVIEW_ASK_PATH }, soon()).catch(() => null);
   if (!asked) return;
   let answer = 'closed';
   try {
     const host = await confirm(asked.toString('utf8'));
     if (host) {
+      const network = await readNetwork();
       const convertAndFlow = [...network.addresses.convertAndFlow, host];
-      await sandbox.update({ networkPolicy: buildNetworkPolicy({ ...network, addresses: { ...network.addresses, convertAndFlow } }) });
+      await sandbox.update({ networkPolicy: buildNetworkPolicy({ ...network, addresses: { ...network.addresses, convertAndFlow } }) }, soon());
       answer = 'open';
     }
   } catch {
     // stays closed
   }
-  await sandbox.writeFiles([{ path: `${PREVIEW_ASK_PATH}.answer`, content: Buffer.from(answer) }]).catch(() => undefined);
+  await sandbox.writeFiles([{ path: `${PREVIEW_ASK_PATH}.answer`, content: Buffer.from(answer) }], soon()).catch(() => undefined);
 }
 
-async function outputText(result: SandboxCommandResult): Promise<string> {
+// No single call to Vercel holds a keeper up.
+const soon = (): { signal: AbortSignal } => ({ signal: AbortSignal.timeout(CALL_LIMIT_MS) });
+
+async function outputText(result: SandboxCommand): Promise<string> {
   try {
-    const stderr = await result.stderr();
+    const stderr = await result.stderr(soon());
     if (stderr && stderr.trim()) return stderr;
   } catch {
     // try stdout
   }
   try {
-    return await result.stdout();
+    return await result.stdout(soon());
   } catch {
     return '';
   }
 }
 
-// Returns a JobRunner for one heavy job: start one sandbox with the short
-// allowed-address list, hand over only that job's secrets, set the time limit,
-// run the inside runner, and destroy the sandbox when the job ends. A sandbox
-// that outlives its time limit is destroyed and the job is left for the keeper
-// to take back.
+// Vercel's client sends a start again when its answer is lost, so the same start can arrive twice. The second
+// starts nothing: it waits for the first and ends as the first did.
+export const RUN_ONCE = `
+if mkdir "$0.once" 2>/dev/null; then "$@" 2>"$0.said"; echo $? >"$0.code"; fi
+until [ -s "$0.code" ]; do sleep 1; done
+cat "$0.said" >&2
+exit "$(cat "$0.code")"`;
+
+// Returns a JobRunner for one heavy job. The first call starts one sandbox with
+// the short allowed-address list, hands over only that job's secrets, starts the
+// inside runner, writes the sandbox on the job's row and leaves it working under
+// its own time limit. Every later call for the same attempt looks in on it once:
+// it renews the lease, answers a Preview question, carries out a stop, and
+// destroys the sandbox when the job has ended. A sandbox that is gone or over its
+// limit gives the job back to the keeper.
 export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRunner {
   const timeLimitSeconds = options.timeLimitSeconds ?? DEFAULT_JOB_TIME_LIMIT_SECONDS;
   if (!Number.isFinite(timeLimitSeconds) || timeLimitSeconds <= 0) {
@@ -695,29 +744,43 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
   }
   const limitMs = Math.max(1, Math.round(timeLimitSeconds * 1000));
   if (limitMs > MAX_SANDBOX_TIME_LIMIT_MS) refuse('the sandbox time limit must be within one day');
-  const heartbeatEveryMs = Math.max(1, Math.floor(options.heartbeatEveryMs ?? DEFAULT_HEARTBEAT_EVERY_MS));
-  const pollMs = Math.max(1, Math.floor(options.pollMs ?? DEFAULT_POLL_MS));
+  const find = options.findSandbox ?? vercelSandboxFinder;
 
-  return async function sandboxJobRunner(job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
-    if (job.kind !== 'heavy') {
-      return { state: 'failed', reason: 'The sandbox runner takes heavy jobs only.' };
+  const readNetwork = async (job: JobRow) => {
+    const rawAddresses = typeof options.addresses === 'function' ? await options.addresses(job) : options.addresses;
+    const addresses = normalizeAddresses(rawAddresses);
+    const raw = options.readModelCredential ? await options.readModelCredential(job) : null;
+    return { addresses, modelCredential: raw ? checkModelCredential(raw, addresses) : null };
+  };
+  const working = async (computer: JobComputer): Promise<JobSandbox | null> => {
+    const found = await find(computer.name, soon().signal);
+    return found && ['pending', 'running'].includes(found.status) ? found : null;
+  };
+  const end = async (computer: JobComputer): Promise<void> => {
+    await (await working(computer))?.stop(soon());
+  };
+  const isOver = (computer: JobComputer, now: Date): boolean =>
+    now.getTime() > Date.parse(computer.started_at) + limitMs + OVERDUE_MS;
+
+  const start = async (job: JobRow, ctx: JobRunContext): Promise<JobOutcome | JobComputer> => {
+    const before = jobComputer(job);
+    if (before && !isOver(before, ctx.now())) {
+      try {
+        await end(before); // an earlier attempt's: one job never works in two sandboxes
+      } catch {
+        return { state: 'running' }; // it may still be at work; a later keeper tries again
+      }
     }
-    let addresses: SandboxAddresses;
-    let credential: ModelCredential | null = null;
+    let network: Awaited<ReturnType<typeof readNetwork>>;
     let secrets: Record<string, string>;
     let spec: RunnerJobSpec;
     let env: Record<string, string>;
     try {
-      const rawAddresses =
-        typeof options.addresses === 'function' ? await options.addresses(job) : options.addresses;
-      addresses = normalizeAddresses(rawAddresses);
-      if (options.readModelCredential) {
-        const raw = await options.readModelCredential(job);
-        credential = raw ? checkModelCredential(raw, addresses) : null;
-      }
+      network = await readNetwork(job);
+      const credential = network.modelCredential;
       secrets = sanitizeJobSecrets(await options.readJobSecrets(job), credential);
       env = buildJobEnv(job, secrets, credential);
-      spec = buildJobSpec(job, addresses, Object.keys(secrets), { files: options.files });
+      spec = buildJobSpec(job, network.addresses, Object.keys(secrets), { files: options.files });
       const specText = JSON.stringify(spec);
       assertNoModelKey(specText, credential);
       for (const value of Object.values(secrets)) {
@@ -729,112 +792,116 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
       return { state: 'failed', reason: safeReason(error, [], null) };
     }
 
-    const secretValues = [...Object.values(secrets), ...secretValuesOf(credential)];
-    const controller = new AbortController();
+    const computer: JobComputer = {
+      name: `ufa-job-${randomUUID()}`,
+      attempt: job.attempts,
+      started_at: utcSeconds(ctx.now()),
+      command_id: null,
+    };
     let handle: StartedSandbox | null = null;
-    let commandStarted = false;
-    let stoppedByRequest = false;
-    let leaseLost = false;
-    let heartbeatBusy = false;
-    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-    let stopTimer: ReturnType<typeof setInterval> | null = null;
+    let commandSent = false;
+    let owned = false;
     try {
+      owned = await ctx.heartbeat(JOB_LEASE_SECONDS).then(() => options.keepComputer(job, computer));
+      if (!owned) return { state: 'running' };
       handle = await startJobSandbox({
         jobId: job.job_id,
         companyId: job.company_id,
         runId: job.run_id as string,
+        name: computer.name,
         timeoutMs: limitMs,
         image: options.image,
         vcpus: options.vcpus,
-        network: { addresses, modelCredential: credential },
+        network,
         env,
         factory: options.createSandbox,
-        onTimeout: () => {
-          controller.abort();
-        },
       });
-      const sandbox = handle.sandbox;
+      const sandbox = handle.sandbox as JobSandbox;
       await sandbox.mkDir('/vercel/sandbox/ufa');
       await sandbox.writeFiles([{ path: RUNNER_SPEC_PATH, content: Buffer.from(JSON.stringify(spec), 'utf8') }]);
-
-      heartbeatTimer = setInterval(() => {
-        if (heartbeatBusy || !handle || handle.state !== 'running' || handle.timedOut || stoppedByRequest) return;
-        heartbeatBusy = true;
-        void (async () => {
-          try {
-            await ctx.heartbeat();
-            await readRunnerHeartbeat(handle!.sandbox);
-            if (options.confirmPreview) {
-              const confirm = (link: string) => options.confirmPreview!(job, link);
-              await answerPreviewAsk(handle!.sandbox, { addresses, modelCredential: credential }, confirm);
-            }
-          } catch {
-            // a lost lease means another attempt owns the job; destroy this sandbox
-            leaseLost = true;
-            controller.abort();
-            await handle?.destroy('lease lost').catch(() => undefined);
-          } finally {
-            heartbeatBusy = false;
-          }
-        })();
-      }, heartbeatEveryMs);
-
-      stopTimer = setInterval(() => {
-        if (stoppedByRequest || !handle || handle.state !== 'running') return;
-        void (async () => {
-          try {
-            if (await ctx.shouldStop()) {
-              stoppedByRequest = true;
-              controller.abort();
-              await handle?.destroy('stop requested').catch(() => undefined);
-            }
-          } catch {
-            // the next keeper run decides
-          }
-        })();
-      }, pollMs);
-
-      commandStarted = true;
-      const result = await sandbox.runCommand({
-        cmd: 'python3',
-        args: ['-m', 'engine.host.runner', 'run', '--spec', RUNNER_SPEC_PATH],
-        signal: controller.signal,
-        timeoutMs: limitMs,
+      owned = false; // until the lease says so again, right before the job starts
+      if (await ctx.shouldStop()) {
+        await handle.destroy('stop requested');
+        return { state: 'stopped' };
+      }
+      await ctx.heartbeat(JOB_LEASE_SECONDS);
+      owned = true;
+      commandSent = true;
+      const command = await sandbox.runCommand({
+        cmd: 'sh',
+        args: ['-c', RUN_ONCE, RUNNER_ONCE_PATH, 'python3', '-m', 'engine.host.runner', 'run', '--spec', RUNNER_SPEC_PATH],
+        detached: true,
       });
-
-      if (handle.timedOut) {
-        // The time limit destroyed the sandbox; the keeper takes the job back
-        // once its lease runs out (Design 3).
-        return { state: 'running' };
-      }
-      if (stoppedByRequest) return { state: 'stopped' };
-      if (leaseLost) return { state: 'running' };
-      if (result.exitCode === 0) return { state: 'done' };
-      if (result.exitCode === SIGN_IN_OVER_EXIT_CODE) {
-        return { state: 'waiting', waiting_on: 'sign-in', reason: CAF_NEEDS_SIGN_IN_LINE };
-      }
-      const text = await outputText(result);
-      const reason = safeReason(
-        text || `The sandbox job exited with code ${result.exitCode}.`,
-        secretValues,
-        credential,
-      );
-      return { state: 'failed', reason };
+      computer.command_id = command.cmdId;
+      if (!(await options.keepComputer(job, computer))) throw new Error('The job lease was lost.');
+      handle.leave();
+      return computer;
     } catch (error) {
-      if (handle?.timedOut) return { state: 'running' };
-      if (stoppedByRequest) return { state: 'stopped' };
-      if (leaseLost) return { state: 'running' };
-      // A command that died mid-run (VM died, connection lost) leaves the job
-      // running so the keeper takes it back; a failure before the command
-      // started is a real failure.
-      if (handle && commandStarted) return { state: 'running' };
-      return { state: 'failed', reason: safeReason(error, secretValues, credential) };
-    } finally {
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
-      if (stopTimer) clearInterval(stopTimer);
-      if (handle) {
-        await handle.destroy('job ended').catch(() => undefined);
+      // Made or half made, it does not stay: the row does not know its command.
+      await (handle ? handle.destroy('not started') : end(computer)).catch(() => undefined);
+      // A start whose answer was lost, or a lost lease, leaves the job running so
+      // the keeper takes it back; any other failure before the start is a real one.
+      if (commandSent || !owned) return { state: 'running' };
+      const hidden = [...Object.values(secrets), ...secretValuesOf(network.modelCredential)];
+      return { state: 'failed', reason: safeReason(error, hidden, network.modelCredential) };
+    }
+  };
+
+  const whyItFailed = async (job: JobRow, command: SandboxCommand): Promise<string> => {
+    const plain = `The sandbox job exited with code ${command.exitCode}.`;
+    try {
+      const { modelCredential } = await readNetwork(job);
+      return safeReason((await outputText(command)) || plain, await options.readHandedSecrets(job), modelCredential);
+    } catch {
+      return plain; // words that cannot be checked for a secret are not shown
+    }
+  };
+
+  const lookIn = async (job: JobRow, computer: JobComputer, ctx: JobRunContext): Promise<JobOutcome> => {
+    try {
+      await ctx.heartbeat(JOB_LEASE_SECONDS);
+    } catch {
+      // a lost lease means another attempt owns the job; destroy this sandbox
+      await end(computer).catch(() => undefined);
+      return { state: 'running' };
+    }
+    const over = isOver(computer, ctx.now());
+    const stop = await ctx.shouldStop();
+    if (over || stop) {
+      await end(computer).catch((error) => {
+        if (!over) throw error; // it may still be at work: the next keeper stops it
+      });
+      return stop ? { state: 'stopped' } : { state: 'queued', reason: REASON_PICKED_UP };
+    }
+    const sandbox = await working(computer);
+    if (!sandbox) return { state: 'queued', reason: REASON_PICKED_UP }; // it carries on from its stored steps
+    const command = await sandbox.getCommand(computer.command_id as string, soon());
+    if (command.exitCode === null) {
+      if (options.confirmPreview) {
+        await answerPreviewAsk(sandbox, () => readNetwork(job), (link) => options.confirmPreview!(job, link));
       }
+      return { state: 'running' };
+    }
+    const failed = ![0, SIGN_IN_OVER_EXIT_CODE].includes(command.exitCode);
+    const reason = failed ? await whyItFailed(job, command) : '';
+    await end(computer).catch(() => undefined); // Vercel ends it at its limit if this did not
+    if (command.exitCode === 0) return { state: 'done' };
+    if (command.exitCode === SIGN_IN_OVER_EXIT_CODE) {
+      return { state: 'waiting', waiting_on: 'sign-in', reason: CAF_NEEDS_SIGN_IN_LINE };
+    }
+    return { state: 'failed', reason };
+  };
+
+  return async function sandboxJobRunner(job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
+    if (job.kind !== 'heavy') {
+      return { state: 'failed', reason: 'The sandbox runner takes heavy jobs only.' };
+    }
+    const computer = computerAtWork(job) ? jobComputer(job)! : await start(job, ctx);
+    if ('state' in computer) return computer;
+    try {
+      return await lookIn(job, computer, ctx); // also right after the start: a job may end at once
+    } catch {
+      return { state: 'running' }; // Vercel or the database did not answer; the next keeper looks again
     }
   };
 }

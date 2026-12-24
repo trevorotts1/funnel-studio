@@ -453,6 +453,37 @@ test('WALK: one client from start to finish', async (t) => {
       assert.deepEqual(failed, []);
     });
 
+    if (stack.buildMinutes > 0) {
+      await step(`a build of ${stack.buildMinutes} minutes ends in the one computer it was started in, each piece written once`, null, async () => {
+        const row = () => stack.rows(`select id, state, reason, attempts, payload->'computer' as computer from public.jobs
+          where company_id = '${a.company}' and kind = 'heavy'`);
+        const [first] = row();
+        let minutes = 0;
+        for (; ['queued', 'running'].includes(row()[0].state); minutes += 1) {
+          assert.ok(minutes < 40, 'it never ends');
+          const { computers } = await stack.wrote();
+          assert.ok(computers.filter((state) => state === 'running').length <= 1, 'never two at once');
+          stack.aMinuteLater();
+          assert.equal((await stack.runKeeper()).status, 200);
+          await new Promise((done) => setTimeout(done, 5_000));
+        }
+        const [last, ...others] = row();
+        const { wrote, computers } = await stack.wrote();
+        console.log(JSON.stringify({ minutes, wrote, computers, last }));
+        assert.deepEqual([last.state, last.reason, last.attempts, others], ['done', null, 1, []]);
+        assert.ok(minutes >= stack.buildMinutes, `it took ${minutes} minutes`);
+        assert.deepEqual([last.id, last.computer.name, computers], [first.id, first.computer.name, ['stopped']]);
+        assert.deepEqual(wrote.flat().sort(), [
+          'copy/copy-manifest.json', 'copy/internal-manuscript.md', 'copy/public-copy.md', 'font-action-plan/action-plan.md',
+          'font-action-plan/font-map.json', 'review',
+        ]);
+        const pages = stack.rows(`select record_id, revision from ufa.records where client_id = '${a.company}' and kind = 'page_revision'`);
+        assert.deepEqual(pages, [{ record_id: `${campaign.run}:solo:A`, revision: 1 }], 'one page set');
+        assert.equal(kept(a, 'page_revision', `${campaign.run}:solo:A`)?.look_receipt?.status, 'passed');
+      });
+      return;
+    }
+
     await step('the page job has version A written and reviewed, builds it, checks it and looks at it', null, async () => {
       const job = await runPageWork(a);
       assert.deepEqual([job.state, job.reason], ['done', null]);

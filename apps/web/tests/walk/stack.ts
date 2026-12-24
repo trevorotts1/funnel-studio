@@ -9,11 +9,12 @@
 //
 // Settings: WALK_PG_BIN (folder with initdb), WALK_POSTGREST (the program), WALK_PYTHON (a Python with psycopg),
 // WALK_CC_DIR (a Command Center checkout with its packages), WALK_PACK (the pinned engine pack's archive),
+// WALK_BUILD_MINUTES (not needed: the minutes the model takes over version A on a made-up clock, clock.cjs, and the walk then ends),
 // UFA_AGENT_BROWSER (the agent-browser program) and UFA_HEADLESS_SHELL (a headless Chromium). The Python also needs what engine/image/Dockerfile installs.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttp, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttps, request as httpsRequest } from 'node:https';
 import { connect, createServer as createTcp, type AddressInfo, type Server } from 'node:net';
@@ -83,6 +84,10 @@ function jwt(key: string, claims: object): string {
 
 export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) {
   const dir = mkdtempSync(join(tmpdir(), 'walk-'));
+  // How far the clock of the app, of the build computers and of the model is ahead of this machine's: 0 but for a slow build.
+  const [clock, buildMinutes] = [join(dir, 'clock'), Number(process.env.WALK_BUILD_MINUTES ?? 0)];
+  let ahead = 0;
+  writeFileSync(clock, '0');
   const bin = setting('WALK_PG_BIN');
   const children: ChildProcess[] = [];
   const servers: Server[] = [];
@@ -296,6 +301,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
     execFileSync('tar', ['-xzf', setting('WALK_PACK'), '-C', pack]);
     const computers = {
       WALK_DIR: dir, WALK_IMAGE_PACK: pack, WALK_OUTSIDE_PORT: String(outside), WALK_VERCEL_TOKEN: vercelToken,
+      WALK_CLOCK: clock, WALK_ANSWER_SECONDS: String((buildMinutes * 60) / 6), // version A: five files and a review
       WALK_NAMES: JSON.stringify({ [STUDIO]: front, [DATA]: supabase, [MODEL]: model }),
       WALK_LOCATION: CAF_ON_THE_BOX.GOHIGHLEVEL_LOCATION_ID,
       UFA_AGENT_BROWSER: setting('UFA_AGENT_BROWSER'), UFA_HEADLESS_SHELL: setting('UFA_HEADLESS_SHELL'), SSL_CERT_FILE: ca,
@@ -338,7 +344,13 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
     };
     const startNext = async () => {
       await node(nextProgram, 'build', ...(process.env.WALK_NEXT_BUILD?.split(' ') ?? []));
-      await run('next', process.execPath, [nextProgram, 'start', '-p', String(next), '-H', HOST], { port: next, env: appSettings });
+      await run('next', process.execPath, [nextProgram, 'start', '-p', String(next), '-H', HOST], {
+        port: next,
+        env: {
+          ...appSettings,
+          ...(buildMinutes && { WALK_CLOCK: clock, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require ${JSON.stringify(join(HERE, 'clock.cjs'))}` }),
+        },
+      });
     };
 
     // The two clients' boxes.
@@ -433,6 +445,12 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       },
       // Vercel's clock: the one call it makes every minute.
       runKeeper: () => call(`${app}/api/keeper`, { headers: { authorization: `Bearer ${cronSecret}` } }),
+      buildMinutes,
+      aMinuteLater: () => {
+        writeFileSync(`${clock}.new`, String((ahead += 60)));
+        renameSync(`${clock}.new`, clock); // whoever reads it never finds half a number
+      },
+      wrote: async () => (await (await fetch(`http://${HOST}:${vercel}/walk/wrote`)).json()) as { wrote: string[][]; computers: string[] },
       // What the owner tells the agent when it asks what the page needs (page_author.py), with the company's own pictures.
       ownersAnswers: JSON.parse(
         execFileSync(setting('WALK_PYTHON'), ['-c', 'import json, page_author; print(json.dumps(page_author.ANSWERS))'], { cwd: HERE, encoding: 'utf8' })
