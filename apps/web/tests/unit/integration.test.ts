@@ -846,8 +846,12 @@ class BridgeDoorStore implements DoorStore {
     return this.owners.get(companyId) ?? null;
   }
 
-  async importCampaigns(companyId: string, records: ReadonlyArray<DoorCampaign>): Promise<void> {
-    for (const record of records) this.seedCampaign(companyId, record);
+  async importedMove(): Promise<string | null> {
+    return null;
+  }
+
+  async importCampaigns(companyId: string, file: { campaigns: ReadonlyArray<DoorCampaign> }): Promise<void> {
+    for (const record of file.campaigns) this.seedCampaign(companyId, record);
   }
 
   async exportCampaigns(companyId: string): Promise<DoorCampaign[]> {
