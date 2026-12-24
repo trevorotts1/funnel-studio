@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
-import { createElement } from 'react';
+import { installFakeDom, type FakeElement } from '../setup/fake-dom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -385,6 +387,200 @@ test('F85-A2: zoom, fit, lock and pan work by button, keyboard and touch', () =>
   assert.ok(lockedHtml.includes('aria-pressed="true"'));
   assert.equal((lockedHtml.match(/disabled=""/g) ?? []).length, 3, 'zoom in, zoom out and fit are disabled while locked');
   assert.ok(lockedHtml.includes('data-locked="true"'));
+});
+
+type Fire = (target: FakeElement, type: string, fields?: Record<string, unknown>) => Promise<{ defaultPrevented: boolean }>;
+type Mounted = {
+  canvas: FakeElement;
+  fire: Fire;
+  press: (action: string) => Promise<unknown>;
+  view: () => string;
+  one: (name: string, value: string) => FakeElement;
+};
+
+// The map mounted by react-dom. An event goes in at the root, as a browser's
+// does, so React itself finds the control, bubbles, and skips a disabled button.
+async function withMountedMap(props: Partial<MapViewProps>, look: (map: Mounted) => Promise<void>): Promise<void> {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const names = ['document', 'window', 'IS_REACT_ACT_ENVIRONMENT'];
+  const saved = names.map((name) => [name, globals[name]] as const);
+  Object.assign(globals, installFakeDom(), { IS_REACT_ACT_ENVIRONMENT: true });
+  const document = globals.document as ReturnType<typeof installFakeDom>['document'];
+  const container = document.createElement('div');
+  const listeners: Array<[string, boolean, (event: unknown) => void]> = [];
+  Object.assign(container, {
+    addEventListener: (type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean }) =>
+      listeners.push([type, typeof options === 'object' ? options.capture === true : options === true, listener]),
+  });
+  document.body.appendChild(container);
+  const all = (node: FakeElement): FakeElement[] =>
+    (node.children as FakeElement[]).flatMap((child) => [child, ...all(child)]);
+  const one = (name: string, value: string) => {
+    const found = all(container).filter((entry) => entry.getAttribute(name) === value);
+    assert.equal(found.length, 1, `one ${name}="${value}" is on screen`);
+    return found[0];
+  };
+  const fire: Fire = async (target, type, fields = {}) => {
+    const event = {
+      type,
+      target,
+      button: 0,
+      defaultPrevented: false,
+      preventDefault: () => void (event.defaultPrevented = true),
+      stopPropagation() {},
+      ...fields,
+    };
+    await act(async () => {
+      for (const capture of [true, false]) {
+        for (const [name, atCapture, listener] of listeners) if (name === type && atCapture === capture) listener(event);
+      }
+    });
+    return event;
+  };
+  const root = createRoot(container as unknown as Element);
+  try {
+    await act(async () => root.render(createElement(MapView, { target: f70QuizMap.target, map: f70QuizMap, ...props })));
+    const canvas = one('aria-label', MAP_LABELS.canvas);
+    Object.assign(canvas, { getBoundingClientRect: () => ({ left: 10, top: 20 }) });
+    await look({
+      canvas,
+      fire,
+      one,
+      press: (action) => fire(one('data-map-action', action), 'click'),
+      view: () => {
+        const world = all(canvas).find((entry) => entry.className === 'fs-map-world');
+        return `${world?.style.transform}${world?.getAttribute('data-locked') === 'true' ? ' locked' : ''}`;
+      },
+    });
+  } finally {
+    await act(async () => root.unmount());
+    for (const [name, value] of saved) {
+      if (value === undefined) delete globals[name];
+      else globals[name] = value;
+    }
+  }
+}
+
+const at = (x: number, y: number, zoom: number) => `translate(${x}px, ${y}px) scale(${zoom})`;
+const START = { initial_view: { zoom: 1, x: 0, y: 0 } };
+const FITTED = fitView(initialMapView(), layoutMap(f70QuizMap), DEFAULT_VIEWPORT);
+
+test('F85-A2: each of the four buttons, pressed on the mounted map, moves or locks the view', async () => {
+  await withMountedMap({}, async ({ view }) => {
+    assert.equal(view(), at(FITTED.x, FITTED.y, FITTED.zoom), 'the map opens fitted');
+  });
+  await withMountedMap(START, async ({ press, view, one }) => {
+    await press('zoom-in');
+    assert.equal(view(), at(-120, -65, 1.25));
+    await press('fit');
+    assert.equal(view(), at(FITTED.x, FITTED.y, FITTED.zoom));
+    await press('lock');
+    const locked = `${at(FITTED.x, FITTED.y, FITTED.zoom)} locked`;
+    assert.equal(view(), locked);
+    assert.equal(one('data-map-action', 'lock').getAttribute('aria-label'), MAP_LABELS.unlock);
+    for (const action of ['zoom-in', 'zoom-out', 'fit']) {
+      await press(action);
+      assert.equal(view(), locked, `${action} does nothing while locked`);
+    }
+    await press('lock');
+    assert.equal(view(), at(FITTED.x, FITTED.y, FITTED.zoom), 'pressed again, it unlocks');
+  });
+  await withMountedMap(START, async ({ press, view }) => {
+    await press('zoom-out');
+    assert.equal(view(), at(96, 52, 0.8));
+  });
+});
+
+test('F85-A2: the arrow, zoom, fit and lock keys work on the mounted map', async () => {
+  await withMountedMap(START, async ({ canvas, fire, view }) => {
+    const seen: string[] = [];
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', '+', '-', '0', 'l', 'ArrowRight', '+', 'L']) {
+      assert.equal((await fire(canvas, 'keydown', { key })).defaultPrevented, true, `${key} does not also scroll the page`);
+      seen.push(view());
+    }
+    const fitted = at(FITTED.x, FITTED.y, FITTED.zoom);
+    assert.deepEqual(seen, [
+      at(-40, 0, 1),
+      at(-40, -40, 1),
+      at(0, -40, 1),
+      at(0, 0, 1),
+      at(-120, -65, 1.25),
+      at(0, 0, 1),
+      fitted,
+      `${fitted} locked`,
+      `${fitted} locked`,
+      `${fitted} locked`,
+      fitted,
+    ]);
+    assert.equal((await fire(canvas, 'keydown', { key: 'Tab' })).defaultPrevented, false, 'Tab still leaves the map');
+  });
+});
+
+test('F85-A2: a drag, a two-finger pinch and the wheel move the mounted map', async () => {
+  const point = (pointerId: number, clientX: number, clientY: number, pointerType = 'touch') => ({ pointerId, clientX, clientY, pointerType });
+  for (const pointerType of ['mouse', 'touch']) {
+    for (const end of ['pointerup', 'pointercancel']) {
+      await withMountedMap(START, async ({ canvas, fire, view }) => {
+        await fire(canvas, 'pointermove', point(1, 300, 300, pointerType));
+        assert.equal(view(), at(0, 0, 1), 'moving without a press does nothing');
+        await fire(canvas, 'pointerdown', point(1, 100, 100, pointerType));
+        await fire(canvas, 'pointermove', point(1, 115, 95, pointerType));
+        await fire(canvas, 'pointermove', point(1, 130, 90, pointerType));
+        assert.equal(view(), at(30, -10, 1), `${pointerType} drag pans`);
+        await fire(canvas, end, point(1, 130, 90, pointerType));
+        await fire(canvas, 'pointermove', point(1, 300, 300, pointerType));
+        assert.equal(view(), at(30, -10, 1), `${end} ends the drag`);
+      });
+    }
+  }
+  await withMountedMap(START, async ({ canvas, fire, view, press, one }) => {
+    // Fingers 100 apart, then 200 apart: twice as large about the point between them.
+    await fire(canvas, 'pointerdown', point(1, 110, 120));
+    await fire(canvas, 'pointerdown', point(2, 210, 120));
+    await fire(canvas, 'pointermove', point(2, 310, 120));
+    assert.equal(view(), at(-150, -100, 2), 'the pinch zooms');
+    await fire(canvas, 'pointerup', point(2, 310, 120));
+    await fire(canvas, 'pointerup', point(1, 110, 120));
+    await fire(canvas, 'pointerdown', point(3, 100, 100));
+    await fire(canvas, 'pointermove', point(3, 105, 100));
+    assert.equal(view(), at(-145, -100, 2), 'one finger pans again after a pinch');
+    await fire(canvas, 'pointerup', point(3, 105, 100));
+
+    const box = one('data-box-id', 'step:q1');
+    Object.assign(box, { closest: () => box });
+    await fire(box, 'pointerdown', point(4, 100, 100));
+    await fire(canvas, 'pointermove', point(4, 200, 200));
+    assert.equal(view(), at(-145, -100, 2), 'a press on a box is not a drag');
+
+    await press('lock');
+    await fire(canvas, 'pointerdown', point(5, 100, 100));
+    await fire(canvas, 'pointermove', point(5, 200, 200));
+    await fire(canvas, 'wheel', { deltaY: 120, clientX: 210, clientY: 170 });
+    assert.equal(view(), `${at(-145, -100, 2)} locked`, 'a locked map stays');
+  });
+  await withMountedMap(START, async ({ canvas, fire, view }) => {
+    await fire(canvas, 'wheel', { deltaY: -120, clientX: 210, clientY: 120 });
+    assert.equal(view(), at(-50, -25, 1.25), 'the wheel zooms about the pointer');
+  });
+});
+
+test('F85-A2: a box pressed on the mounted map, or in its list, opens its address once', async () => {
+  const opened: unknown[] = [];
+  const page = '/p/run-a/run-a%3Asolo%3AA';
+  const link = (list: FakeElement) => list.children[0] as FakeElement;
+  await withMountedMap({ on_open: (box, href) => opened.push([box.box_id, href]) }, async ({ fire, one }) => {
+    assert.equal((await fire(one('data-box-id', 'audience:solo'), 'click')).defaultPrevented, true);
+    assert.equal((await fire(link(one('data-list-box-id', 'step:q2')), 'click')).defaultPrevented, true);
+  });
+  await withMountedMap({ navigate: (href) => opened.push(href) }, async ({ fire, one }) => {
+    assert.equal((await fire(one('data-box-id', 'audience:solo'), 'click')).defaultPrevented, true);
+  });
+  assert.deepEqual(opened, [['audience:solo', page], ['step:q2', '/q/run-a%3Aquiz?step=q2'], page]);
+  await withMountedMap({}, async ({ fire, one }) => {
+    const box = one('data-box-id', 'audience:solo');
+    assert.equal((await fire(box, 'click')).defaultPrevented, false, 'with no host the link itself opens');
+    assert.equal(box.getAttribute('href'), page);
+  });
 });
 
 // ---------------------------------------------------------------------------
