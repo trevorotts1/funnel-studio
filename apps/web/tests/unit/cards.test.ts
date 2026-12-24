@@ -13,7 +13,10 @@ import {
   CARD_KINDS,
   CARD_STATE_WORDS,
   PHASE_ONE_APPROVAL_KINDS,
+  approvalActionWords,
   approvalDecisionWords,
+  approvalTargetWords,
+  moneyWords,
   buildAudienceConfirmation,
   cardKindWord,
   classifyCard,
@@ -333,7 +336,7 @@ test('F77-A2: every card kind and every state is drawn from a sample event, with
     });
     assert.ok(stale.includes('data-card-state="stale"'), `${kind} stale state attribute`);
     assert.ok(stale.includes('Out of date'), `${kind} stale word`);
-    assert.ok(stale.includes('Last updated 22 December 2026 at 14:30 UTC'), `${kind} stale last updated time in words`);
+    assert.ok(stale.includes('Last updated December 22, 2026 at 9:30 AM Eastern'), `${kind} stale last updated time in words`);
 
     // Failed: the stored reason in words.
     const failed = renderResult({
@@ -364,7 +367,7 @@ test('F77-A2: every card kind and every state is drawn from a sample event, with
     viewer: OWNER,
   });
   assert.ok(staleApproval.includes('Out of date'));
-  assert.ok(staleApproval.includes('Last updated 22 December 2026 at 14:30 UTC'));
+  assert.ok(staleApproval.includes('Last updated December 22, 2026 at 9:30 AM Eastern'));
   assert.ok(staleApproval.includes('Publish the page for solo owners'));
   assert.ok(staleApproval.includes('data-approval-id="approval_demo_1"'));
 
@@ -545,7 +548,7 @@ test('F77-A4: only the seven phase one kinds exist and only the signed-in owner 
   assert.equal(calls.length, 2, 'the decider is not called for an already decided request');
   assert.equal(
     approvalDecisionWords(inChat),
-    'Approved by the owner (owner_demo) in chat at 22 December 2026 at 15:00 UTC',
+    'Approved by the owner in chat on December 22, 2026 at 10:00 AM Eastern',
   );
 
   // A kind outside phase one's seven is refused before any decision.
@@ -579,6 +582,13 @@ test('F77-A4: only the seven phase one kinds exist and only the signed-in owner 
   assert.ok(ownerHtml.includes('Look: round 2 of 3'));
   assert.ok(ownerHtml.includes('Contrast: Passed'));
   assert.ok(ownerHtml.includes('Second look passed after one repair.'));
+  // The owner reads plain words; what the yes covers is still there to the letter.
+  const [read, exact] = ownerHtml.split('data-approval-record');
+  assert.ok(read.includes('Make it live') && read.includes('Make a page live'));
+  assert.ok(read.includes('AM Eastern') || read.includes('PM Eastern'));
+  for (const inner of [approval.request.action, approval.run_id, 'UTC']) assert.equal(read.includes(`>${inner}<`), false, inner);
+  const { kind, id } = approval.request.object;
+  assert.ok(exact.includes(approval.request.kind) && exact.includes(approval.request.action) && exact.includes(id), kind);
 
   for (const viewer of [MEMBER, SUPPORT]) {
     const html = renderToStaticMarkup(createElement(ApprovalCardView, { approval, viewer, decide: decider }));
@@ -592,7 +602,7 @@ test('F77-A4: only the seven phase one kinds exist and only the signed-in owner 
 
   // Already decided in chat: shows the decision and offers no buttons.
   const chatHtml = renderToStaticMarkup(createElement(ApprovalCardView, { approval: inChat, viewer: OWNER, decide: decider }));
-  assert.ok(chatHtml.includes('Approved by the owner (owner_demo) in chat at 22 December 2026 at 15:00 UTC'));
+  assert.ok(chatHtml.includes('Approved by the owner in chat on December 22, 2026 at 10:00 AM Eastern'));
   assert.ok(chatHtml.includes('data-decision-line="true"'));
   assert.equal(chatHtml.includes('>Approve<'), false, 'a decided request cannot be decided again');
   assert.equal(chatHtml.includes('>Request changes<'), false);
@@ -601,7 +611,7 @@ test('F77-A4: only the seven phase one kinds exist and only the signed-in owner 
   const changesInChat: ApprovalRecord = { ...inChat, status: 'changes_requested' };
   assert.equal(
     approvalDecisionWords(changesInChat),
-    'Changes requested by the owner (owner_demo) in chat at 22 December 2026 at 15:00 UTC',
+    'Changes requested by the owner in chat on December 22, 2026 at 10:00 AM Eastern',
   );
 
   // A request of a kind outside the seven draws no decision buttons.
@@ -691,7 +701,7 @@ test('F77-A6: numbers show stored values only, never computed, rounded or shorte
   const html = renderToStaticMarkup(createElement(NumbersBody, { payload: FIX.tile_data }));
   assert.ok(html.includes('data-numbers-card="true"'));
   assert.ok(html.includes('Outcome ledger (F36)'), 'the stored source is shown');
-  assert.ok(html.includes('Last reconciled: 22 December 2026 at 14:30 UTC'), 'the stored time is shown in words');
+  assert.ok(html.includes('Last reconciled: December 22, 2026 at 9:30 AM Eastern'), 'the stored time is shown in words');
   assert.ok(html.includes('Solo owners'));
   assert.ok(html.includes('>42<'), 'the stored value is shown exact');
   assert.ok(html.includes('>30<'), 'the stored comparison is shown exact');
@@ -913,7 +923,7 @@ test('F77-D3: ThreadCards classifies page and quiz events; only finished and sta
   const rowHtml = html.slice(rowStart, rowEnd);
   assert.ok(rowHtml.includes('Solo owners page'));
   assert.ok(rowHtml.includes('Which cake are you'));
-  assert.ok(rowHtml.includes('Out of date. Last updated 22 December 2026 at 14:30 UTC.'));
+  assert.ok(rowHtml.includes('Out of date. Last updated December 22, 2026 at 9:30 AM Eastern.'));
   assert.ok(rowHtml.includes('open now'));
   // Loading, building, empty and failed shells stay on the ResultCard path.
   assert.equal(rowHtml.includes('data-card-state="loading"'), false, 'loading outline stays out of the row');
@@ -948,7 +958,7 @@ test('F77-D3: ThreadCards classifies page and quiz events; only finished and sta
   const approvalStart = html.indexOf('Publish the page for solo owners');
   assert.ok(approvalStart > 0);
   const approvalSlice = html.slice(html.indexOf('data-card-state="stale"', html.indexOf('The page checks failed.')), html.indexOf('mystery_card'));
-  assert.ok(approvalSlice.includes('Out of date. Last updated 22 December 2026 at 14:30 UTC.'));
+  assert.ok(approvalSlice.includes('Out of date. Last updated December 22, 2026 at 9:30 AM Eastern.'));
   assert.ok(approvalSlice.includes('Publish the page for solo owners'));
   assert.ok(
     html.includes('&quot;count&quot;:7') || html.includes(JSON.stringify({ rows: [{ row_key: 'a', count: 7 }] })),
@@ -982,10 +992,11 @@ test('page states and stored times are shown in words', () => {
     ['Building', 'Editing', 'Draft', 'Waiting for yes', 'Live'],
   );
   assert.equal(pageStateWord('stored_other'), 'stored_other');
-  assert.equal(timeWords('2026-12-22T14:30:00Z'), '22 December 2026 at 14:30 UTC');
-  assert.equal(timeWords('2026-01-05T00:05:00Z'), '5 January 2026 at 00:05 UTC');
+  assert.equal(timeWords('2026-12-22T14:30:00Z'), 'December 22, 2026 at 9:30 AM Eastern');
+  assert.equal(timeWords('2026-01-05T00:05:00Z'), 'January 4, 2026 at 7:05 PM Eastern');
   assert.equal(timeWords('not a time'), 'stored time not a time');
   assert.equal(timeWords(null), 'time not stored');
+  assert.equal(timeWords('2026-07-01T16:00:00Z'), 'July 1, 2026 at 12:00 PM Eastern', 'summer time');
 
   // Only our known kind words are used; every kind has a word and empty words.
   for (const kind of CARD_KINDS) {
@@ -993,4 +1004,16 @@ test('page states and stored times are shown in words', () => {
     assert.ok(CARD_EMPTY_WORDS[kind].length > 0);
   }
   assert.equal(cardKindWord('mystery'), 'mystery');
+});
+
+test('CHATLIVE: an approval says what it covers in plain words, and the amount as money', () => {
+  const ask = (object: ApprovalRecord['request']['object'], action = 'page.build') =>
+    ({ run_id: 'run-1', request: { action, object } }) as unknown as ApprovalRecord;
+  assert.equal(approvalTargetWords(ask({ kind: 'campaign', id: 'run-1' })), 'This campaign');
+  assert.equal(approvalTargetWords(ask({ kind: 'campaign', id: 'run-2' })), 'Campaign run-2', 'another campaign is named');
+  assert.equal(approvalTargetWords(ask({ kind: 'page', id: 'run-1:solo:B', revision: 3 })), 'Page solo, version B, revision 3');
+  assert.equal(approvalActionWords(ask({ kind: 'campaign', id: 'run-1' })), 'Build one landing page');
+  assert.equal(approvalActionWords(ask({ kind: 'campaign', id: 'run-1' }, 'ad_words.set_up')), 'Ad words set up');
+  assert.equal(moneyWords({ amount_minor: 5000, currency: 'USD' }), '$50.00 USD');
+  assert.equal(moneyWords({ amount_minor: 5000, currency: 'JPY' }), '¥5,000 JPY', 'yen has no cents');
 });

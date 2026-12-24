@@ -3,9 +3,9 @@
 // Reads the stored daily use (daily_usage) and job rows (jobs) and turns them
 // into what the Health page shows: whether the keeper is beating, jobs waiting,
 // running and stuck, sandboxes running, and today's use per company. A stopped
-// keeper shows within two minutes: a queued job that the keeper left alone for
-// two minutes, or a running job whose lease ran out two minutes ago and was not
-// taken back. Alerts go to BlackCEO support only; no client is ever messaged.
+// keeper shows within two minutes: its last beat is two minutes old, a queued
+// job was left alone for two minutes, or a running job whose lease ran out two
+// minutes ago was not taken back. Alerts go to BlackCEO support only; no client is ever messaged.
 
 import {
   easternDay,
@@ -20,13 +20,13 @@ export const KEEPER_STOPPED_SECONDS = 120;
 const KEEPER_STOPPED_MS = KEEPER_STOPPED_SECONDS * 1000;
 const HOUR_MS = 3600 * 1000;
 
-export type KeeperHealthState = 'beating' | 'stopped' | 'idle';
+export type KeeperHealthState = 'beating' | 'stopped';
 
 export type KeeperHealth = {
   state: KeeperHealthState;
   line: string;
   last_seen_at: string | null;
-  stopped_reason: 'queued_job_stale' | 'lease_expired' | null;
+  stopped_reason: 'queued_job_stale' | 'lease_expired' | 'no_beat' | null;
 };
 
 export type HealthJobCounts = {
@@ -81,7 +81,7 @@ function durationWords(ms: number): string {
   return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
 }
 
-export function evaluateKeeperHealth(jobs: readonly JobRow[], now: Date): KeeperHealth {
+export function evaluateKeeperHealth(jobs: readonly JobRow[], now: Date, lastBeat: string | null): KeeperHealth {
   const nowMs = now.getTime();
 
   // A queued job with no waiting reason is the keeper's to start. If it has
@@ -121,32 +121,19 @@ export function evaluateKeeperHealth(jobs: readonly JobRow[], now: Date): Keeper
     };
   }
 
-  let latest: number | null = null;
-  for (const job of jobs) {
-    for (const stamp of [timeMs(job.heartbeat_at), timeMs(job.updated_at)]) {
-      if (stamp !== null && (latest === null || stamp > latest)) latest = stamp;
-    }
-  }
-  if (latest !== null && nowMs - latest < KEEPER_STOPPED_MS) {
+  const beat = timeMs(lastBeat);
+  if (beat === null || nowMs - beat >= KEEPER_STOPPED_MS) {
     return {
-      state: 'beating',
-      line: `Keeper is beating. Last activity ${durationWords(nowMs - latest)} ago.`,
-      last_seen_at: utcSeconds(new Date(latest)),
-      stopped_reason: null,
-    };
-  }
-  if (latest === null) {
-    return {
-      state: 'idle',
-      line: 'Keeper is idle. No jobs have been stored yet.',
-      last_seen_at: null,
-      stopped_reason: null,
+      state: 'stopped',
+      line: beat === null ? 'Keeper stopped. It has never run.' : `Keeper stopped. It last ran ${durationWords(nowMs - beat)} ago.`,
+      last_seen_at: lastBeat,
+      stopped_reason: 'no_beat',
     };
   }
   return {
-    state: 'idle',
-    line: `Keeper is idle. No job activity for ${durationWords(nowMs - latest)}.`,
-    last_seen_at: utcSeconds(new Date(latest)),
+    state: 'beating',
+    line: `Keeper is beating. It last ran ${durationWords(nowMs - beat)} ago.`,
+    last_seen_at: lastBeat,
     stopped_reason: null,
   };
 }
@@ -156,10 +143,11 @@ export function buildHealthSnapshot(input: {
   jobs: readonly JobRow[];
   usages: readonly DailyUsageRow[];
   now: Date;
+  last_beat: string | null;
 }): HealthSnapshot {
   const { companies, jobs, usages, now } = input;
   const nowMs = now.getTime();
-  const keeper = evaluateKeeperHealth(jobs, now);
+  const keeper = evaluateKeeperHealth(jobs, now, input.last_beat);
 
   const counts: HealthJobCounts = { queued: 0, running: 0, waiting: 0, stuck: 0, failed_last_hour: 0 };
   let sandboxesRunning = 0;
@@ -219,7 +207,7 @@ export async function loadHealthSnapshot(store: JobStore, now: Date): Promise<He
   for (const company of companies) {
     usages.push(await store.getDailyUsage(company.company_id, day));
   }
-  return buildHealthSnapshot({ companies, jobs, usages, now });
+  return buildHealthSnapshot({ companies, jobs, usages, now, last_beat: await store.lastKeeperBeat() });
 }
 
 // ---------------------------------------------------------------------------

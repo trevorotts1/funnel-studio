@@ -594,9 +594,13 @@ export class SupabaseDoorStore implements DoorStore {
     } catch {
       throw new RecordsNotReady(ENGINE_NOT_ANSWERING_WORDS);
     }
-    const second = await read();
-    if (isMissingTable(second.error)) throw new RecordsNotReady(RECORDS_NOT_READY_WORDS);
-    return second;
+    // Supabase's data interface sees new tables a moment after they are made, so it is asked for up to three seconds.
+    for (let tries = 0; ; tries += 1) {
+      const again = await read();
+      if (!isMissingTable(again.error)) return again;
+      if (tries === 10) throw new RecordsNotReady(RECORDS_NOT_READY_WORDS);
+      await new Promise((done) => setTimeout(done, 300));
+    }
   }
 
   async getChat(companyId: string, chatId: string): Promise<DoorChat | null> {
@@ -1532,9 +1536,11 @@ async function authoriseDoorRequest(
   }
   const call = parsed.data;
   // Campaigns move in before the app is turned on and out after it is turned off (Design 7), and
-  // Command Center's own event pull (the schedule door) only reads what is already stored.
+  // Command Center's own event pull (the schedule door) only reads what is already stored. Before it
+  // locks a box's campaigns, Command Center asks for the run 'move-check', which no campaign has.
   const worksWhileOff =
-    call.call === 'transfer_campaign' || (call.call === 'read_events' && call.door === 'schedule');
+    call.call === 'transfer_campaign' ||
+    (call.call === 'read_events' && (call.door === 'schedule' || call.run_id === 'move-check'));
   if (!worksWhileOff && (await deps.boxes.getCompanyRecord(box.company_id))?.app_on !== true) {
     return {
       ok: false,

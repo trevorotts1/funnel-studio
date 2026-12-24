@@ -110,6 +110,7 @@ function playedAuth(path: string, method: string, bearer: string, body: Row): Re
 function playedRows(url: URL, method: string, bearer: string, accept: string, body: Row): Response {
   if (bearer !== SERVER_KEY) return answer({ code: '42501', message: 'permission denied' }, 403);
   const name = url.pathname.replace('/rest/v1/', '');
+  if (name === 'rpc/app_last_keeper_beat') return answer(new Date().toISOString());
   if (name === 'rpc/app_read_sign_in_guard') {
     const row = guards.get(body.p_email_hash);
     return answer(row ? [row] : []);

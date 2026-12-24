@@ -15,6 +15,7 @@ import {
   turnSchema,
 } from '../../src/lib/contract';
 import {
+  DAILY_LIMIT_LINE,
   createInMemoryJobStore,
   finishJob,
   toJobState,
@@ -333,6 +334,15 @@ test('F75-A1: a message stores one turn and queues one job before anything else;
   assert.equal(again.json.turn.turn_id, first.json.turn.turn_id);
   assert.equal(h.store.turns.length, 1);
   assert.equal((await h.jobs.listJobs({ company_id: COMPANY_A })).length, 1);
+
+  // Held at the daily limit the job stays queued, and the chat says so.
+  await h.jobs.transition(
+    jobs[0].job_id,
+    { company_id: COMPANY_A, state: 'queued' },
+    { reason: DAILY_LIMIT_LINE, updated_at: '2026-12-23T08:00:02Z' },
+  );
+  const held = (await get(h.route, TOKEN_OWNER_A, { chat_id: chat.chat_id })).json.view as ThreadView;
+  assert.equal(held.notice, DAILY_LIMIT_LINE);
 
   // With no model reachable the job waits, the owner's words remain, and the
   // screen says why in words.

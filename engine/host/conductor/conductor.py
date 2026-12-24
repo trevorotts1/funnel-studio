@@ -784,7 +784,7 @@ class Conductor:
 
                 if details.get("approval_id") and details.get("status") == "pending":
                     approval_id = details["approval_id"]
-                    reason = f"Waiting for the owner's yes to {name}."
+                    reason = "Waiting for the owner's yes."
                     return self._finish_waiting(
                         req, state_key, state, "approval", reason, terminal=True, approval_id=str(approval_id)
                     )
