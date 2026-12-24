@@ -1107,6 +1107,8 @@ class SignInStandInSandbox implements SandboxLike {
     return this.files.get(file.path) ?? null;
   }
 
+  async update(): Promise<void> {}
+
   async stop(): Promise<unknown> {
     this.stopCalls += 1;
     return { status: 'stopped' };
