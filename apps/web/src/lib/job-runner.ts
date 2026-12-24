@@ -317,6 +317,10 @@ async function approvedActionCommand(rt: Runtime, job: JobRow): Promise<Answer |
   };
 }
 
+// The engine's own words (ufa/campaign/commands/own_actions.py) for a yes that does not say every input:
+// the turn that asked was told so (decidedTurnState) and its agent sends the command with this yes.
+const WORK_FOR_THE_AGENT = 'Ask the agent to do it with this yes.';
+
 async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
   const tick = job.request_key.startsWith(TIMED_ENGINE_PREFIX);
   let command: unknown;
@@ -352,6 +356,9 @@ async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
     return { state: 'waiting', waiting_on: 'owner', reason: reason ?? 'Waiting for the owner.' };
   }
   if (result.state === 'done' || result.state === 'running') return { state: 'done' };
+  if (job.payload.action === APPROVAL_ACTION_JOB_ACTION && result.recovery_action === WORK_FOR_THE_AGENT) {
+    return { state: 'done', reason };
+  }
   return { state: 'failed', reason: reason ?? 'The engine did not do this.' };
 }
 
