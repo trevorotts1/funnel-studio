@@ -807,6 +807,32 @@ class Engine(unittest.TestCase):
             with self.assertRaises(NotAuthorized):
                 gate.read_for_write_gate(*wrong)
 
+    def test_a_yes_that_was_carried_out_is_not_handed_to_skill_6_again(self):
+        from ufa.core.contracts.interfaces import NotAuthorized
+        run_id = self.start()
+        soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        request = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": f"{run_id}:solo:A", "revision": 1},
+                   "plan": "Put the page live.", "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
+        version = {"version": "A", "version_name": "Version A", "look": "passed", "look_lines": [], "narrow_picture_ref": None,
+                   "wide_picture_ref": None, "measured_checks": []}
+        detail = {"pages": [{"page_id": f"{run_id}:solo", "page_name": "Solo", "address": "https://www.example.com/solo", "split": None, "versions": [version]}]}
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
+                 "VALUES (%s, 'apr_page_yes', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app', %s::jsonb)",
+                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}), json.dumps(detail))
+        gate = self.command.make_dispatcher(company_id=self.company).engine.authority.approvals
+
+        def ran(action, state, key):
+            command = {"action": action, "approval_refs": ["apr_page_yes"]}
+            self.sql("INSERT INTO ufa.commands (client_id, request_key, seq, run_id, digest, command_text, result_state, result_text) "
+                     "VALUES (%s, %s, %s, %s, 'x', %s, %s, '{}')", self.company, key, 900 + len(self.commands()), run_id, json.dumps(command), state)
+
+        ran("page.publish", "refused", "try-1")
+        ran("page.install", "done", "step-1")
+        self.assertEqual(gate.copy_for_publish_gate(self.company, run_id, "apr_page_yes", ["page-1"])["approval_ref"], "apr_page_yes")
+        ran("page.publish", "done", "try-2")
+        with self.assertRaises(NotAuthorized):
+            gate.copy_for_publish_gate(self.company, run_id, "apr_page_yes", ["page-1"])
+
     def test_the_keepers_tick_runs_the_timed_work_of_one_company(self):
         self.start()
         first, self.company = self.company, str(uuid.uuid4())
