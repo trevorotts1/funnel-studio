@@ -23,6 +23,7 @@ import {
   type GoLiveItem,
   type UndoLinePreview,
 } from '../../lib/changes';
+import { approvalActionWords, approvalTargetWords, moneyWords, timeWords } from '../../lib/cards';
 import { Tag, Window } from '../ui/primitives';
 
 // S4 and the docked agent — the changes bar above the bottom box. F75 mounts it
@@ -148,7 +149,7 @@ function ApprovalWordsView({ item }: { item: GoLiveItem }) {
         <div className="fs-changes-approval-row">
           <dt>Action</dt>
           <dd>
-            {words.action} on {words.target}
+            {approvalActionWords(item.approval)}: {approvalTargetWords(item.approval)}
           </dd>
         </div>
         <div className="fs-changes-approval-row">
@@ -156,13 +157,13 @@ function ApprovalWordsView({ item }: { item: GoLiveItem }) {
           <dd>{words.undo}</dd>
         </div>
         <div className="fs-changes-approval-row">
-          <dt>Expires at</dt>
-          <dd>{words.expires_at}</dd>
+          <dt>Answer by</dt>
+          <dd>{timeWords(words.expires_at)}</dd>
         </div>
-        {words.amount ? (
+        {item.approval.request.amount ? (
           <div className="fs-changes-approval-row">
             <dt>Amount</dt>
-            <dd>{words.amount}</dd>
+            <dd>{moneyWords(item.approval.request.amount)}</dd>
           </div>
         ) : null}
         {words.follow_up ? (

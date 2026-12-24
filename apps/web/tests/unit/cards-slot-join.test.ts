@@ -274,7 +274,7 @@ test('ICC-2: ThreadPanel hands each answer turn its card events and the real Thr
   // The real cards piece drew the stored page, stale words, approval and audience cards.
   assert.ok(html.includes('Evening class page'));
   assert.ok(html.includes('Creators page'));
-  assert.ok(html.includes('Out of date. Last updated 22 December 2026 at 14:30 UTC.'));
+  assert.ok(html.includes('Out of date. Last updated December 22, 2026 at 9:30 AM Eastern.'));
   assert.ok(html.includes('Publish the page for solo owners'));
   assert.ok(html.includes('>Approve<'));
   assert.ok(html.includes('Request changes'));

@@ -49,6 +49,9 @@ export type ChatListProps = {
   on_open_campaign?: (chatId: string, runId: string) => void;
 };
 
+// While a chat is at work the list asks again, so its mark goes when the work ends.
+const WORKING_POLL_MS = 5000;
+
 const ROW_BASE =
   'flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 rounded-[8px] px-2 text-[13px] text-[color:var(--fs-ink)]';
 // The open chat is tinted and outlined, and marked for screen readers with
@@ -78,29 +81,37 @@ export function ChatList({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
 
+  const openChatId = active_chat_id === undefined ? chatIdFromPath(pathname) : active_chat_id;
+  const working = items?.some((chat) => chat.state === 'working') === true;
+
+  // Asked again when another chat opens: a first message opens the chat it made.
   useEffect(() => {
     if (chats !== undefined) return;
     let cancelled = false;
-    fetchChats()
-      .then((list) => {
-        if (cancelled) return;
-        setItems(list);
-        setLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setItems([]);
-        setLoading(false);
-        setLoadError('The chats could not be loaded right now.');
-      });
+    const load = () =>
+      fetchChats()
+        .then((list) => {
+          if (cancelled) return;
+          setItems(list);
+          setLoading(false);
+          setLoadError('');
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setLoading(false);
+          // A list already on the screen stays there.
+          if (items === null) setLoadError('The chats could not be loaded right now.');
+        });
+    void load();
+    const timer = working ? setInterval(load, WORKING_POLL_MS) : undefined;
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [openChatId, working]);
 
   const nowMs = now_ms ?? Date.now();
-  const openChatId = active_chat_id === undefined ? chatIdFromPath(pathname) : active_chat_id;
   const all = items ?? [];
   const searched = filterChatsByTitle(all, query);
   const groups = groupChats(searched, nowMs);
