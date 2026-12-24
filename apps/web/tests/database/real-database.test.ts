@@ -30,7 +30,7 @@ import { SupabaseAuthStore, SupabaseSessionVerifier } from '../../src/lib/auth/s
 import { buildSectionCommand, buildStyleCommand } from '../../src/lib/blocks';
 import { CAF_NOT_LINKED_LINE, CAF_SECRET_NAMES, SupabaseCafLinkStore } from '../../src/lib/caf-link';
 import { makeSupabaseChangesStore } from '../../src/lib/changes';
-import { engineChangesFeed } from '../../src/lib/changes-feed';
+import { decideThroughApprovals, engineChangesFeed } from '../../src/lib/changes-feed';
 import {
   DOOR_BOX_HEADER, DOOR_SIGNATURE_HEADER, DOOR_TIME_HEADER, DOORS_ROUTE, doorSigningText, makeDoorHandler, SupabaseDoorStore,
 } from '../../src/lib/doors';
@@ -484,10 +484,13 @@ test('approvals: ask, wait, decide, and the turn that waited hears it', async ()
   assert.deepEqual(await new SupabaseApprovalTurnStates(server).decided(decided.updated!, new Date()), ['turn-1']);
   assert.equal((await store.decide(who.companyId, 'approval-1', 'changes_requested', { kind: 'owner', id: who.userId }, iso(), 'chat')).existing?.status, 'approved');
 
-  const changes = makeSupabaseChangesStore(mine, who);
+  // The bar decides through F107's one decision, as app/api/changes/route.ts connects it; the engine's event writer needs the pack.
+  const deps = createApprovalsDeps({ verifier: new SupabaseSessionVerifier(server), authStore: new SupabaseAuthStore(server), appAddress: 'https://app.example.test', client: server });
+  const changes = makeSupabaseChangesStore(mine, who, null, decideThroughApprovals(() => ({ ...deps, approvalEvents: null })));
   assert.equal((await changes.listApprovals(['approval-1', 'approval-2'])).length, 2);
   const input = { approval_id: 'approval-2', decision: 'approved' as const, decided_by: who.userId, decided_at: iso() };
   assert.equal((await changes.decideApproval(input)).decided_in, 'app');
+  assert.equal((await new SupabaseJobStore({ client: server }).listJobs({ company_id: who.companyId, kind: 'light' })).length, 1, 'the yes sets its action going');
   assert.equal((await store.list(who.companyId)).filter(({ status }) => status === 'approved').length, 2);
 });
 
