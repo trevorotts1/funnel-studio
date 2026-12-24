@@ -1,0 +1,13 @@
+{
+  "turn_id": "turn_demo_1",
+  "company_id": "company_demo",
+  "chat_id": "chat_demo_1",
+  "seq": 1,
+  "role": "owner",
+  "text": "Make me a page for the evening class.",
+  "page_ref": null,
+  "request_key": "request_demo_1",
+  "edited_from_id": null,
+  "origin_tag": "studio:chat_demo_1",
+  "created_at": "2026-12-22T14:30:00Z"
+}

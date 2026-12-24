@@ -1,0 +1,102 @@
+[
+  {
+    "tool_id": "tool_convert_and_flow",
+    "tool_name": "Convert & Flow",
+    "kind": "convert_and_flow",
+    "shown_on": [
+      "brain_connections",
+      "connections_window"
+    ],
+    "state_source": "capability_report",
+    "links_through": "connections_window",
+    "description": "The client's own Convert & Flow location, where every visitor page lives."
+  },
+  {
+    "tool_id": "tool_ad_accounts",
+    "tool_name": "Ad accounts",
+    "kind": "ad_accounts",
+    "shown_on": [
+      "brain_connections"
+    ],
+    "state_source": "integrations_list",
+    "links_through": "ready_sentence",
+    "description": "The ad accounts this company runs ads in, read by the engine."
+  },
+  {
+    "tool_id": "tool_google_tag_manager",
+    "tool_name": "Google Tag Manager",
+    "kind": "google_tag_manager",
+    "shown_on": [
+      "brain_connections"
+    ],
+    "state_source": "capability_report",
+    "links_through": "ready_sentence",
+    "description": "The container that carries this company's tracking tags."
+  },
+  {
+    "tool_id": "tool_media_tools",
+    "tool_name": "Media tools",
+    "kind": "media_tools",
+    "shown_on": [
+      "brain_connections"
+    ],
+    "state_source": "capability_report",
+    "links_through": "ready_sentence",
+    "description": "The picture and media tools the engine can use for this company."
+  },
+  {
+    "tool_id": "tool_calendar_links",
+    "tool_name": "Calendar links",
+    "kind": "calendar_links",
+    "shown_on": [
+      "brain_connections"
+    ],
+    "state_source": "integrations_list",
+    "links_through": "ready_sentence",
+    "description": "The booking addresses the engine knows for this company."
+  },
+  {
+    "tool_id": "tool_payment_links",
+    "tool_name": "Payment links",
+    "kind": "payment_links",
+    "shown_on": [
+      "brain_connections"
+    ],
+    "state_source": "integrations_list",
+    "links_through": "ready_sentence",
+    "description": "The checkout and payment addresses the engine knows for this company."
+  },
+  {
+    "tool_id": "tool_figma",
+    "tool_name": "Figma",
+    "kind": "figma",
+    "shown_on": [
+      "brain_connections"
+    ],
+    "state_source": "design_link_state",
+    "links_through": "ready_sentence",
+    "description": "Design import: brings one frame's picture, words, colours and pictures into the engine."
+  },
+  {
+    "tool_id": "tool_model",
+    "tool_name": "Your model",
+    "kind": "model",
+    "shown_on": [
+      "connections_window"
+    ],
+    "state_source": "connection_report",
+    "links_through": "connections_window",
+    "description": "The company's chosen model connection; a key is pasted only in the Connections window."
+  },
+  {
+    "tool_id": "tool_browser",
+    "tool_name": "Browser",
+    "kind": "browser",
+    "shown_on": [
+      "connections_window"
+    ],
+    "state_source": "fixed_lane",
+    "links_through": "connections_window",
+    "description": "The hidden browser that builds pages in the cloud; always the cloud browser lane."
+  }
+]

@@ -1,0 +1,47 @@
+{
+  "quiz_id": "quiz_demo_1",
+  "revision": 2,
+  "frame": {
+    "frame_page": "quiz_demo_1:frame",
+    "frame_name": "Frame",
+    "preview_picture_ref": "media_quiz_frame",
+    "block_map": {
+      "page": "quiz_demo_1:frame",
+      "revision": 2,
+      "blocks": [
+        { "block_id": "frame_heading", "kind": "heading", "parent_id": null, "start": 0, "end": 24 }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "step_1",
+      "step_number": 1,
+      "step_name": "Question one",
+      "preview_page": "quiz_demo_1:step_1",
+      "preview_picture_ref": "media_step_1",
+      "block_map": {
+        "page": "quiz_demo_1:step_1",
+        "revision": 2,
+        "blocks": [
+          { "block_id": "step_1_heading", "kind": "heading", "parent_id": null, "start": 0, "end": 40 },
+          { "block_id": "step_1_button", "kind": "button", "parent_id": null, "start": 50, "end": 80 }
+        ]
+      }
+    },
+    {
+      "step_id": "step_2",
+      "step_number": 2,
+      "step_name": "Question two",
+      "preview_page": "quiz_demo_1:step_2",
+      "preview_picture_ref": null,
+      "block_map": {
+        "page": "quiz_demo_1:step_2",
+        "revision": 2,
+        "blocks": [
+          { "block_id": "step_2_heading", "kind": "heading", "parent_id": null, "start": 0, "end": 40 }
+        ]
+      }
+    }
+  ]
+}

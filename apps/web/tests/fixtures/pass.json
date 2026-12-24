@@ -1,0 +1,10 @@
+{
+  "company_id": "company_demo",
+  "owner_id": "owner_demo",
+  "pass_id": "pass_demo_1",
+  "issued_at": "2026-12-22T14:30:00Z",
+  "expires_at": "2026-12-22T14:31:00Z",
+  "audience": "https://app.example.com",
+  "box_id": "box_demo_1",
+  "signature": "demo-signature-value"
+}

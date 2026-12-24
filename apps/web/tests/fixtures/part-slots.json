@@ -1,0 +1,564 @@
+[
+  {
+    "slot": "chat-list",
+    "host": "F65",
+    "piece": "F73",
+    "mount": "frame, column between the menu and the conversation on chat screens (S2, S4)",
+    "props": [
+      {
+        "prop": "active_chat_id",
+        "type": "string | null",
+        "description": "the open chat; null on a new chat"
+      }
+    ]
+  },
+  {
+    "slot": "screen:home",
+    "host": "F65",
+    "piece": "F74",
+    "mount": "frame screen column at /",
+    "props": []
+  },
+  {
+    "slot": "screen:conversation",
+    "host": "F65",
+    "piece": "F75",
+    "mount": "frame screen column at /c/:chatId",
+    "props": [
+      {
+        "prop": "chat_id",
+        "type": "id",
+        "description": "the chat shown"
+      },
+      {
+        "prop": "page_ref",
+        "type": "id | null",
+        "description": "the page open when the message was sent"
+      }
+    ]
+  },
+  {
+    "slot": "screen:editor",
+    "host": "F65",
+    "piece": "F80",
+    "mount": "frame screen column at /p/:campaign/:page",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page addressed by campaign, page and revision"
+      }
+    ]
+  },
+  {
+    "slot": "screen:quiz",
+    "host": "F65",
+    "piece": "F84",
+    "mount": "frame screen column at /q/:quiz",
+    "props": [
+      {
+        "prop": "quiz_id",
+        "type": "id",
+        "description": "the quiz draft shown"
+      }
+    ]
+  },
+  {
+    "slot": "screen:brain",
+    "host": "F65",
+    "piece": "F86",
+    "mount": "frame screen column at /brain",
+    "props": []
+  },
+  {
+    "slot": "screen:results",
+    "host": "F65",
+    "piece": "F88",
+    "mount": "frame screen column at /results",
+    "props": []
+  },
+  {
+    "slot": "screen:pages",
+    "host": "F65",
+    "piece": "F90",
+    "mount": "frame screen column at /pages",
+    "props": []
+  },
+  {
+    "slot": "screen:quizzes",
+    "host": "F65",
+    "piece": "F90",
+    "mount": "frame screen column at /quizzes",
+    "props": []
+  },
+  {
+    "slot": "screen:tests",
+    "host": "F65",
+    "piece": "F90",
+    "mount": "frame screen column at /tests",
+    "props": []
+  },
+  {
+    "slot": "screen:leads",
+    "host": "F65",
+    "piece": "F90",
+    "mount": "frame screen column at /leads",
+    "props": []
+  },
+  {
+    "slot": "screen:ads",
+    "host": "F65",
+    "piece": "F91",
+    "mount": "frame screen column at /ads",
+    "props": []
+  },
+  {
+    "slot": "screen:alerts",
+    "host": "F65",
+    "piece": "F91",
+    "mount": "frame screen column at /alerts",
+    "props": []
+  },
+  {
+    "slot": "screen:ideas",
+    "host": "F65",
+    "piece": "F91",
+    "mount": "frame screen column at /ideas",
+    "props": []
+  },
+  {
+    "slot": "screen:team",
+    "host": "F65",
+    "piece": "F91",
+    "mount": "frame screen column at /team",
+    "props": []
+  },
+  {
+    "slot": "screen:settings",
+    "host": "F65",
+    "piece": "F91",
+    "mount": "frame screen column at /settings",
+    "props": []
+  },
+  {
+    "slot": "screen:help",
+    "host": "F65",
+    "piece": "F91",
+    "mount": "frame screen column at /help",
+    "props": []
+  },
+  {
+    "slot": "docked-agent",
+    "host": "F65",
+    "piece": "F75",
+    "mount": "frame, right column on S6 to S11",
+    "props": [
+      {
+        "prop": "chat_id",
+        "type": "id | null",
+        "description": "the chat docked; null before the first message"
+      },
+      {
+        "prop": "page_ref",
+        "type": "id | null",
+        "description": "the page open on screen"
+      }
+    ]
+  },
+  {
+    "slot": "setup-pill",
+    "host": "F65",
+    "piece": "F91",
+    "mount": "menu bottom above the account chip (S1)",
+    "props": []
+  },
+  {
+    "slot": "board-strip",
+    "host": "F65",
+    "piece": "F113",
+    "mount": "frame, above the screen when a campaign is open",
+    "props": [
+      {
+        "prop": "campaign_run_id",
+        "type": "id",
+        "description": "the campaign open"
+      },
+      {
+        "prop": "paired_board_url",
+        "type": "string | null",
+        "description": "the paired Command Center address; null when unpaired"
+      }
+    ]
+  },
+  {
+    "slot": "composer",
+    "host": "F75",
+    "piece": "F74",
+    "mount": "bottom box of the conversation and of the docked agent (S4)",
+    "props": [
+      {
+        "prop": "chat_id",
+        "type": "id | null",
+        "description": "the chat the box sends into; null before the first message"
+      },
+      {
+        "prop": "page_ref",
+        "type": "id | null",
+        "description": "the page open on screen when the message is sent"
+      },
+      {
+        "prop": "working_mode",
+        "type": "working mode",
+        "description": "the stored way of working for the mode chip"
+      }
+    ]
+  },
+  {
+    "slot": "thread-steps",
+    "host": "F75",
+    "piece": "F76",
+    "mount": "inside an agent turn and above the bottom box (S5)",
+    "props": [
+      {
+        "prop": "chat_id",
+        "type": "id",
+        "description": "the chat shown"
+      },
+      {
+        "prop": "origin_tag",
+        "type": "origin tag",
+        "description": "studio:<chat id> of this chat"
+      },
+      {
+        "prop": "turn_id",
+        "type": "id",
+        "description": "the turn being worked"
+      }
+    ]
+  },
+  {
+    "slot": "thread-cards",
+    "host": "F75",
+    "piece": "F77",
+    "mount": "inside an agent turn (S4)",
+    "props": [
+      {
+        "prop": "chat_id",
+        "type": "id",
+        "description": "the chat shown"
+      },
+      {
+        "prop": "turn_id",
+        "type": "id",
+        "description": "the turn whose cards are drawn"
+      },
+      {
+        "prop": "open_page_ref",
+        "type": "id | null",
+        "description": "the page open on screen, marked open now"
+      }
+    ]
+  },
+  {
+    "slot": "question-card",
+    "host": "F75",
+    "piece": "F78",
+    "mount": "panel above the bottom box (S5)",
+    "props": [
+      {
+        "prop": "chat_id",
+        "type": "id",
+        "description": "the chat asked"
+      },
+      {
+        "prop": "question_id",
+        "type": "id",
+        "description": "the waiting question"
+      }
+    ]
+  },
+  {
+    "slot": "changes-bar",
+    "host": "F75",
+    "piece": "F79",
+    "mount": "bar above the bottom box in S4 and the docked agent",
+    "props": [
+      {
+        "prop": "chat_id",
+        "type": "id",
+        "description": "the chat shown"
+      },
+      {
+        "prop": "page_ref",
+        "type": "id | null",
+        "description": "the page open on screen"
+      }
+    ]
+  },
+  {
+    "slot": "thread-page-chip",
+    "host": "F75",
+    "piece": "F77",
+    "mount": "inside agent words and table cells in S4",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page named by the chip"
+      }
+    ]
+  },
+  {
+    "slot": "ad-picker",
+    "host": "F74",
+    "piece": "F78",
+    "mount": "window over the home box (S3a)",
+    "props": [
+      {
+        "prop": "open",
+        "type": "boolean",
+        "description": "whether the picker window is open"
+      }
+    ]
+  },
+  {
+    "slot": "editor-selection",
+    "host": "F80",
+    "piece": "F81",
+    "mount": "inside the preview copy and over the page (S6)",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page open"
+      },
+      {
+        "prop": "revision",
+        "type": "number",
+        "description": "the revision shown"
+      },
+      {
+        "prop": "block_map",
+        "type": "BlockMap",
+        "description": "the block map of that revision"
+      }
+    ]
+  },
+  {
+    "slot": "editor-blocks",
+    "host": "F80",
+    "piece": "F82",
+    "mount": "over the selected block: section bar, picture bar and add button (S6)",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page open"
+      },
+      {
+        "prop": "revision",
+        "type": "number",
+        "description": "the revision shown"
+      },
+      {
+        "prop": "block_map",
+        "type": "BlockMap",
+        "description": "the block map of that revision"
+      },
+      {
+        "prop": "selected_block_id",
+        "type": "string | null",
+        "description": "the block selected; null when none"
+      }
+    ]
+  },
+  {
+    "slot": "editor-page-chooser",
+    "host": "F80",
+    "piece": "F83",
+    "mount": "top bar left, the page chooser slot (S6)",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page open"
+      },
+      {
+        "prop": "revision",
+        "type": "number",
+        "description": "the revision shown"
+      }
+    ]
+  },
+  {
+    "slot": "editor-saved-mark",
+    "host": "F80",
+    "piece": "F83",
+    "mount": "top bar left, the saved mark (S6)",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page open"
+      },
+      {
+        "prop": "revision",
+        "type": "number",
+        "description": "the revision shown"
+      }
+    ]
+  },
+  {
+    "slot": "editor-history",
+    "host": "F80",
+    "piece": "F83",
+    "mount": "top bar right, undo, redo and history slot (S6)",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page open"
+      },
+      {
+        "prop": "revision",
+        "type": "number",
+        "description": "the revision shown"
+      }
+    ]
+  },
+  {
+    "slot": "editor-frame",
+    "host": "F84",
+    "piece": "F80",
+    "mount": "quiz view middle panel (S9)",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the preview page of the open step"
+      },
+      {
+        "prop": "revision",
+        "type": "number",
+        "description": "the draft revision shown"
+      },
+      {
+        "prop": "quiz_id",
+        "type": "id",
+        "description": "the quiz draft"
+      }
+    ]
+  },
+  {
+    "slot": "map-view",
+    "host": "F84",
+    "piece": "F85",
+    "mount": "third mode of the quiz view (S10)",
+    "props": [
+      {
+        "prop": "target",
+        "type": "{ target_kind, target_id }",
+        "description": "the quiz, page set or campaign to draw"
+      }
+    ]
+  },
+  {
+    "slot": "brain-skills-knowledge",
+    "host": "F86",
+    "piece": "F87",
+    "mount": "Skills and Knowledge tabs (S7)",
+    "props": [
+      {
+        "prop": "active_tab",
+        "type": "\"skills\" | \"knowledge\"",
+        "description": "the open tab"
+      }
+    ]
+  },
+  {
+    "slot": "connect-window",
+    "host": "F86",
+    "piece": "F112",
+    "mount": "window opened from a Connections row (S7)",
+    "props": [
+      {
+        "prop": "open",
+        "type": "boolean",
+        "description": "whether the window is open"
+      },
+      {
+        "prop": "focus",
+        "type": "\"model\" | \"convert_and_flow\" | \"browser\"",
+        "description": "which connection to open on"
+      },
+      {
+        "prop": "on_close",
+        "type": "function",
+        "description": "tells the screen the window was closed, so it can be opened again"
+      }
+    ]
+  },
+  {
+    "slot": "add-tile",
+    "host": "F88",
+    "piece": "F89",
+    "mount": "window opened by Add tile (S8)",
+    "props": [
+      {
+        "prop": "dashboard_name",
+        "type": "string",
+        "description": "the dashboard an added tile joins"
+      }
+    ]
+  },
+  {
+    "slot": "page-card",
+    "host": "F90",
+    "piece": "F77",
+    "mount": "each page card in the Pages and Quizzes lists (S11)",
+    "props": [
+      {
+        "prop": "page_ref",
+        "type": "id",
+        "description": "the page shown"
+      },
+      {
+        "prop": "show_open",
+        "type": "boolean",
+        "description": "whether the Open button is shown"
+      }
+    ]
+  },
+  {
+    "slot": "who-looked",
+    "host": "F91",
+    "piece": "F109",
+    "mount": "Settings screen, Who looked section (S11)",
+    "props": []
+  },
+  {
+    "slot": "today-limits",
+    "host": "F91",
+    "piece": "F111",
+    "mount": "Settings screen, today's limits section (S11)",
+    "props": []
+  },
+  {
+    "slot": "funnels-list",
+    "host": "F91",
+    "piece": "F90",
+    "mount": "list screens where F90's list part is folded in (S11)",
+    "props": [
+      {
+        "prop": "list_kind",
+        "type": "string",
+        "description": "which list the screen asks for"
+      },
+      {
+        "prop": "rows",
+        "type": "list of row records",
+        "description": "the stored rows the screen supplies"
+      }
+    ]
+  }
+]
