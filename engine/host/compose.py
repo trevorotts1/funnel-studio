@@ -345,7 +345,7 @@ class EngineBridge:
         request_key = "turn:" + digest(*self.turn, asked, self.asked[asked])
         # A turn cut off after the command and before its Result was kept asks again under the same key.
         earlier = self.store.result_of(self.company_id, request_key)
-        if earlier and earlier["state"] != "refused":  # what was refused may have the owner's yes by now
+        if earlier and earlier["state"] not in ("refused", "waiting_on_owner"):  # these may have the owner's yes by now
             return earlier
         try:
             target = {"kind": "page", "id": inputs["page"]} if "page" in inputs else target_of(name, self.run_id, inputs)
