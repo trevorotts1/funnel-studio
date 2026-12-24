@@ -1820,6 +1820,7 @@ function makeFakeCafClient(pairedBoxes: Record<string, Record<string, unknown>>)
     },
     async rpc(fn: string, args: Record<string, unknown>) {
       calls.push({ method: 'rpc', arg: fn, payload: args });
+      if (fn === 'caf_account_is_free') return { data: true, error: null };
       if (fn === 'caf_store_link') {
         connectionRow = {
           company_id: args.p_company_id,
@@ -1927,7 +1928,15 @@ test('CF-5 link_caf threads the verified owner id and passes a signed box reques
   assert.equal(h.linker.linkCalls, before, 'refused link bodies never reach the linker');
 });
 
-test('CF-5 the production linker links from a signed box request and leaves the sign-in window to its own route', async () => {
+test('CF-5 the production linker links from a signed box request and leaves the sign-in window to its own route', async (t) => {
+  // Convert & Flow names the account and the engine keeps it; caf-link.test.ts reads those two calls.
+  t.mock.method(globalThis, 'fetch', async (url: unknown) =>
+    Response.json(String(url).endsWith('/api/engine') ? { state: 'done' } : { location: { id: 'cf5-location' } }));
+  for (const [name, value] of [['APP_ADDRESS', 'https://studio.example.test'], ['UFA_ENGINE_SECRET', 'engine-secret']]) {
+    const before = process.env[name];
+    process.env[name] = value;
+    t.after(() => (before === undefined ? delete process.env[name] : (process.env[name] = before)));
+  }
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const pairedBoxes: Record<string, Record<string, unknown>> = {
     box_a: {

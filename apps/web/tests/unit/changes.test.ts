@@ -242,7 +242,7 @@ class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>();
 
   register(token: string, companyId: string, ownerId: string, role: 'owner' | 'member' = 'owner'): void {
-    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2026-12-23T13:00:00Z' });
+    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2026-12-23T13:00:00Z', app_on: true });
   }
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -1432,6 +1432,13 @@ test('F79-A5 the changes route refuses a caller who is not signed in', async () 
   assert.equal((await readJson(res)).refusal, 'invalid_session');
 
   // Missing settings: unsigned is still 401 before settings are read; signed-in gets 503.
+  // F109-A4: a session that was live when its company was frozen is refused.
+  const claimsA = h.verifier.tokens.get(TOKEN_A)!;
+  h.verifier.tokens.set(TOKEN_A, { ...claimsA, app_on: false });
+  res = await h.handlers.get(makeRequest('GET', `${CHANGES_ROUTE}?chat_id=${CHAT_A}`, { token: TOKEN_A }));
+  assert.equal(res.status, 404);
+  h.verifier.tokens.set(TOKEN_A, claimsA);
+
   const noDeps = makeChangesHandlers(() => null);
   res = await noDeps.get(makeRequest('GET', `${CHANGES_ROUTE}?chat_id=${CHAT_A}`));
   assert.equal(res.status, 401);

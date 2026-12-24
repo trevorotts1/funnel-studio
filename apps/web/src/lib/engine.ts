@@ -3,7 +3,7 @@
 
 import { normalizedAddress } from './auth/address';
 
-export type EngineOp = 'command' | 'turn' | 'test_model' | 'records' | 'emit';
+export type EngineOp = 'command' | 'turn' | 'test_model' | 'records' | 'emit' | 'abilities' | 'connect';
 
 export const ENGINE_ROUTE = '/api/engine';
 

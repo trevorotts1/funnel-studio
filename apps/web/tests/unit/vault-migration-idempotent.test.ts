@@ -35,8 +35,6 @@ test('WALL-0008: every CREATE POLICY in 0008_vault.sql is guarded by its own tab
   assert.deepEqual(policies.map((match) => match[1]).sort(), [
     'caf_connections_company_isolation',
     'caf_connections_worker_read',
-    'secret_reads_company_read',
-    'secret_reads_worker_read',
   ]);
   for (const policy of policies) {
     assert.equal(
