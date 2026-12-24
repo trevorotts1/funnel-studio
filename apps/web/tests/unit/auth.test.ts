@@ -1662,12 +1662,13 @@ test('F96-FIX-7 middleware caches paired boxes for 60 seconds and keeps the last
   const savedFetch = globalThis.fetch;
   let fetchCalls = 0;
   let mode: 'ok' | 'fail' = 'ok';
+  let paired = [{ id: 'box_a', company_id: 'company_a', box_address: CC_A }];
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://standin.supabase.test';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'standin-key-for-test';
   globalThis.fetch = (async () => {
     fetchCalls += 1;
     if (mode === 'fail') return new Response('no', { status: 500 });
-    return new Response(JSON.stringify([{ id: 'box_a', company_id: 'company_a', box_address: CC_A }]), {
+    return new Response(JSON.stringify(paired), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
@@ -1679,10 +1680,15 @@ test('F96-FIX-7 middleware caches paired boxes for 60 seconds and keeps the last
     assert.equal(fetchCalls, 1);
     assert.deepEqual(await pairedBoxesForFrame(base + PAIRED_BOXES_CACHE_MS - 1), first);
     assert.equal(fetchCalls, 1, 'the list is kept for a minute');
+    paired = [];
+    assert.deepEqual(await pairedBoxesForFrame(base + 1, true), [], 'a page asks afresh: a removed box shuts at once');
+    paired = [{ id: 'box_a', company_id: 'company_a', box_address: CC_A }];
+    assert.deepEqual(await pairedBoxesForFrame(base + 2, true), first, 'and a box just paired opens at once');
+    fetchCalls = 1;
     mode = 'fail';
-    assert.deepEqual(await pairedBoxesForFrame(base + PAIRED_BOXES_CACHE_MS), first, 'a failed read keeps the last good list');
+    assert.deepEqual(await pairedBoxesForFrame(base + 2 + PAIRED_BOXES_CACHE_MS), first, 'a failed read keeps the last good list');
     assert.equal(fetchCalls, 2);
-    assert.deepEqual(await pairedBoxesForFrame(base + 2 * PAIRED_BOXES_CACHE_MS), first);
+    assert.deepEqual(await pairedBoxesForFrame(base + 2 + 2 * PAIRED_BOXES_CACHE_MS), first);
     assert.equal(fetchCalls, 3, 'one retry per minute while the store is down');
   } finally {
     globalThis.fetch = savedFetch;

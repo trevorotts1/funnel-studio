@@ -1138,6 +1138,7 @@ class FakeSupabase {
   calls: Call[] = [];
   dropCompanyFilter = false;
   insertError: { message: string; code?: string } | null = null;
+  readError: { message: string; code?: string } | null = null;
 
   seed(table: string, row: Row): void {
     this.tables[table] = this.tables[table] ?? [];
@@ -1226,6 +1227,7 @@ class FakeQuery implements PromiseLike<QueryResult> {
       filters: this.filters.map((filter) => ({ ...filter })),
       payload: null,
     });
+    if (this.db.readError) return { data: null, error: this.db.readError };
     const rows = (this.db.tables[this.table] = this.db.tables[this.table] ?? []);
     const selected = rows.filter((row) => this.matches(row)).map((row) => ({ ...row }));
     if (this.orderBy) {
@@ -1369,6 +1371,15 @@ test('F76 store: company from the verified session, filters on every query, rogu
     error instanceof StoreRefusal && /could not be saved/.test(error.message),
   );
   db.insertError = null;
+
+  // Before the engine's first use its events table is not there: nobody has an event yet. Any other fault is one.
+  for (const code of ['PGRST205', '42P01']) {
+    db.readError = { message: 'no such table', code };
+    assert.deepEqual(await store.listEvents(), []);
+  }
+  db.readError = { message: 'database down', code: '08006' };
+  await assert.rejects(store.listEvents(), /could not be read/);
+  db.readError = null;
 
   // Every read carried the company from the session.
   for (const call of db.calls.filter((item) => item.op === 'select')) {

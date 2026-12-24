@@ -22,7 +22,6 @@ const WENT_ON = 'You said yes, so I am building the page now.';
 const CALLS = 'a job nobody has: every call in the frame carries the session';
 const ACCOUNT = 'ACCOUNT';
 const TILES = 'a job nobody has: the same numbers can be asked for twice';
-const AGAIN = 'a job nobody has: an open chat shows what is written next';
 const BUILD = 'a job nobody has: a yes to a plan starts its build';
 const RUN_A = 'run-walk-a';
 const RUN_B = 'run-walk-b';
@@ -126,16 +125,16 @@ test('WALK: one client from start to finish', async (t) => {
     });
     client.page.on('pageerror', (error) => client.refused.push(`page error: ${error.message}`));
     await client.page.goto(`${client.box.address}/walk/sign-in`);
-    // A box paired in the last minute may not frame the app yet (src/middleware.ts keeps the paired boxes for 60 seconds),
-    // so the page is opened again, as an owner would.
-    client.frame = await until('the app inside Command Center', 150_000, async () => {
-      await client.page.goto(`${client.box.address}/funnel-studio`);
-      await client.page.waitForTimeout(10_000);
-      return client.page.frames().find((frame) => frame.url().startsWith(`${stack.app}/embed`));
-    });
+    await client.page.goto(`${client.box.address}/funnel-studio`); // once: a box just paired opens at once
+    client.frame = await until('the app inside Command Center', 30_000, async () =>
+      client.page.frames().find((frame) => frame.url().startsWith(`${stack.app}/embed`)));
     await client.frame.locator('main[data-embed][data-status="signed_in"]').waitFor({ timeout: 120_000 });
     await client.frame.locator('.fs-app[data-gate="ok"]').waitFor({ timeout: 60_000 });
   };
+
+  // The rule a browser follows: which Command Centers may show the app.
+  const mayFrame = async (client: Client) =>
+    String((await stack.call(`${stack.app}/embed`)).headers['content-security-policy']).includes(client.box.address);
 
   try {
     await step('support signs in on the app and passes the second step', 'ADMINDOOR', async () => {
@@ -179,9 +178,11 @@ test('WALK: one client from start to finish', async (t) => {
           stack.call(`${client.box.address}/api/funnel-studio/pair`, { headers: { cookie }, body: { code } });
         assert.equal((await stack.call(`${client.box.address}/api/funnel-studio/pair`, { body: { code: client.code } })).status, 403);
         if (client === b) assert.equal((await pair(a.code)).status, 409, 'a used code pairs no second box');
+        assert.equal(await mayFrame(client), false, 'a box not paired may not show the app');
         const paired = await pair(client.code);
         assert.equal(paired.status, 201, paired.text);
         assert.equal(paired.json.company_id, client.company);
+        assert.equal(await mayFrame(client), true, 'a box just paired shows it at once');
       }
     });
 
@@ -190,6 +191,14 @@ test('WALK: one client from start to finish', async (t) => {
       const session = await appCall(a, '/api/session');
       assert.equal(session.json?.session?.company_id, a.company, session.text);
       assert.equal(session.json.session.role, 'owner');
+    });
+
+    await step('the steps of a new chat are an empty list before the engine was ever used', null, async () => {
+      assert.deepEqual(stack.rows("select 1 where to_regclass('ufa.events') is not null"), [], 'the engine was used before this step');
+      const made = await appCall(a, '/api/chats', { first_message: 'An early chat' });
+      const early = await appCall(a, `/api/events?chat_id=${made.json?.chat?.chat_id ?? made.json?.chat_id}`);
+      assert.equal(early.status, 200, `${made.text} ${early.text}`);
+      assert.deepEqual(early.json.events, []);
     });
 
     await step('every screen opens inside the frame with nothing refused', `JOINS1, ${CALLS}, ${TILES}`, async () => {
@@ -251,8 +260,10 @@ test('WALK: one client from start to finish', async (t) => {
 
     await step('the owner writes in the chat', `JOINS1, ${CALLS}`, async () => {
       await openMenu(a, 'Your agent');
+      await a.frame.locator('.fs-composer-chip-label', { hasText: 'Walk model' }).first().waitFor({ timeout: 10_000 });
       await say(a, HELLO);
       await shows(a, HELLO);
+      await a.frame.locator('[data-chat-list] li', { hasText: HELLO }).waitFor({ timeout: 10_000 });
       await until('the queued turn', 10_000, async () =>
         stack.rows(`select 1 from public.jobs where company_id = '${a.company}' and kind = 'turn'`).length === 1);
     });
@@ -265,7 +276,7 @@ test('WALK: one client from start to finish', async (t) => {
 
     await step('the answer appears in the chat', `JOINS1, ${CALLS}`, () => shows(a, HELLO_ANSWER));
 
-    await step('a page is planned and the owner is asked for a yes in the chat', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}`, async () => {
+    await step('a page is planned and the owner is asked for a yes in the chat', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
       a.refused.length = 0;
       await say(a, PLAN_ASK);
       const job = await runTurns(a);
@@ -274,9 +285,15 @@ test('WALK: one client from start to finish', async (t) => {
       await a.frame.locator('summary', { hasText: 'Waiting at step' }).last().click({ timeout: 10_000 });
       await shows(a, 'Your campaign has started.');
       await shows(a, PLAN_LINE);
+      const card = a.frame.locator('[data-approval-status="pending"]').first();
+      const words = await card.innerText();
+      for (const line of ['Go ahead with this plan', 'Build one landing page', 'This campaign', 'Eastern']) assert.ok(words.includes(line), `${line}: ${words}`);
+      assert.doesNotMatch(words, /plan_build|page\.build|UTC|\brun[-_]/, words);
+      assert.match((await card.locator('[data-approval-record]').textContent()) ?? '', /plan_build, page\.build, campaign \S+/);
+      assert.doesNotMatch(await visibleText(a), /yes to \w+\.\w+/);
     });
 
-    await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}`, async () => {
+    await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
       await shows(a, 'Approve', 10_000);
       await a.frame.getByRole('button', { name: 'Approve', exact: true }).first().click({ timeout: 10_000 });
       const [decided] = await until('the stored yes', 30_000, async () => {
@@ -289,7 +306,7 @@ test('WALK: one client from start to finish', async (t) => {
       await shows(a, WENT_ON);
     });
 
-    await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}, ${BUILD}`, async () => {
+    await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}, ${BUILD}`, async () => {
       const yes = stack.rows(`select 1 from public.approvals where company_id = '${a.company}' and status = 'approved'`);
       assert.equal(yes.length, 1, 'there is no yes to act on yet');
       const jobs = await until('what the yes started', 90_000, async () => {
@@ -355,6 +372,14 @@ test('WALK: one client from start to finish', async (t) => {
       await openMenu(b, 'Pages');
       await shows(b, RUN_B);
       assert.equal((await visibleText(b)).includes(RUN_A), false);
+    });
+
+    await step('a removed company\'s box shuts at once', null, async () => {
+      assert.equal(await mayFrame(b), true);
+      const frozen = await support(`companies/${b.company}/freeze`, {});
+      assert.equal(frozen.status, 200, frozen.text);
+      assert.equal(await mayFrame(b), false, 'the box may still show the app');
+      assert.equal(await mayFrame(a), true, 'the other box is untouched');
     });
 
     await step('no key, code or pass is left in a log', null, async () => {

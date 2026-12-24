@@ -870,7 +870,7 @@ test('F79-A2 the confirmation sheet shows every go-live item with its approval o
   assert.ok(html.includes(pub.request.plan), 'the approval own plan words are shown');
   assert.ok(html.includes(pub.request.audience));
   assert.ok(html.includes(pub.request.undo));
-  assert.ok(html.includes(pub.request.action));
+  assert.ok(html.includes('Make a page live') && html.includes('AM Eastern'), 'plain words and Eastern time');
   assert.ok(html.includes('https://www.example.com/solo'), 'the exact address it goes live on');
   assert.ok(html.includes('Solo owners page'));
   assert.ok(html.includes('Even split, 50 percent each'));
