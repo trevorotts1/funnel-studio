@@ -90,6 +90,28 @@ class SignedIn(unittest.TestCase):
         from engine.host.compose import EngineHost
         self.assertEqual("app", EngineHost.move_side, "the engine takes the box's side when its host names none")
 
+    def test_the_way_back_to_the_box_says_the_engines_own_yes_or_no(self):
+        sys.path.insert(0, str(REPO))
+        self.addCleanup(sys.path.remove, str(REPO))
+        from engine.api.command import handle_command
+
+        class Refusal(Exception):
+            """Stands for the pack's own ufa.core.contracts.interfaces.Refusal."""
+        names = ("ufa", "ufa.core", "ufa.core.contracts", "ufa.core.contracts.interfaces")
+        self.enterContext(mock.patch.dict(sys.modules, {name: mock.Mock(Refusal=Refusal) for name in names}))
+        engine = mock.Mock()
+
+        def ask(company="company-a"):
+            command = {"client_id": "company-a", "action": "engine.hand_over", "inputs": {"move_file": {"company_id": company}}}
+            return handle_command({"company_id": "company-a", "command": command}, dispatcher_factory=lambda: engine)
+        self.assertEqual(ask(), {"state": "done"})
+        self.assertNotIn("state", ask("company-b"))
+        engine.engine.move.hand_over.assert_called_once_with({"company_id": "company-a"})
+        engine.engine.move.hand_over.side_effect = Refusal("Campaign run-a has a job running.")
+        self.assertEqual(ask(), {"state": "refused", "message": "Campaign run-a has a job running."})
+        engine.engine.move.hand_over.side_effect = AttributeError("a pack from before the way back")
+        self.assertNotIn("state", ask())
+
     def test_only_a_post_is_answered(self):
         with self.assertRaises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(self.address, timeout=10)

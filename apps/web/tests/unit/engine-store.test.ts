@@ -37,7 +37,7 @@ test('every read and write of an engine table names the engine schema', () => {
     }
   }
   assert.equal(found.get(join('components', 'steps', 'events-server.ts')), 1);
-  assert.equal(found.get(join('lib', 'doors.ts')), 4);
+  assert.equal(found.get(join('lib', 'doors.ts')), 6);
 });
 
 test('the live event reader reads the engine schema unless a caller names another', async () => {
