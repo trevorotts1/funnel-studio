@@ -1016,7 +1016,7 @@ function publicationRows(): Array<Record<string, unknown>> {
       funnel_id: 'funnel_1',
       funnel_name: 'Solo owners page',
       page_id: 'page_a',
-      preview_address: 'https://www.example.com/solo',
+      preview_address: 'https://app.example.com/preview/page_a',
       pictures: [],
       look_passed: true,
       seo: { title: 'Solo page' },
@@ -1028,12 +1028,26 @@ function publicationRows(): Array<Record<string, unknown>> {
       funnel_id: 'funnel_1',
       funnel_name: 'Solo owners page',
       page_id: 'page_b',
-      preview_address: 'https://www.example.com/solo',
+      preview_address: 'https://app.example.com/preview/page_b',
       pictures: [],
       look_passed: true,
       seo: { title: 'Solo page' },
     }),
+    destinationRow('https://www.example.com/solo'),
   ];
+}
+
+// Where the page lives, as the engine keeps it (ufa/core/contracts/schemas/destination.json): a record with no body.
+function destinationRow(address: string | null, revision = 1, id = 'destination-1', locationId = LOCATION): Record<string, unknown> {
+  const text = {
+    schema_version: '1.0', client_id: COMPANY_A, workspace_id: 'workspace_demo', location_id: locationId, run_id: RUN,
+    destination_id: id, revision, default_page_key: 'solo',
+    pages: [
+      { page_key: 'solo', address, rules: {}, state: 'draft', versions: [{ version: 'A', revision: 3, page_id: 'page_a' }] },
+      { page_key: 'other', address: 'https://www.example.com/other', rules: {}, state: 'draft', versions: [] },
+    ],
+  };
+  return { ...storedEnvelope('destination', id, revision, {}), text: JSON.stringify(text) };
 }
 
 // The split of one page, in the shapes the engine writes: ufa/core/contracts/schemas/experiment.json (a record
@@ -1380,6 +1394,38 @@ test('F107-A4: a publish approval shows the split the engine stored for that pag
     const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
     assert.deepEqual(await source.loadPublishPages(COMPANY_A, LOCATION, RUN), [{ ...expectedPublicationPage(), split }], name);
   }
+});
+
+test('F107-A4: a publish approval shows the live address or says it is not known, never the draft preview link', async () => {
+  const live = 'https://www.example.com/solo';
+  const drafts = publicationRows().filter((row) => row.kind !== 'destination');
+  const published = storedEnvelope('skill06_publish', `${RUN}:solo:A:r3`, 1, { page_key: 'solo', version: 'A', address: 'https://live.example.com/solo' });
+  const cases: Array<[string, Array<Record<string, unknown>>, string | null]> = [
+    ['stored on the destination', [destinationRow(live)], live],
+    ['the newest revision of the destination', [destinationRow('https://www.example.com/old'), destinationRow(live, 2)], live],
+    ['read back from an earlier publish', [destinationRow(live), published], 'https://live.example.com/solo'],
+    ['no destination', [], null],
+    ['a destination with no address yet', [destinationRow(null)], null],
+    ['another location', [destinationRow(live, 1, 'destination-1', 'location_other')], null],
+    ['two destinations that disagree', [destinationRow(live), destinationRow('https://www.example.com/two', 1, 'destination-2')], null],
+  ];
+  for (const [name, rows, address] of cases) {
+    const fake = makeFakeSupabase({ records: [...drafts, ...rows] });
+    const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
+    assert.deepEqual(await source.loadPublishPages(COMPANY_A, LOCATION, RUN), [{ ...expectedPublicationPage(), address }], name);
+  }
+
+  // The first publish can still be asked, and every place that shows it says the address is not known.
+  const world = makeWorld({ withStoredPages: false });
+  world.deps.publishRecords = new SupabasePublishRecordSource(makeFakeSupabase({ records: drafts }).client as unknown as SupabaseClient);
+  const asked = await askViaRoute(world, { approval_id: 'approval_no_address', request: publishRequest() });
+  assert.equal(asked.res.status, 201);
+  const record = approvalSchema.parse(asked.json.approval);
+  const card = renderToStaticMarkup(createElement(ApprovalCardView, { approval: record, viewer: { id: OWNER_A, role: 'owner' } }));
+  assert.match(card, /The live address is not known yet\./);
+  const lines = approvalDisplay(record).goes_live.join(' ');
+  assert.match(lines, /at a live address that is not known yet\./);
+  assert.doesNotMatch(card + lines, /preview\/page_/);
 });
 
 test('FA-2: the publish detail source reads stored page records and a publish ask never silently gets []', async () => {

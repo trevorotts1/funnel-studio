@@ -498,7 +498,7 @@ export type ApprovalWords = {
   follow_up: string | null;
   pages: Array<{
     page_name: string;
-    address: string;
+    address: string | null;
     split: string | null;
     versions: Array<{
       version: string;

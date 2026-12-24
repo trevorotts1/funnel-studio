@@ -261,6 +261,15 @@ def _split(store: Any, company_id: str, location_id: str, run_id: str, page_key:
     return "A test is open on this page, but its split is not stored"
 
 
+def _live_address(store: Any, company_id: str, location_id: str, run_id: str, page_key: str) -> Optional[str]:
+    """The page's own Convert & Flow address, from the stored destinations (`storedLiveAddress` in
+    apps/web/src/lib/approvals.ts). None when none holds one, or when two disagree."""
+    found = {page.get("address") for record in store.find(company_id, "destination", run_id=run_id)
+             if record.get("location_id") == location_id for page in record["pages"] if page["page_key"] == page_key}
+    found = {address for address in found if isinstance(address, str) and HTTPS_RE.match(address)}
+    return found.pop() if len(found) == 1 else None
+
+
 class StoredPublishPages:
     """What a publish would put live, read from the engine's own stored records.
 
@@ -298,7 +307,8 @@ class StoredPublishPages:
                     bodies["page_revision"] = record["body"]
                 bodies["page_checks"] = checks.get(f"{record_id}:r{installed}") or {}
         shown = [(key, self._page(run_id, key, pages[key])) for key in sorted(pages)]
-        return [{**page, "split": _split(store, company_id, location_id, run_id, key)} for key, page in shown if page]
+        return [{**page, "address": page["address"] or _live_address(store, company_id, location_id, run_id, key),
+                 "split": _split(store, company_id, location_id, run_id, key)} for key, page in shown if page]
 
     @staticmethod
     def _page(run_id: str, page_key: str, versions: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -336,8 +346,8 @@ class StoredPublishPages:
             "page_id": f"{run_id}:{page_key}",
             "page_name": _first(map(_line, (current.get("page_name"), current.get("title"), current.get("funnel_name"),
                                             seo.get("title"))), bool) or page_key,
-            "address": _first((published.get("address"), current.get("preview_address"), current.get("address")),
-                              lambda value: isinstance(value, str) and HTTPS_RE.match(value)),
+            # The preview address is the draft's own link, never where the page goes live.
+            "address": _first((published.get("address"),), lambda value: isinstance(value, str) and HTTPS_RE.match(value)),
             "versions": shown,
         }
 

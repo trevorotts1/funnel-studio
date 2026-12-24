@@ -127,7 +127,7 @@ function parseApprovalRecord(value: unknown): ApprovalRecord {
 export const storedPublishPageSchema = z.strictObject({
   page_id: idSchema,
   page_name: lineSchema,
-  address: httpsUrlSchema,
+  address: httpsUrlSchema.nullable(),
   split: lineSchema.nullable(),
   versions: z.array(approvalVersionSchema).min(1).max(2),
 });
@@ -161,6 +161,9 @@ const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'p
 // The page's test and its split, as the engine keeps them (ufa/experiments/native_split).
 const SPLIT_KINDS = ['experiment', 'split_run', 'split_finish'];
 
+// Where each page of the campaign lives (ufa/core/contracts/schemas/destination.json): its pages hold their own address.
+const DESTINATION_KIND = 'destination';
+
 function storedLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const clean = value.replace(/[\r\n]+/g, ' ').trim();
@@ -190,12 +193,16 @@ function storedLookValue(receipt: Record<string, unknown> | null): 'passed' | 'r
   return 'blocked';
 }
 
-// The split of one page, from its one open test. A verified or restored test, or a stopped split, is over;
-// a test closed to analysis still splits visitors until split.finish stops it.
-function storedSplit(rows: readonly unknown[], locationId: string, runId: string, pageKey: string): string | null {
+// The newest revision of every whole record of these kinds, by `kind|record_id`.
+function latestRecords(
+  rows: readonly unknown[],
+  kinds: readonly string[],
+  locationId: string,
+  runId: string,
+): Map<string, Record<string, unknown>> {
   const latest = new Map<string, Record<string, unknown>>();
   for (const raw of rows) {
-    if (!isObject(raw) || typeof raw.text !== 'string' || !SPLIT_KINDS.includes(String(raw.kind))) continue;
+    if (!isObject(raw) || typeof raw.text !== 'string' || !kinds.includes(String(raw.kind))) continue;
     let record: unknown = null;
     try {
       record = JSON.parse(raw.text);
@@ -209,6 +216,26 @@ function storedSplit(rows: readonly unknown[], locationId: string, runId: string
     const key = `${raw.kind}|${raw.record_id}`;
     if (Number(record.revision) >= Number(latest.get(key)?.revision ?? 0)) latest.set(key, record);
   }
+  return latest;
+}
+
+// The page's own Convert & Flow address, from the stored destinations. Null when none holds one, or when two disagree.
+function storedLiveAddress(rows: readonly unknown[], locationId: string, runId: string, pageKey: string): string | null {
+  const found = new Set<string>();
+  for (const destination of latestRecords(rows, [DESTINATION_KIND], locationId, runId).values()) {
+    for (const page of Array.isArray(destination.pages) ? destination.pages : []) {
+      if (!isObject(page) || page.page_key !== pageKey) continue;
+      const address = httpsUrlSchema.safeParse(page.address);
+      if (address.success) found.add(address.data);
+    }
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+// The split of one page, from its one open test. A verified or restored test, or a stopped split, is over;
+// a test closed to analysis still splits visitors until split.finish stops it.
+function storedSplit(rows: readonly unknown[], locationId: string, runId: string, pageKey: string): string | null {
+  const latest = latestRecords(rows, SPLIT_KINDS, locationId, runId);
   const open = [...latest]
     .filter(([key]) => key.startsWith('experiment|'))
     .map(([, record]) => record)
@@ -400,10 +427,9 @@ export function publishPagesFromStoredRecords(
       storedLine(fromCurrent.funnel_name) ??
       storedLine(seo?.title) ??
       page.pageKey;
-    const addressCandidates = [fromPublished.address, fromCurrent.preview_address, fromCurrent.address];
-    const address = addressCandidates.find(
-      (value): value is string => typeof value === 'string' && httpsUrlSchema.safeParse(value).success,
-    );
+    // The preview address is the draft's own link, never where the page goes live.
+    const readBack = httpsUrlSchema.safeParse(fromPublished.address);
+    const address = readBack.success ? readBack.data : storedLiveAddress(rows, locationId, runId, page.pageKey);
     const parsed = storedPublishPageSchema.safeParse({
       page_id: `${runId}:${page.pageKey}`,
       page_name: pageName,
@@ -428,7 +454,7 @@ export class SupabasePublishRecordSource implements PublishRecordSource {
       .select('client_id, kind, record_id, revision, seq, run_id, text')
       .eq('client_id', companyId)
       .eq('run_id', runId)
-      .in('kind', [...PAGE_PUBLICATION_KINDS, ...SPLIT_KINDS])
+      .in('kind', [...PAGE_PUBLICATION_KINDS, ...SPLIT_KINDS, DESTINATION_KIND])
       .order('seq', { ascending: true });
     if (error) {
       throw new ApprovalsError('publish_records_missing', 409, 'The stored page records are not available.');
@@ -699,7 +725,7 @@ export function approvalDisplay(input: unknown): ApprovalDisplay {
   const goesLive: string[] = [];
   for (const page of pages) {
     goesLive.push(
-      `Goes live: ${page.page_name} (${page.page_id}) at ${page.address}. Split: ${page.split ?? 'none'}.`,
+      `Goes live: ${page.page_name} (${page.page_id}) at ${page.address ?? 'a live address that is not known yet'}. Split: ${page.split ?? 'none'}.`,
     );
     for (const version of page.versions) {
       const lookLine = version.look_lines.length > 0 ? `${version.look} - ${version.look_lines.join(' ')}` : version.look;

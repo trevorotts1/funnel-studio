@@ -28,6 +28,7 @@ from engine.host.approvals import (  # noqa: E402
     cloud_approvals_module,
 )
 from engine.host.approvals.bridge import StoredPublishPages  # noqa: E402
+from engine.host.approvals.records import approval_display  # noqa: E402
 from engine.host.conductor import Conductor, MemoryTurnStateStore  # noqa: E402
 from engine.host.store_conn import CloudStoreHost  # noqa: E402
 
@@ -115,10 +116,17 @@ def stored_record(kind, version, body, *, location_id=LOCATION, page="solo", suf
             "body": {"page_key": page, "version": version, **body}}
 
 
+def destination(address, destination_id="destination-1", location_id=LOCATION):
+    """Where the page lives (ufa/core/contracts/schemas/destination.json): a record with no body."""
+    return {"client_id": COMPANY_A, "location_id": location_id, "run_id": RUN, "kind": "destination", "revision": 1,
+            "destination_id": destination_id, "pages": [{"page_key": "solo", "address": address, "state": "draft"},
+                                                        {"page_key": "other", "address": "https://www.example.com/other"}]}
+
+
 def publication_records():
     """The same stored page as publicationRows() in apps/web/tests/unit/approvals.test.ts."""
     checks = [{"check_name": "Page checks", "passed": True, "detail": None}]
-    current = {"funnel_name": "Solo owners page", "preview_address": "https://www.example.com/solo", "pictures": []}
+    current = {"funnel_name": "Solo owners page", "preview_address": "https://app.example.com/preview/page_a", "pictures": []}
     return [
         stored_record("page_revision", "A", {
             "pictures": [{"view": "phone", "media_id": "media_page_a_phone"}, {"view": "desktop", "file": "media_page_a_desktop"}],
@@ -135,6 +143,7 @@ def publication_records():
         stored_record("skill06_current", "B", current),
         stored_record("skill06_current", "A", current, location_id="location_other", page="other"),
         stored_record("page_revision", "A", {}, page="not_installed"),
+        destination("https://www.example.com/solo"),
     ]
 
 
@@ -472,15 +481,28 @@ class TestEngineAskWithTheEngineStore(BridgeTestCase):
                 pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
                 self.assertEqual([{**expected_page(), "split": expected}], pages)
 
-    def test_a_published_address_wins_and_a_page_without_one_is_refused(self):
-        self.store.stored.append(stored_record("skill06_publish", "A", {"address": "https://live.example.com/solo"}, suffix=":r1"))
-        pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
-        self.assertEqual([page["address"] for page in pages], ["https://live.example.com/solo"])
-        self.store.stored = [stored_record("skill06_current", "A", {"funnel_name": "No address"})]
+    def test_a_publish_ask_shows_the_live_address_or_says_it_is_not_known(self):
+        """The same cases as 'the live address or says it is not known' in apps/web/tests/unit/approvals.test.ts."""
+        live = "https://www.example.com/solo"
+        drafts = [r for r in publication_records() if r["kind"] != "destination"]
+        published = stored_record("skill06_publish", "A", {"address": "https://live.example.com/solo"}, suffix=":r1")
+        for name, stored, expected in (
+                ("stored on the destination", [destination(live)], live),
+                ("read back from an earlier publish", [destination(live), published], "https://live.example.com/solo"),
+                ("a destination with no address yet", [destination(None)], None),
+                ("another location", [destination(live, location_id="location_other")], None),
+                ("two destinations that disagree", [destination(live), destination(live + "2", "destination-2")], None),
+                ("no destination", [], None)):
+            with self.subTest(name):
+                self.store.stored = [*drafts, *stored]
+                pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
+                self.assertEqual([page["address"] for page in pages], [expected])
         page = {"kind": "page", "id": f"{RUN}:solo:A"}
-        refused = self.module.handle(engine_command(request=plan_request(kind="publish", object=page)))
-        self.assertEqual((refused["state"], refused["failure_code"]), ("refused", "missing_prerequisite"))
-        self.assertEqual(self.stored_approvals(), [])
+        asked = self.module.handle(engine_command(request=plan_request(kind="publish", object=page)))
+        self.assertEqual(asked["state"], "done")
+        shown = " ".join(approval_display(self.store.emitted[0]["body"]["approval"])["goes_live"])
+        self.assertIn("at a live address that is not known yet.", shown)
+        self.assertNotIn("/preview/", shown)
 
 
 class FakeEngineStore:
