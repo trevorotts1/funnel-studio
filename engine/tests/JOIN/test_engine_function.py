@@ -6,6 +6,7 @@ The signed-in rows need nothing.  The engine rows need the throwaway PostgreSQL 
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
 import shutil
@@ -733,6 +734,40 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
 
+    def test_a_publish_that_did_not_carry_out_its_yes_is_queued_again_when_the_agent_sends_it_again(self):
+        run_id = self.start()
+        page = self.approved_page(run_id)
+        request = self.page_plan(run_id, kind="publish", action="page.publish", object={"kind": "page", "id": page, "revision": 1})
+        approval_id = self.ask(self.engine_command(run_id, "approval.ask", {"request": request}, page, "ask-live"))["details"]["approval_id"]
+        self.sql("UPDATE public.approvals SET status = 'approved', decided_by = %s::jsonb, decided_at = now(), decided_in = 'app' "
+                 "WHERE company_id = %s AND approval_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company, approval_id)
+        inputs, count = {"page_key": "solo", "version": "A", "revision": 1, "page_id": "page-1"}, itertools.count()
+
+        def agent_sends():
+            StandInModel.script[:] = [("page__publish", inputs), "Sent."]
+            self.turn(f"turn-publish-{next(count)}", "I clicked Publish")
+            return self.heavy_jobs()
+
+        def job_is(state):
+            self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", state, self.company, self.heavy_jobs()[-1][0])
+
+        self.assertEqual(len(agent_sends()), 1)
+        for state in ("queued", "running"):  # still at work: the same job
+            job_is(state)
+            self.assertEqual(len(agent_sends()), 1, state)
+        for made, over in enumerate(("done", "failed", "stopped"), 2):  # over, and the page was not live yet
+            job_is(over)
+            jobs = agent_sends()
+            self.assertEqual(len(jobs), made, over)
+            argv = jobs[-1][1]["command"]
+            self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.publish", approval_id))
+
+        # The sandbox's own command carried the yes out: it is used, whatever the agent sends.
+        job_is("done")
+        self.sql("INSERT INTO ufa.commands (client_id, request_key, seq, run_id, digest, command_text, result_state, result_text) VALUES (%s, 'live', 900, %s, 'x', %s, "
+                 "'done', '{}')", self.company, run_id, json.dumps({"action": "page.publish", "approval_refs": [approval_id]}))
+        self.assertEqual(agent_sends(), jobs)
+
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables
         run_id = self.start()
@@ -806,6 +841,32 @@ class Engine(unittest.TestCase):
         for wrong in ((self.company, "run-other", "apr_form"), (self.company, run_id, "apr_none")):
             with self.assertRaises(NotAuthorized):
                 gate.read_for_write_gate(*wrong)
+
+    def test_a_yes_that_was_carried_out_is_not_handed_to_skill_6_again(self):
+        from ufa.core.contracts.interfaces import NotAuthorized
+        run_id = self.start()
+        soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        request = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": f"{run_id}:solo:A", "revision": 1},
+                   "plan": "Put the page live.", "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
+        version = {"version": "A", "version_name": "Version A", "look": "passed", "look_lines": [], "narrow_picture_ref": None,
+                   "wide_picture_ref": None, "measured_checks": []}
+        detail = {"pages": [{"page_id": f"{run_id}:solo", "page_name": "Solo", "address": "https://www.example.com/solo", "split": None, "versions": [version]}]}
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
+                 "VALUES (%s, 'apr_page_yes', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app', %s::jsonb)",
+                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}), json.dumps(detail))
+        gate = self.command.make_dispatcher(company_id=self.company).engine.authority.approvals
+
+        def ran(action, state, key):
+            command = {"action": action, "approval_refs": ["apr_page_yes"]}
+            self.sql("INSERT INTO ufa.commands (client_id, request_key, seq, run_id, digest, command_text, result_state, result_text) "
+                     "VALUES (%s, %s, %s, %s, 'x', %s, %s, '{}')", self.company, key, 900 + len(self.commands()), run_id, json.dumps(command), state)
+
+        ran("page.publish", "refused", "try-1")
+        ran("page.install", "done", "step-1")
+        self.assertEqual(gate.copy_for_publish_gate(self.company, run_id, "apr_page_yes", ["page-1"])["approval_ref"], "apr_page_yes")
+        ran("page.publish", "done", "try-2")
+        with self.assertRaises(NotAuthorized):
+            gate.copy_for_publish_gate(self.company, run_id, "apr_page_yes", ["page-1"])
 
     def test_the_keepers_tick_runs_the_timed_work_of_one_company(self):
         self.start()

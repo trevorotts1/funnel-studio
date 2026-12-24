@@ -208,11 +208,21 @@ def cloud_yes(bridge: Any, client_id: str, approval_id: str) -> Any:
     approval = bridge.read(client_id, approval_id)
     if approval is None:
         return None, None
+    if yes_is_used(bridge.approvals.store.host, approval):  # one yes is one time; the app's own door says the same
+        approval = {**approval, "status": "superseded"}
     request, answers = approval["request"], approval["request"].get("plan_answers")
     return approval, {
         "approval_id": approval_id, "action": request["action"], "object_key": request["object"]["id"],
         "plan_sha256": plan_sha256(client_id, approval["location_id"], approval["run_id"], request),
         "scope": [f"publish:{answers['publish']}", f"reentry:{answers['reentry']}"] if answers else None}
+
+
+def yes_is_used(host: Any, approval: Mapping[str, Any]) -> bool:
+    """The action this yes names is done with it."""
+    done = rows(host, "SELECT command_text FROM commands WHERE client_id = %s AND run_id = %s AND result_state = 'done'",
+                (approval["client_id"], approval["run_id"]))
+    return any(command["action"] == approval["request"]["action"] and approval["approval_id"] in command["approval_refs"]
+               for command in (json.loads(text) for (text,) in done))
 
 
 def note_begun(store: Any) -> List[Any]:
@@ -389,17 +399,22 @@ class EngineBridge:
         return {**command, "command_id": "command:" + digest(key), "request_key": key, "approval_refs": [yes[0] for yes in given.values()]}
 
     def _kept(self, request_key: str) -> Any:
-        """What the store holds for a request: (the command, the state of its Result), or None.  A plan build that built nothing is `refused`."""
+        """What the store holds for a request: (the command, the state of its Result), or None.  A plan build that built
+        nothing and a publish that did not carry out its yes are `refused`."""
         kept = rows(self.dispatcher.host, "SELECT command_text, result_state FROM commands WHERE client_id = %s AND request_key = %s",
                     (self.company_id, request_key))
         if not kept:
             return None
         text, state = kept[0]
-        # The sandbox answers under a key of its own, so a build whose job is over without a page still reads `running` here.
-        if state == "running" and json.loads(text)["action"] in PLAN_BUILDS:
+        action = json.loads(text)["action"]
+        # The sandbox answers under a key of its own, so work whose job is over still reads `running` here.
+        if state == "running" and action in (*PLAN_BUILDS, "page.publish"):
             job_id = (self.store.result_of(self.company_id, request_key)["details"] or {}).get("job_id")
-            if job_id and rows(self.dispatcher.host, "SELECT 1 FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid "
-                                                     "AND state IN ('failed', 'stopped')", (self.company_id, job_id)):
+            job = job_id and rows(self.dispatcher.host, "SELECT state FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid",
+                                  (self.company_id, job_id))
+            # A publish that carried its yes out never comes this far: with_yes has already passed that used yes over.
+            over = ("failed", "stopped") if action in PLAN_BUILDS else ("done", "failed", "stopped")
+            if job and job[0][0] in over:
                 state = "refused"
         return text, state
 

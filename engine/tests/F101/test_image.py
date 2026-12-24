@@ -67,6 +67,11 @@ class ImageRecipeTests(unittest.TestCase):
         for package in ("pillow", "jsonschema", "click", "requests"):
             self.assertRegex(DOCKERFILE, rf'pip install .*"{package}[=>]=')
 
+    def test_the_image_holds_the_one_agent_browser_skill_6_reads_a_page_back_with(self):
+        self.assertIn("agent-browser-0.27.0.tgz", DOCKERFILE)  # Skill 6's gates.json refuses every other version
+        self.assertIn("62ef3bc80c75fc68cd70a45ec4ce981a67a4a95737580b67e8a4709afc28d875", DOCKERFILE)
+        self.assertIn(" procps ", DOCKERFILE)  # its browser session asks ps who holds the browser
+
     def test_a_child_with_a_clean_environment_still_finds_the_browser(self):
         """Runs the recipe's own line in a throwaway venv, then starts its Python with only PATH, as the hosts do."""
         lines = [line for line in DOCKERFILE.splitlines() if line.startswith("RUN ") and "ufa_browsers.pth" in line]
