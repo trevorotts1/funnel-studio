@@ -379,6 +379,23 @@ class Engine(unittest.TestCase):
         StandInModel.script[:] = [("page__build", inputs)]  # the control: only that was in the way
         self.assertTrue(self.turn("turn-control")[1]["long_job_id"])
 
+    def test_a_command_the_engine_refused_before_the_yes_is_done_when_the_same_turn_sends_it_again(self):
+        from engine.host.compose import EngineBridge
+        from ufa.campaign.commands.dispatcher import target_of
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        inputs = tables.actions()["records.write"]["example"]["inputs"]
+
+        def send():  # each time as a turn that is taken up again: the same turn, the same command
+            bridge = EngineBridge(self.command.make_dispatcher(company_id=self.company),
+                                  {"company_id": self.company, "chat_id": "chat-1", "turn_id": "turn-again", "run_id": run_id})
+            return bridge.run_command("records.write", inputs, origin={"door": "app", "ref": "studio:chat-1"})
+        refused = send()
+        self.assertEqual((refused["state"], refused["failure_code"]), ("refused", "not_authorized"), refused)
+        self.assertEqual(send(), refused)  # no yes yet: the kept answer, not a second try
+        self.page_yes(run_id, "apr_records", kind="automation_write", action="records.write", object=target_of("records.write", run_id, inputs))
+        self.assertNotEqual(send()["failure_code"], "not_authorized")
+
     def test_only_the_rows_the_command_began_itself_are_taken_back(self):
         run_id = self.start()
         page = self.save_page(run_id)

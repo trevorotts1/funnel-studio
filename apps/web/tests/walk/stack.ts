@@ -206,7 +206,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       createHttps(tls, (req, res) => {
         const url = req.url ?? '/';
         if (url.startsWith('/rest/v1/')) pass(req, res, rest, url.slice('/rest/v1'.length));
-        else if (url.startsWith('/storage/v1/object/ufa-files/')) void fileStore(req, res, url);
+        else if (url.startsWith('/storage/v1/object/company-files/')) void fileStore(req, res, url);
         else if (url.startsWith('/auth/v1/')) pass(req, res, auth, url.slice('/auth/v1'.length));
         else pass(req, res, null);
       }),
