@@ -395,6 +395,19 @@ function openingTag(html: string, start: number, end: number): { nameEnd: number
   return null;
 }
 
+// The blocks whose own opening tag hides them (what F67 and F68 write for hide).
+export function hiddenBlockIds(storedHtml: string, map: BlockMap): string[] {
+  const indexes = charIndexes(storedHtml);
+  return map.blocks
+    .filter((block) => {
+      if (block.end >= indexes.length) return false;
+      const open = openingTag(storedHtml, indexes[block.start], indexes[block.end]);
+      if (!open) return false;
+      return isHiddenAttrs(tagAttributes(storedHtml.slice(open.nameEnd, tagEnd(storedHtml, open.nameEnd) - 1)));
+    })
+    .map((block) => block.block_id);
+}
+
 // A throwaway copy of the stored HTML with block ids, run offsets and kind
 // labels marked on the elements; the stored bytes themselves never change.
 export function annotateHtml(storedHtml: string, map: BlockMap): string {

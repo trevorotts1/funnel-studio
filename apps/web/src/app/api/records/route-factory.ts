@@ -11,6 +11,7 @@ import type { MoreSource } from '../../../components/more/server';
 import { jsonResponse, requireSession } from '../../../lib/auth/http';
 import type { SessionVerifier } from '../../../lib/auth/issuer';
 import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
+import { VERSION_RECORD_KINDS, editorPictures, pageVersionParts, pageVersionRecords } from '../../../lib/editor-records';
 import { readEngineRecords } from '../../../lib/engine-records';
 import { isListKind, type ListKind } from '../../../lib/lists';
 import { validateSession, type StoreSession } from '../../../lib/store';
@@ -48,11 +49,20 @@ export function makeRecordsHandler(getVerifier: () => SessionVerifier | null, ge
       return refuse('invalid_session', 'The session is not valid.', 401);
     }
 
-    const kind = new URL(request.url).searchParams.get('kind');
+    const query = new URL(request.url).searchParams;
+    const kind = query.get('kind');
     const { companyId } = session;
     try {
       if (isListKind(kind)) {
         return jsonResponse({ ok: true, records: await readEngineRecords(session, LIST_RECORDS[kind]) });
+      }
+      if (kind === 'media') {
+        return jsonResponse({ ok: true, pictures: editorPictures(await readEngineRecords(session, ['media_upload'])) });
+      }
+      const page = query.get('page') ?? '';
+      if (kind === 'versions' && pageVersionParts(page)) {
+        const stored = await readEngineRecords(session, VERSION_RECORD_KINDS);
+        return jsonResponse({ ok: true, ...pageVersionRecords(stored, page) });
       }
       if (kind === 'alerts') {
         const alerts = normalizeAlertRecords(await getMoreSource().listCompanyAlerts(companyId), companyId);

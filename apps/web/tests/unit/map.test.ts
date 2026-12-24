@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
-import { createElement } from 'react';
+import { installFakeDom, type FakeElement } from '../setup/fake-dom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -51,67 +53,11 @@ const quizMap = mapSchema.parse(
   JSON.parse(readFileSync(join(webRoot, 'tests/fixtures/map.json'), 'utf8')),
 ) as MapPayload;
 
-// F70's own outputs for the same seeds its tests use (tests/F70/test_map.py):
-// a two-question quiz, a five-step page set and a campaign with form.
-const f70QuizMap: MapPayload = {
-  target: { target_kind: 'quiz', target_id: 'run-a:quiz' },
-  boxes: [
-    { box_id: 'box_q1', box_number: 1, box_name: 'Which sounds most like you?', picture_ref: null, state: 'ready' },
-    { box_id: 'box_q2', box_number: 2, box_name: 'How soon do you want to start?', picture_ref: null, state: 'ready' },
-    { box_id: 'box_audience_solo', box_number: 3, box_name: 'Audience page: Solo founders', picture_ref: null, state: 'ready' },
-    { box_id: 'box_audience_creators', box_number: 4, box_name: 'Audience page: Creators', picture_ref: 'media_creators_page', state: 'ready' },
-    { box_id: 'box_default', box_number: 5, box_name: 'Default page', picture_ref: null, state: 'ready' },
-  ],
-  connections: [
-    { from_box_id: 'box_q1', to_box_id: 'box_q2', label: 'Answer: I work alone' },
-    { from_box_id: 'box_q1', to_box_id: 'box_q2', label: 'Answer: I make videos' },
-    { from_box_id: 'box_q2', to_box_id: 'box_audience_creators', label: 'Answer: This week' },
-    { from_box_id: 'box_q2', to_box_id: 'box_audience_solo', label: 'Answer: When I am ready' },
-    { from_box_id: 'box_q2', to_box_id: 'box_default', label: 'Skipped: optional question' },
-    { from_box_id: 'box_q2', to_box_id: 'box_default', label: 'Tie or no answer: the default page' },
-  ],
-};
-
-const f70PageSetMap: MapPayload = {
-  target: { target_kind: 'page_set', target_id: 'run-a:class' },
-  boxes: [
-    { box_id: 'box_main', box_number: 1, box_name: 'main', picture_ref: 'runs_run_a_class_main_r1_390.png', state: 'passed' },
-    { box_id: 'box_checkout', box_number: 2, box_name: 'checkout', picture_ref: null, state: 'passed' },
-    { box_id: 'box_upsell', box_number: 3, box_name: 'upsell', picture_ref: null, state: 'passed' },
-    { box_id: 'box_downsell', box_number: 4, box_name: 'downsell', picture_ref: null, state: 'passed' },
-    { box_id: 'box_thank_you', box_number: 5, box_name: 'thank_you', picture_ref: null, state: 'passed' },
-  ],
-  connections: [
-    { from_box_id: 'box_main', to_box_id: 'box_checkout', label: 'Always' },
-    { from_box_id: 'box_checkout', to_box_id: 'box_upsell', label: 'Always' },
-    { from_box_id: 'box_upsell', to_box_id: 'box_thank_you', label: 'Accept' },
-    { from_box_id: 'box_upsell', to_box_id: 'box_downsell', label: 'Decline' },
-    { from_box_id: 'box_downsell', to_box_id: 'box_thank_you', label: 'Always' },
-  ],
-};
-
-const f70CampaignMap: MapPayload = {
-  target: { target_kind: 'campaign', target_id: 'run-a' },
-  boxes: [
-    { box_id: 'box_ad', box_number: 1, box_name: 'Ad', picture_ref: null, state: 'draft' },
-    { box_id: 'box_main', box_number: 2, box_name: 'main', picture_ref: null, state: 'draft' },
-    { box_id: 'box_solo_a', box_number: 3, box_name: 'Solo founders (Version A)', picture_ref: 'media_solo_a', state: 'draft' },
-    { box_id: 'box_solo_b', box_number: 4, box_name: 'Solo founders (Version B)', picture_ref: null, state: 'draft' },
-    { box_id: 'box_creators_a', box_number: 5, box_name: 'Creators (Version A)', picture_ref: 'media_creators_a', state: 'draft' },
-    { box_id: 'box_creators_b', box_number: 6, box_name: 'Creators (Version B)', picture_ref: null, state: 'draft' },
-    { box_id: 'box_form', box_number: 7, box_name: 'Form', picture_ref: null, state: 'draft' },
-  ],
-  connections: [
-    { from_box_id: 'box_ad', to_box_id: 'box_main', label: 'Always' },
-    { from_box_id: 'box_main', to_box_id: 'box_solo_a', label: 'aud=solo' },
-    { from_box_id: 'box_solo_a', to_box_id: 'box_solo_b', label: 'Version B' },
-    { from_box_id: 'box_main', to_box_id: 'box_creators_a', label: 'aud=creators' },
-    { from_box_id: 'box_creators_a', to_box_id: 'box_creators_b', label: 'Version B' },
-    { from_box_id: 'box_main', to_box_id: 'box_form', label: 'Always' },
-    { from_box_id: 'box_solo_a', to_box_id: 'box_form', label: 'Always' },
-    { from_box_id: 'box_creators_a', to_box_id: 'box_form', label: 'Always' },
-  ],
-};
+// Recorded from the engine: a quiz with an added question, a page set and a campaign.
+const engineAnswers = JSON.parse(readFileSync(join(webRoot, 'tests/fixtures/engine/quiz.json'), 'utf8'));
+const f70QuizMap = mapSchema.parse(engineAnswers.after_add.map) as MapPayload;
+const f70PageSetMap = mapSchema.parse(engineAnswers.page_set_map) as MapPayload;
+const f70CampaignMap = mapSchema.parse(engineAnswers.campaign_map) as MapPayload;
 
 function render(props: MapViewProps): string {
   return renderToStaticMarkup(createElement(MapView, props));
@@ -233,17 +179,15 @@ test('F85-A1: boxes and connections equal F70 map for quiz, page set and campaig
   assert.ok(anchorFor(quizHtml, 'box_end').includes('No picture'));
   assert.ok(anchorFor(quizHtml, 'box_end').includes('Audience page: solo owners'));
 
-  // The page set's Decline and Accept branches keep F70's words.
+  // The page set's accept and decline branches keep F70's words.
   const setHtml = renderMap(f70PageSetMap);
-  assert.ok(setHtml.includes('>Accept</span>'));
-  assert.ok(setHtml.includes('>Decline</span>'));
+  assert.ok(setHtml.includes('>Answer: accept</span>'));
+  assert.ok(setHtml.includes('>Answer: decline</span>'));
 
-  // The campaign's rule labels and version boxes keep F70's words.
+  // The campaign's rule labels and page boxes keep F70's words.
   const campaignHtml = renderMap(f70CampaignMap);
-  assert.ok(campaignHtml.includes('>aud=solo</span>'));
-  assert.ok(campaignHtml.includes('>aud=creators</span>'));
-  assert.ok(campaignHtml.includes('>Solo founders (Version A)<'));
-  assert.ok(campaignHtml.includes('>Solo founders (Version B)<'));
+  assert.ok(campaignHtml.includes('>Rule: tag solo; ad group adset-solo</span>'));
+  assert.ok(campaignHtml.includes('>Audience page: Solo founders (versions A revision 1, B revision 1)<'));
 
   // A connection to a box outside the map is refused by F64's shape; the map
   // shows an error and invents no line.
@@ -275,55 +219,45 @@ test('F85-A1: boxes and connections equal F70 map for quiz, page set and campaig
 // ---------------------------------------------------------------------------
 
 test('F85-A2: opening a box leads to that step or page for quiz, campaign and page set', () => {
-  // Quiz: a step box opens the quiz view at that step; audience and default
-  // boxes open the quiz view itself.
-  assert.equal(boxHref(quizMap.target, boxOf(quizMap, 'box_step_1')), '/q/quiz_demo_1?step=box_step_1');
-  assert.equal(boxHref(quizMap.target, boxOf(quizMap, 'box_step_2')), '/q/quiz_demo_1?step=box_step_2');
-  assert.equal(boxHref(quizMap.target, boxOf(quizMap, 'box_end')), '/q/quiz_demo_1?step=box_end');
-  assert.equal(boxHref(f70QuizMap.target, boxOf(f70QuizMap, 'box_q1')), '/q/run-a%3Aquiz?step=box_q1');
-  assert.equal(boxHref(f70QuizMap.target, boxOf(f70QuizMap, 'box_audience_solo')), '/q/run-a%3Aquiz');
-  assert.equal(boxHref(f70QuizMap.target, boxOf(f70QuizMap, 'box_default')), '/q/run-a%3Aquiz');
+  const hrefs = (map: MapPayload, options = {}) => map.boxes.map((box) => [box.box_id, boxHref(map.target, box, options)]);
 
-  // Campaign: each page box opens that page in the editor; versions open the
-  // audience page; the ad box opens Ads; form and thank-you open their pages.
-  const campaignTarget = f70CampaignMap.target;
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_ad')), '/ads?campaign=run-a');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_main')), '/p/run-a/main');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_solo_a')), '/p/run-a/solo');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_solo_b')), '/p/run-a/solo');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_creators_a')), '/p/run-a/creators');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_form')), '/p/run-a/form');
-  assert.equal(
-    boxHref(campaignTarget, {
-      box_id: 'box_thank_you',
-      box_number: 8,
-      box_name: 'Thank you',
-      picture_ref: null,
-      state: 'draft',
-    }),
-    '/p/run-a/thank_you',
-  );
+  // Quiz: a step box opens the quiz view at that step; an audience or default box opens its page.
+  assert.deepEqual(hrefs(f70QuizMap), [
+    ['step:q1', '/q/run-a%3Aquiz?step=q1'],
+    ['step:q4', '/q/run-a%3Aquiz?step=q4'],
+    ['step:q2', '/q/run-a%3Aquiz?step=q2'],
+    ['step:q3', '/q/run-a%3Aquiz?step=q3'],
+    ['audience:solo', '/p/run-a/run-a%3Asolo%3AA'],
+    ['audience:creators', '/p/run-a/run-a%3Acreators%3AA'],
+    ['default:main', '/p/run-a/run-a%3Amain%3AA'],
+  ]);
+  const hyphened = { ...boxOf(f70QuizMap, 'audience:solo'), box_id: 'audience:solo-owners' };
+  assert.equal(boxHref(f70QuizMap.target, hyphened), '/p/run-a/run-a%3Asolo_owners%3AA');
 
-  // Page set: with the campaign known (target id run-a:class, or campaign_id
-  // from the host) each box opens its page; without it, the Pages list names it.
-  assert.equal(boxHref(f70PageSetMap.target, boxOf(f70PageSetMap, 'box_main')), '/p/run-a/main');
-  assert.equal(boxHref(f70PageSetMap.target, boxOf(f70PageSetMap, 'box_checkout')), '/p/run-a/checkout');
+  // Campaign and page set: a stored picture names the page and revision it was taken of.
+  assert.deepEqual(hrefs(f70CampaignMap), [
+    ['ad:creative-1', '/ads?campaign=run-a'],
+    ['page:main', '/p/run-a/run-a%3Amain%3AA?revision=1'],
+    ['page:solo', '/p/run-a/run-a%3Asolo%3AA?revision=1'],
+    ['page:creators', '/p/run-a/run-a%3Acreators%3AA'],
+    ['form:solo', '/p/run-a/run-a%3Asolo%3AA'],
+    ['form:creators', '/p/run-a/run-a%3Acreators%3AA'],
+    ['thanks:ty-1', '/p/run-a/run-a%3Aty-1%3AA?revision=1'],
+  ]);
+  assert.deepEqual(hrefs(f70PageSetMap).slice(0, 3), [
+    ['page:class-main', '/p/run-a/run-a%3Aclass-main%3AA?revision=1'],
+    ['page:class-checkout', '/p/run-a/run-a%3Aclass-checkout%3AA?revision=1'],
+    ['page:class-upsell', '/p/run-a/run-a%3Aclass-upsell%3AA'],
+  ]);
   const bareSet = { target_kind: 'page_set' as const, target_id: 'class' };
-  assert.equal(boxHref(bareSet, boxOf(f70PageSetMap, 'box_checkout'), { campaign_id: 'run-a' }), '/p/run-a/checkout');
-  assert.equal(boxHref(bareSet, boxOf(f70PageSetMap, 'box_checkout')), '/pages?set=class&page=checkout');
+  const upsell = boxOf(f70PageSetMap, 'page:class-upsell');
+  assert.equal(boxHref(bareSet, upsell, { campaign_id: 'run-a' }), '/p/run-a/run-a%3Aclass-upsell%3AA');
+  assert.equal(boxHref(bareSet, upsell), '/pages?set=class&page=class-upsell');
 
   // The rendered boxes are real links with those addresses, in the canvas and
   // in the plain list; the host may override or handle the press.
-  const quizHtml = renderMap(quizMap);
-  assert.ok(anchorFor(quizHtml, 'box_step_1').includes('href="/q/quiz_demo_1?step=box_step_1"'));
-  assert.ok(quizHtml.includes('data-list-box-id="box_step_1"'));
-  assert.equal((quizHtml.match(/href="\/q\/quiz_demo_1\?step=box_step_1"/g) ?? []).length, 2, 'canvas and list both open the step');
-  const campaignHtml = renderMap(f70CampaignMap);
-  assert.ok(anchorFor(campaignHtml, 'box_main').includes('href="/p/run-a/main"'));
-  assert.ok(anchorFor(campaignHtml, 'box_solo_a').includes('href="/p/run-a/solo"'));
-  assert.ok(anchorFor(campaignHtml, 'box_form').includes('href="/p/run-a/form"'));
-  const setHtml = renderMap(f70PageSetMap, { campaign_id: 'run-other' });
-  assert.ok(anchorFor(setHtml, 'box_checkout').includes('href="/p/run-other/checkout"'));
+  const quizHtml = renderMap(f70QuizMap);
+  assert.equal((quizHtml.match(/href="\/q\/run-a%3Aquiz\?step=q1"/g) ?? []).length, 2, 'canvas and list both open the step');
   const customHtml = renderMap(quizMap, { open_href: (box) => `/custom/${box.box_id}` });
   assert.ok(anchorFor(customHtml, 'box_step_1').includes('href="/custom/box_step_1"'));
   assert.ok(customHtml.includes('href="/custom/box_step_2"'));
@@ -453,6 +387,200 @@ test('F85-A2: zoom, fit, lock and pan work by button, keyboard and touch', () =>
   assert.ok(lockedHtml.includes('aria-pressed="true"'));
   assert.equal((lockedHtml.match(/disabled=""/g) ?? []).length, 3, 'zoom in, zoom out and fit are disabled while locked');
   assert.ok(lockedHtml.includes('data-locked="true"'));
+});
+
+type Fire = (target: FakeElement, type: string, fields?: Record<string, unknown>) => Promise<{ defaultPrevented: boolean }>;
+type Mounted = {
+  canvas: FakeElement;
+  fire: Fire;
+  press: (action: string) => Promise<unknown>;
+  view: () => string;
+  one: (name: string, value: string) => FakeElement;
+};
+
+// The map mounted by react-dom. An event goes in at the root, as a browser's
+// does, so React itself finds the control, bubbles, and skips a disabled button.
+async function withMountedMap(props: Partial<MapViewProps>, look: (map: Mounted) => Promise<void>): Promise<void> {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const names = ['document', 'window', 'IS_REACT_ACT_ENVIRONMENT'];
+  const saved = names.map((name) => [name, globals[name]] as const);
+  Object.assign(globals, installFakeDom(), { IS_REACT_ACT_ENVIRONMENT: true });
+  const document = globals.document as ReturnType<typeof installFakeDom>['document'];
+  const container = document.createElement('div');
+  const listeners: Array<[string, boolean, (event: unknown) => void]> = [];
+  Object.assign(container, {
+    addEventListener: (type: string, listener: (event: unknown) => void, options?: boolean | { capture?: boolean }) =>
+      listeners.push([type, typeof options === 'object' ? options.capture === true : options === true, listener]),
+  });
+  document.body.appendChild(container);
+  const all = (node: FakeElement): FakeElement[] =>
+    (node.children as FakeElement[]).flatMap((child) => [child, ...all(child)]);
+  const one = (name: string, value: string) => {
+    const found = all(container).filter((entry) => entry.getAttribute(name) === value);
+    assert.equal(found.length, 1, `one ${name}="${value}" is on screen`);
+    return found[0];
+  };
+  const fire: Fire = async (target, type, fields = {}) => {
+    const event = {
+      type,
+      target,
+      button: 0,
+      defaultPrevented: false,
+      preventDefault: () => void (event.defaultPrevented = true),
+      stopPropagation() {},
+      ...fields,
+    };
+    await act(async () => {
+      for (const capture of [true, false]) {
+        for (const [name, atCapture, listener] of listeners) if (name === type && atCapture === capture) listener(event);
+      }
+    });
+    return event;
+  };
+  const root = createRoot(container as unknown as Element);
+  try {
+    await act(async () => root.render(createElement(MapView, { target: f70QuizMap.target, map: f70QuizMap, ...props })));
+    const canvas = one('aria-label', MAP_LABELS.canvas);
+    Object.assign(canvas, { getBoundingClientRect: () => ({ left: 10, top: 20 }) });
+    await look({
+      canvas,
+      fire,
+      one,
+      press: (action) => fire(one('data-map-action', action), 'click'),
+      view: () => {
+        const world = all(canvas).find((entry) => entry.className === 'fs-map-world');
+        return `${world?.style.transform}${world?.getAttribute('data-locked') === 'true' ? ' locked' : ''}`;
+      },
+    });
+  } finally {
+    await act(async () => root.unmount());
+    for (const [name, value] of saved) {
+      if (value === undefined) delete globals[name];
+      else globals[name] = value;
+    }
+  }
+}
+
+const at = (x: number, y: number, zoom: number) => `translate(${x}px, ${y}px) scale(${zoom})`;
+const START = { initial_view: { zoom: 1, x: 0, y: 0 } };
+const FITTED = fitView(initialMapView(), layoutMap(f70QuizMap), DEFAULT_VIEWPORT);
+
+test('F85-A2: each of the four buttons, pressed on the mounted map, moves or locks the view', async () => {
+  await withMountedMap({}, async ({ view }) => {
+    assert.equal(view(), at(FITTED.x, FITTED.y, FITTED.zoom), 'the map opens fitted');
+  });
+  await withMountedMap(START, async ({ press, view, one }) => {
+    await press('zoom-in');
+    assert.equal(view(), at(-120, -65, 1.25));
+    await press('fit');
+    assert.equal(view(), at(FITTED.x, FITTED.y, FITTED.zoom));
+    await press('lock');
+    const locked = `${at(FITTED.x, FITTED.y, FITTED.zoom)} locked`;
+    assert.equal(view(), locked);
+    assert.equal(one('data-map-action', 'lock').getAttribute('aria-label'), MAP_LABELS.unlock);
+    for (const action of ['zoom-in', 'zoom-out', 'fit']) {
+      await press(action);
+      assert.equal(view(), locked, `${action} does nothing while locked`);
+    }
+    await press('lock');
+    assert.equal(view(), at(FITTED.x, FITTED.y, FITTED.zoom), 'pressed again, it unlocks');
+  });
+  await withMountedMap(START, async ({ press, view }) => {
+    await press('zoom-out');
+    assert.equal(view(), at(96, 52, 0.8));
+  });
+});
+
+test('F85-A2: the arrow, zoom, fit and lock keys work on the mounted map', async () => {
+  await withMountedMap(START, async ({ canvas, fire, view }) => {
+    const seen: string[] = [];
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', '+', '-', '0', 'l', 'ArrowRight', '+', 'L']) {
+      assert.equal((await fire(canvas, 'keydown', { key })).defaultPrevented, true, `${key} does not also scroll the page`);
+      seen.push(view());
+    }
+    const fitted = at(FITTED.x, FITTED.y, FITTED.zoom);
+    assert.deepEqual(seen, [
+      at(-40, 0, 1),
+      at(-40, -40, 1),
+      at(0, -40, 1),
+      at(0, 0, 1),
+      at(-120, -65, 1.25),
+      at(0, 0, 1),
+      fitted,
+      `${fitted} locked`,
+      `${fitted} locked`,
+      `${fitted} locked`,
+      fitted,
+    ]);
+    assert.equal((await fire(canvas, 'keydown', { key: 'Tab' })).defaultPrevented, false, 'Tab still leaves the map');
+  });
+});
+
+test('F85-A2: a drag, a two-finger pinch and the wheel move the mounted map', async () => {
+  const point = (pointerId: number, clientX: number, clientY: number, pointerType = 'touch') => ({ pointerId, clientX, clientY, pointerType });
+  for (const pointerType of ['mouse', 'touch']) {
+    for (const end of ['pointerup', 'pointercancel']) {
+      await withMountedMap(START, async ({ canvas, fire, view }) => {
+        await fire(canvas, 'pointermove', point(1, 300, 300, pointerType));
+        assert.equal(view(), at(0, 0, 1), 'moving without a press does nothing');
+        await fire(canvas, 'pointerdown', point(1, 100, 100, pointerType));
+        await fire(canvas, 'pointermove', point(1, 115, 95, pointerType));
+        await fire(canvas, 'pointermove', point(1, 130, 90, pointerType));
+        assert.equal(view(), at(30, -10, 1), `${pointerType} drag pans`);
+        await fire(canvas, end, point(1, 130, 90, pointerType));
+        await fire(canvas, 'pointermove', point(1, 300, 300, pointerType));
+        assert.equal(view(), at(30, -10, 1), `${end} ends the drag`);
+      });
+    }
+  }
+  await withMountedMap(START, async ({ canvas, fire, view, press, one }) => {
+    // Fingers 100 apart, then 200 apart: twice as large about the point between them.
+    await fire(canvas, 'pointerdown', point(1, 110, 120));
+    await fire(canvas, 'pointerdown', point(2, 210, 120));
+    await fire(canvas, 'pointermove', point(2, 310, 120));
+    assert.equal(view(), at(-150, -100, 2), 'the pinch zooms');
+    await fire(canvas, 'pointerup', point(2, 310, 120));
+    await fire(canvas, 'pointerup', point(1, 110, 120));
+    await fire(canvas, 'pointerdown', point(3, 100, 100));
+    await fire(canvas, 'pointermove', point(3, 105, 100));
+    assert.equal(view(), at(-145, -100, 2), 'one finger pans again after a pinch');
+    await fire(canvas, 'pointerup', point(3, 105, 100));
+
+    const box = one('data-box-id', 'step:q1');
+    Object.assign(box, { closest: () => box });
+    await fire(box, 'pointerdown', point(4, 100, 100));
+    await fire(canvas, 'pointermove', point(4, 200, 200));
+    assert.equal(view(), at(-145, -100, 2), 'a press on a box is not a drag');
+
+    await press('lock');
+    await fire(canvas, 'pointerdown', point(5, 100, 100));
+    await fire(canvas, 'pointermove', point(5, 200, 200));
+    await fire(canvas, 'wheel', { deltaY: 120, clientX: 210, clientY: 170 });
+    assert.equal(view(), `${at(-145, -100, 2)} locked`, 'a locked map stays');
+  });
+  await withMountedMap(START, async ({ canvas, fire, view }) => {
+    await fire(canvas, 'wheel', { deltaY: -120, clientX: 210, clientY: 120 });
+    assert.equal(view(), at(-50, -25, 1.25), 'the wheel zooms about the pointer');
+  });
+});
+
+test('F85-A2: a box pressed on the mounted map, or in its list, opens its address once', async () => {
+  const opened: unknown[] = [];
+  const page = '/p/run-a/run-a%3Asolo%3AA';
+  const link = (list: FakeElement) => list.children[0] as FakeElement;
+  await withMountedMap({ on_open: (box, href) => opened.push([box.box_id, href]) }, async ({ fire, one }) => {
+    assert.equal((await fire(one('data-box-id', 'audience:solo'), 'click')).defaultPrevented, true);
+    assert.equal((await fire(link(one('data-list-box-id', 'step:q2')), 'click')).defaultPrevented, true);
+  });
+  await withMountedMap({ navigate: (href) => opened.push(href) }, async ({ fire, one }) => {
+    assert.equal((await fire(one('data-box-id', 'audience:solo'), 'click')).defaultPrevented, true);
+  });
+  assert.deepEqual(opened, [['audience:solo', page], ['step:q2', '/q/run-a%3Aquiz?step=q2'], page]);
+  await withMountedMap({}, async ({ fire, one }) => {
+    const box = one('data-box-id', 'audience:solo');
+    assert.equal((await fire(box, 'click')).defaultPrevented, false, 'with no host the link itself opens');
+    assert.equal(box.getAttribute('href'), page);
+  });
 });
 
 // ---------------------------------------------------------------------------

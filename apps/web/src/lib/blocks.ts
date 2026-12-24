@@ -528,6 +528,16 @@ export type AgentEntry = {
   };
 };
 
+// The agent's box sits outside the editor, so an entry reaches it as a window
+// event. The box takes it by calling preventDefault; with no box on screen this
+// throws and the bar says the box is not connected.
+export const AGENT_ENTRY_EVENT = 'fs82-agent-entry';
+
+export function announceAgentEntry(entry: AgentEntry): void {
+  const untaken = window.dispatchEvent(new CustomEvent(AGENT_ENTRY_EVENT, { detail: entry, cancelable: true }));
+  if (untaken) throw new Error('No agent box is on screen.');
+}
+
 export type AgentDelivery = { entry: AgentEntry | null; delivered: boolean; sent: false };
 
 export function deliverAgentEntry(entry: AgentEntry, on_agent_entry?: (entry: AgentEntry) => void): AgentDelivery {
