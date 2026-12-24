@@ -32,6 +32,7 @@ import {
 } from '../../lib/starters';
 import { apiFetch } from '../../lib/auth/client';
 import { COMING_IN_BUILD } from '../../lib/nav';
+import { openAppHref } from '../frame/open-app';
 import { ToolIcon } from './ToolIcon';
 
 export type ComposerTag = { label: string; onRemove: () => void };
@@ -200,9 +201,7 @@ export function ComposerBox({
       navigate:
         send_deps?.navigate ??
         navigate ??
-        ((href: string) => {
-          if (typeof window !== 'undefined') window.location.assign(href);
-        }),
+        openAppHref,
     };
     try {
       const outcome = await sendHomeMessage(
