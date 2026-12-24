@@ -72,7 +72,7 @@ async function stepPreviews(steps: QuizSteps): Promise<Record<string, string>> {
   return Object.fromEntries(loaded.flatMap(([page, result]) => (result.ok ? [[page, result.html]] : [])));
 }
 
-type EngineQuiz = { steps: QuizSteps | null; map: QuizMap | null; previews: Record<string, string> | null };
+type EngineQuiz = { steps: QuizSteps | null; map: QuizMap | null; previews: Record<string, string> | null; reads: number };
 
 function stepsPath(quizId: string): string {
   return `/q/${encodeURIComponent(quizId)}/steps`;
@@ -150,6 +150,7 @@ export function QuizStepViewHost({
         steps: newSteps ?? old?.steps ?? null,
         map: newMap ?? old?.map ?? null,
         previews: newPreviews ?? old?.previews ?? null,
+        reads: (old?.reads ?? 0) + (newPreviews ? 1 : 0),
       }));
     },
     [quiz_id, runId],
@@ -203,6 +204,7 @@ export function QuizStepViewHost({
         <EditorFrame
           page_ref={props.page_ref}
           revision={props.revision}
+          reload={engine?.reads ?? 0} // the engine writes a step's file only when its steps are read
           quiz_id={props.quiz_id}
           run_command={run_command}
           slots={makeEditorSlots()}

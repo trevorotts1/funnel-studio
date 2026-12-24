@@ -78,7 +78,7 @@ async function settle(): Promise<void> {
 
 async function withScreen(
   element: ReactElement,
-  answer: (url: string, command: Sent | null) => Response,
+  answer: (url: string, command: Sent | null) => Response | Promise<Response>,
   look: (screen: Screen) => Promise<void>,
 ): Promise<Sent[]> {
   const globals = globalThis as unknown as Record<string, unknown>;
@@ -321,6 +321,34 @@ test('with the engine unreachable the quiz still shows its stored steps', async 
   );
 });
 
+test('SEEIT: a new quiz shows its open step once the engine has written the step files', async () => {
+  const steps = quizStepsFromDraft({ questions: [{ id: 'q1', question: 'Stored question' }] }, QUIZ, 1);
+  assert.ok(steps);
+  let written = false;
+  let release = () => {};
+  const engineDone = new Promise<void>((resolve) => (release = resolve));
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: QUIZ, initial_steps: steps, campaign_run_id: RUN }),
+    async (url, command) => {
+      if (url.startsWith('/api/preview')) return written ? new Response(previewHtml(PAGE_HTML)) : json({ ok: false }, 404);
+      if (command?.action === 'quiz.step_pages') {
+        await engineDone;
+        written = true;
+        return done(steps);
+      }
+      return refused();
+    },
+    async ({ container, find }) => {
+      const failure = 'This page could not be loaded';
+      assert.ok(container.textContent.includes(failure), 'nothing is written yet');
+      release();
+      await settle();
+      assert.ok(!container.textContent.includes(failure), 'the failure is gone');
+      assert.ok(find((entry) => entry.localName === 'iframe'), 'the step is shown');
+    },
+  );
+});
+
 test('SEEIT: the words editor shows each step\'s stored words, and Preview walks the map of the changed quiz', async () => {
   const stepHtml = (words: string) => `<html><body><h2>${words}</h2></body></html>`;
   const quiz = (names: string[], revision: number) => {
@@ -359,12 +387,14 @@ test('SEEIT: the words editor shows each step\'s stored words, and Preview walks
       }
       return refused();
     },
-    async ({ find, press, sent }) => {
+    async ({ find, press, sent, requests }) => {
       const words = () => {
         const field = find((entry) => ['input', 'textarea'].includes(entry.localName)) as unknown as { value?: string } | undefined;
         return field?.value ?? '';
       };
       assert.ok(words().includes('Words of q1 at 2'), 'the stored words can be changed');
+      const loads = requests.filter((request) => request.includes('/api/preview') && request.includes('page=q1'));
+      assert.equal(loads.length, 2, 'once for the frame, once for the words: a step on screen is not loaded again');
 
       await press('New step');
       const reads = sent.filter((command) => command.action === 'quiz.step_pages').map((command) => command.inputs.revision);
