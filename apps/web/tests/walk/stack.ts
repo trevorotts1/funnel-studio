@@ -1,7 +1,7 @@
 // The whole product on one machine, for the walk: a real PostgreSQL with every migration, PostgREST (the data
 // service Supabase runs), the app's own Next server, the app's own Python engine function, and two clients' boxes
 // running Command Center's own code. Stood in for, because they are outside the app: Supabase's sign-in service, the
-// Vault's encryption, Vercel's address (the https front below) and clock (runKeeper), and the model.
+// Vault's encryption, Vercel's address (the https front below) and clock (runKeeper), Convert & Flow, and the model.
 //
 // Settings: WALK_PG_BIN (folder with initdb), WALK_POSTGREST (the program), WALK_PYTHON (a Python with psycopg),
 // WALK_CC_DIR (a Command Center checkout with its packages), WALK_PACK (the pinned engine pack's archive).
@@ -131,8 +131,8 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
   }
 
   try {
-    const [pg, rest, auth, supabase, next, engine, front, model, boxA, boxB, ccA, ccB] = await Promise.all(
-      Array.from({ length: 12 }, freePort),
+    const [pg, rest, auth, supabase, next, engine, front, model, boxA, boxB, ccA, ccB, caf] = await Promise.all(
+      Array.from({ length: 13 }, freePort),
     );
 
     // The database, as Supabase hands it over, then every migration in order.
@@ -234,10 +234,22 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       model,
     );
 
+    // Convert & Flow's public address: it names a location to the token that belongs to it, and to nobody else.
+    await listen(
+      createHttp((req, res) => {
+        const { GOHIGHLEVEL_LOCATION_ID: id, GOHIGHLEVEL_API_KEY: token } = CAF_ON_THE_BOX;
+        const known = req.url === `/locations/${id}` && req.headers.authorization === `Bearer ${token}`;
+        res.writeHead(known ? 200 : 401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(known ? { location: { id, name: 'Walk Bakery', timezone: 'US/Eastern' } } : { message: 'Invalid token' }));
+      }),
+      caf,
+    );
+
     const app = `https://localhost:${front}`;
     const cronSecret = secret();
     const appSettings = {
       UFA_ENVIRONMENT: 'checks',
+      CAF_API_URL: `http://${HOST}:${caf}`,
       APP_ADDRESS: app,
       NEXT_PUBLIC_APP_URL: app,
       NEXT_PUBLIC_SUPABASE_URL: supabaseUrl,

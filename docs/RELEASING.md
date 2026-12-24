@@ -68,6 +68,7 @@ Test and Live. Never send one by chat or email.
 | `UFA_PACK_TOKEN` | yes while the onboarding repository is private | SECRET. A GitHub key that can only read the onboarding repository |
 | `UFA_ENGINE_COMMAND_URL` | no | leave empty: the app then finds its engine at its own address |
 | `CAF_SIGNIN_URL` | yes | the address of Convert & Flow's own sign-in page, starting with https |
+| `CAF_API_URL` | no | leave empty: the app then asks Convert & Flow at its own public address which account a sign-in belongs to |
 | `BLACKCEO_SUPPORT_ACCOUNTS` | yes | who may open the admin console: the "User UID" of each person from Supabase (Authentication, Users), with commas between them. Empty means nobody. See "BlackCEO support accounts" below |
 | `BLACKCEO_SUPPORT_IDS` | yes | who may open the Health page: the same kind of list |
 | `FUNNEL_STUDIO_PAUSED` | no | the stop switch. Leave empty. Type `1` and redeploy to stop all new work for every company; remove it and redeploy to start again |
