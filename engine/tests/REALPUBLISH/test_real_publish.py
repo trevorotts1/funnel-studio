@@ -284,7 +284,7 @@ class RealPublish(join.Engine):
         self.job_env = {**self.base_env, "UFA_COMPANY_ID": self.company, "UFA_RUN_ID": run_id, "UFA_JOB_ID": job_id, "COMPANY_SLUG": self.company,
                         "UFA_WORKER_DB_URL": login.dsn, "UFA_JOB_FILES_TOKEN": "planted-files-pass", "MISSION_CONTROL_URL": f"https://{STUDIO}",
                         "MC_API_TOKEN": self.pass_of(job_id), f"{CAF.upper()}_LOCATION_ID": "location-a", f"{CAF.upper()}_API_KEY": "planted-private-token",
-                        f"{CAF.upper()}_FIREBASE_REFRESH_TOKEN": "planted-sign-in-token-0123456789"}
+                        f"{CAF.upper()}_FIREBASE_REFRESH_TOKEN": "planted-sign-in-token"}
         done = subprocess.run([sys.executable, "-m", "engine.host.runner", "run", "--spec", str(sandbox / "spec.json")], cwd=sandbox,
                               env=self.job_env, capture_output=True, text=True, timeout=500)
         return job_id, login, done
