@@ -1320,6 +1320,38 @@ $$;
 reset role;
 release savepoint a5_member;
 
+-- F112-A3: only the owner writes model connections, with a direct write too.
+savepoint f112_owner_writes;
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'member', 'a0000000-0000-4000-8000-000000000002'::uuid), true);
+set local role authenticated;
+do $$
+declare v_rows integer;
+begin
+  update public.model_connections set address = 'https://member.example.test', chosen = true, healthy = true;
+  get diagnostics v_rows = row_count;
+  perform wall_test.require(v_rows = 0, format('F112-A3 member changes %s model connection(s)', v_rows));
+  perform wall_test.expect_refused(
+    $q$insert into public.model_connections (company_id, connection_id, connection_name, kind, address, key_name) values ('11111111-1111-4111-8111-111111111111'::uuid, 'member-made', 'Member made', 'provider_style', 'https://member.example.test', 'MODEL_KEY_A')$q$,
+    'F112-A3 member adds a model connection'
+  );
+end
+$$;
+reset role;
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
+set local role authenticated;
+do $$
+begin
+  -- The route saves with an upsert as the signed-in owner.
+  insert into public.model_connections (company_id, connection_id, connection_name, kind, address, key_name, chosen) values
+    ('11111111-1111-4111-8111-111111111111'::uuid, 'model-a', 'Model A', 'provider_style', 'https://model-a.example.test', 'MODEL_KEY_A', false),
+    ('11111111-1111-4111-8111-111111111111'::uuid, 'owner-made', 'Owner made', 'provider_style', 'https://owner.example.test', 'MODEL_KEY_A2', true)
+  on conflict (company_id, connection_id) do update set chosen = excluded.chosen;
+  perform wall_test.ok('F112-A3 a member adds and changes no model connection; the owner does');
+end
+$$;
+reset role;
+rollback to savepoint f112_owner_writes;
+
 -- Supabase grants new tables in public to authenticated by default, so the
 -- rules must refuse even when the write privilege is present.
 savepoint default_grants;

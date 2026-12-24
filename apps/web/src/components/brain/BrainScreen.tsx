@@ -64,7 +64,11 @@ export type BrainScreenProps = {
   // F87's Skills and Knowledge tabs through the brain-skills-knowledge slot.
   skills_knowledge?: (props: { active_tab: 'skills' | 'knowledge' }) => ReactNode;
   // F112's Connections window through the connect-window slot.
-  connect_window?: (props: { open: boolean; focus: 'model' | 'convert_and_flow' | 'browser' }) => ReactNode;
+  connect_window?: (props: {
+    open: boolean;
+    focus: 'model' | 'convert_and_flow' | 'browser';
+    on_close: () => void;
+  }) => ReactNode;
 };
 
 export const BRAIN_CSS = `
@@ -579,6 +583,10 @@ export function BrainScreen({
     }
   }
 
+  function closeConnectWindow() {
+    setConnectWindow((previous) => ({ ...previous, open: false }));
+  }
+
   async function handleCreateNote(scope: NoteScope, text: string) {
     const saved = await activeApi.createNote({ scope, text });
     setNotes((previous) => [saved, ...previous]);
@@ -678,15 +686,13 @@ export function BrainScreen({
 
       <div id="fs-slot-connect-window" data-slot="connect-window" className="fs-slot">
         {connect_window ? (
-          connect_window({ open: connectWindow.open, focus: connectWindow.focus })
+          connect_window({ open: connectWindow.open, focus: connectWindow.focus, on_close: closeConnectWindow })
         ) : connectWindow.open ? (
           <Window
             title="Connections"
             open
-            onClose={() => setConnectWindow((previous) => ({ ...previous, open: false }))}
-            footer={
-              <Button onClick={() => setConnectWindow((previous) => ({ ...previous, open: false }))}>Close</Button>
-            }
+            onClose={closeConnectWindow}
+            footer={<Button onClick={closeConnectWindow}>Close</Button>}
           >
             <EmptyState
               title="The Connections window is not folded in yet."

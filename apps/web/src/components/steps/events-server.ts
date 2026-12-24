@@ -252,9 +252,27 @@ function eventIdOf(event: Record<string, unknown>): string | null {
 }
 
 export function makeEventsHandlers(getDeps: () => EventsDeps | null): EventsHandlers {
+  // F113's board strip: every step event of one campaign, whichever chat or door it came from.
+  async function campaignSteps(store: EventsStore, companyId: string, runId: string): Promise<Response> {
+    if (!ID_PATTERN.test(runId)) return badRequest('run_id is not valid.');
+    try {
+      const rows = await store.listEvents();
+      if (rows.some((row) => row.company_id !== companyId)) return eventsUnavailable();
+      const events = [...rows]
+        .sort((a, b) => a.seq - b.seq)
+        .map((row) => parseChatEvent(row.event))
+        .filter((event) => event?.event_type === 'step' && event.run_id === runId);
+      return jsonResponse({ ok: true, run_id: runId, events });
+    } catch {
+      return eventsUnavailable();
+    }
+  }
+
   async function get(request: Request): Promise<Response> {
     const auth = await authorise(request, getDeps);
     if (!auth.ok) return auth.response;
+    const runParam = new URL(request.url).searchParams.get('run_id');
+    if (runParam !== null) return campaignSteps(auth.deps.storeFor(auth.session), auth.session.companyId, runParam);
 
     let chatId: string;
     let after: string | null;

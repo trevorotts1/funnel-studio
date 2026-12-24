@@ -1429,3 +1429,14 @@ test('F76 parsing: step and card events are checked against the pack shapes; oth
   assert.deepEqual(selected.outside.map((step) => step.event_id), ['b']);
   assert.equal(eventOriginRef(selected.mine[0]), ORIGIN_A);
 });
+
+test('F113: ?run_id= answers every step event of one campaign, any chat, only for its own company', async () => {
+  const h = makeHarness();
+  const ask = async (runId: string, token: string) =>
+    readJson(await h.handlers.get(makeRequest('GET', `${EVENTS_ROUTE}?run_id=${encodeURIComponent(runId)}`, { token })));
+  const mine = (await ask(RUN_LINKED, TOKEN_A)).events as ChatEvent[];
+  // ev_3 has no origin and ev_4 is another chat's: the board shows both. ev_2 is a card.
+  assert.deepEqual(mine.map((event) => event.event_id), ['ev_1', 'ev_3', 'ev_4']);
+  assert.deepEqual((await ask(RUN_LINKED, TOKEN_B)).events, [], 'another company gets nothing');
+  assert.equal((await ask('not a run', TOKEN_A)).refusal, 'bad_request');
+});

@@ -191,6 +191,7 @@ export function CafSignInWindow({
           setScreenshot(null);
           setMessage(view.message ?? CAF_SIGNIN_IDLE_LINE);
           setPhase('closed');
+          onClose?.(); // the window behind waits for this
           return;
         }
         setScreenshot(view.screenshot ?? null);
@@ -210,7 +211,7 @@ export function CafSignInWindow({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [open, windowId, phase, transport, onDone]);
+  }, [open, windowId, phase, transport, onDone, onClose]);
 
   useEffect(() => {
     if (!open || !windowId || phase !== 'open') return;
@@ -222,12 +223,13 @@ export function CafSignInWindow({
       setMessage(CAF_SIGNIN_IDLE_LINE);
       setPhase('closed');
       void transport.close(windowId).catch(() => undefined);
+      onClose?.();
     }, remaining);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, windowId, phase, lastActivityMs, idleLimitMs, transport]);
+  }, [open, windowId, phase, lastActivityMs, idleLimitMs, transport, onClose]);
 
   useEffect(() => {
     if (open && phase === 'open') surfaceRef.current?.focus();

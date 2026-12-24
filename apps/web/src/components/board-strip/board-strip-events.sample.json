@@ -117,6 +117,7 @@
     "line": "Follow-up is done.",
     "stage": "follow-up",
     "stage_state": "done",
+    "result_ref": "follow-up/missing.html",
     "origin": { "door": "app" },
     "seq": 7
   }

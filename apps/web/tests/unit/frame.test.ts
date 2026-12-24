@@ -1130,6 +1130,7 @@ test('INTEG-D1: every folded part in PARTS has a live route and page, and the sl
   assert.match(layout, /'chat-list':\s*<ChatListSlot\s*\/>/);
   assert.match(layout, /'setup-pill':\s*<SetupPill\s*\/>/);
   assert.match(layout, /'docked-agent':\s*<DockedAgentSlot\s*\/>/);
+  assert.match(layout, /'board-strip':\s*<BoardStripSlot\s*\/>/);
   const frameSlots = readSource('app/c/frame-slots.tsx');
   for (const name of [
     'ChatList',

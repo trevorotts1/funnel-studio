@@ -919,6 +919,32 @@ for (const width of WIDTHS) {
   }
 }
 
+for (const width of WIDTHS) {
+  test(`F113: the board strip stands above the open campaign's page: ${width}px`, async ({ page, baseURL }) => {
+    const base = baseURL ?? 'http://127.0.0.1:3100';
+    await page.setViewportSize({ width, height: 800 });
+    await installStandIn(page);
+    const sample = JSON.parse(
+      readFileSync(join(process.cwd(), 'src/components/board-strip/board-strip-events.sample.json'), 'utf8'),
+    ) as unknown[];
+    await page.route(/\/api\/events\?run_id=/, (route) => route.fulfill({ json: { ok: true, events: sample } }));
+    await seedTopSession(page, base);
+    await page.goto(`${base}/p/${DEMO_RUN}/page`, { waitUntil: 'domcontentloaded' });
+    await waitReady(page.mainFrame(), width, 'dark', 'top');
+    const stages = page.locator('[data-slot="board-strip"] li');
+    await expect(stages).toHaveText([
+      'PlanDone',
+      'AdsReview',
+      'PicturesBlockedwe need something from you',
+      'PagesBlockedour side',
+      'Follow-up and trackingIn Progress',
+    ]);
+    const lefts = await stages.evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().left)));
+    expect(new Set(lefts).size, 'one column on a phone, one row on a wide screen').toBe(width < 768 ? 1 : 5);
+    await expectNoSidewaysScroll(page.mainFrame(), 'board strip');
+  });
+}
+
 test('F93-A7: the frame shows its loading state, and signed out holds no data', async ({ browser, baseURL }) => {
   const base = baseURL ?? 'http://127.0.0.1:3100';
 

@@ -156,14 +156,13 @@ function storedOrder(events: readonly unknown[]): StepFields[] {
 
 // K01's result rule: an https address, or a workspace path whose file exists
 // and is not empty. The app cannot reach Command Center's workspace folder, so
-// a well-formed workspace path counts as opened unless the host supplies a
-// resultExists check.
+// a workspace path counts as opened only when the host supplies a check for it.
 export function resultRefReachable(ref: unknown, exists?: ResultExists): boolean {
   const value = text(ref);
   if (!value) return false;
   if (HTTPS_URL.test(value)) return true;
   if (!WORKSPACE_PATH.test(value)) return false;
-  if (!exists) return true; // shortcut: format only; pass resultExists when the host can check the file.
+  if (!exists) return false;
   try {
     return exists(value) === true;
   } catch {
