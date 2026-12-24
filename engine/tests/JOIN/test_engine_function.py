@@ -348,6 +348,30 @@ class Engine(unittest.TestCase):
                  self.company, approval_id, run_id, json.dumps(self.page_plan(run_id, **changes)), status,
                  *((json.dumps({"kind": "owner", "id": "owner-1"}), True, "app") if status != "pending" else (None, False, None)))
 
+    def owner_says_yes(self, approval_id):
+        """What the app writes on a yes: the approval, and decidedTurnState() of apps/web/src/lib/approvals.ts. Gives what is left for the agent."""
+        self.sql("UPDATE public.approvals SET status = 'approved', decided_by = %s::jsonb, decided_at = now(), decided_in = 'app' "
+                 "WHERE company_id = %s AND approval_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company, approval_id)
+        (key, state), = self.sql("SELECT state_key, state FROM public.turn_states WHERE company_id = %s AND state -> 'outcome' ->> 'approval_id' = %s",
+                                 self.company, approval_id)
+        state["steps"][-1]["result"]["details"]["status"] = "approved"
+        self.sql("UPDATE public.turn_states SET state = %s::jsonb WHERE company_id = %s AND state_key = %s",
+                 json.dumps({**state, "done": False, "outcome": None}), self.company, key)
+        return state["steps"][-1]["result"]["details"]["left"]
+
+    def test_the_owners_word_about_the_offer_is_kept_when_the_agent_sends_it_again_after_the_yes(self):
+        run_id = self.start()
+        words = ("offer__answer", {"name": "offer_name", "value": "Sourdough at Home"})
+        offers = lambda: self.store.find(self.company, "offer", run_id=run_id)  # noqa: E731
+        StandInModel.script[:] = [words]
+        stopped = self.turn("turn-offer", "it is called Sourdough at Home")[1]
+        self.assertEqual((stopped["state"], stopped["waiting_on"]), ("waiting", "approval"), stopped)
+        self.assertEqual(offers(), [])
+        self.assertEqual(self.owner_says_yes(stopped["approval_id"]), ["name"])
+        StandInModel.script[:] = [words, "Kept."]
+        self.assertEqual(self.turn("turn-offer", "it is called Sourdough at Home")[1]["final_text"], "Kept.")
+        self.assertIn("Sourdough at Home", json.dumps(offers()))
+
     def test_the_owners_yes_to_a_page_plan_builds_it_once_and_nothing_is_built_without_it(self):
         from ufa.core.contracts import tables
         run_id = self.start()
@@ -359,16 +383,7 @@ class Engine(unittest.TestCase):
         self.assertEqual((stopped["state"], stopped["waiting_on"]), ("waiting", "approval"), stopped)
         self.assertIn("Nothing is built", json.dumps(StandInModel.asked[-1]["messages"]))
         self.assertEqual(self.heavy_jobs(), [])
-        (state,), = self.sql("SELECT state FROM public.turn_states WHERE company_id = %s AND state -> 'outcome' ->> 'approval_id' = %s",
-                             self.company, stopped["approval_id"])
-        self.assertIn("promise_id", state["steps"][-1]["result"]["details"]["left"])
-
-        # The owner says yes. What decidedTurnState() in apps/web/src/lib/approvals.ts then writes:
-        self.sql("UPDATE public.approvals SET status = 'approved', decided_by = %s::jsonb, decided_at = now(), decided_in = 'app' "
-                 "WHERE company_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company)
-        state["steps"][-1]["result"]["details"]["status"] = "approved"
-        self.sql("UPDATE public.turn_states SET state = %s::jsonb WHERE company_id = %s AND state ->> 'turn_id' = 'turn-2'",
-                 json.dumps({**state, "done": False, "outcome": None}), self.company)
+        self.assertIn("promise_id", self.owner_says_yes(stopped["approval_id"]))
 
         # The app's own job for that yes leaves the work to the agent, in the words apps/web/src/lib/job-runner.ts knows it by.
         act = self.engine_command(run_id, "approval.act", {"approval_id": stopped["approval_id"]}, run_id, "act-plan", kind="campaign")
