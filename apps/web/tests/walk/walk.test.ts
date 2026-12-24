@@ -181,11 +181,15 @@ test('WALK: one client from start to finish', async (t) => {
   const kept = (client: Client, kind: string, id: string) =>
     stack.rows(`select text::jsonb as kept from ufa.records where client_id = '${client.company}' and kind = '${kind}' and record_id = '${id}'
       order by revision desc limit 1`)[0]?.kept?.body;
-  // One message of the owner, the agent's turn, and the work it started, to its end.
-  const work = async (client: Client, words: string) => {
+  // The owner's chat with the agent, opened from the menu.
+  const openChat = async (client: Client) => {
     await openMenu(client, 'Your agent');
-    await client.frame.locator('[data-chat-list] li', { hasText: PLAN_ASK }).first().click({ timeout: 10_000 });
+    await client.frame.locator('[data-chat-list] li', { hasText: HELLO }).first().click({ timeout: 10_000 });
     await shows(client, WENT_ON);
+  };
+  // One message of the owner and the agent's turn, which starts one page job.
+  const work = async (client: Client, words: string) => {
+    await openChat(client);
     const before = heavyJobs(client).length;
     await say(client, words);
     const turn = await runTurns(client);
@@ -433,7 +437,9 @@ test('WALK: one client from start to finish', async (t) => {
       for (const [version, words] of [['A', PAGE_WORDS], ['B', B_WORDS]]) {
         await openMenu(a, 'Pages');
         await a.frame.locator(`[data-row-id*="${campaign.run}:solo:${version}"] a`).first().click({ timeout: 10_000 });
-        await a.frame.frameLocator('iframe[data-preview-frame]').getByText(words, { exact: false }).first().waitFor({ timeout: 30_000 });
+        await a.frame.frameLocator('iframe[data-preview-frame]').getByText(words, { exact: false }).first().waitFor({ timeout: 30_000 }).catch(async () => {
+          assert.fail(`version ${version} is not shown at ${a.frame.url()}\nRefused: ${a.refused.join(' | ')}\nScreen: ${(await visibleText(a)).slice(-600)}`);
+        });
       }
     });
 
@@ -483,8 +489,7 @@ test('WALK: one client from start to finish', async (t) => {
     });
 
     await step('the owner says yes to publish, the yes reaches the publish step, and the app says the page waits as a draft', null, async () => {
-      await openMenu(a, 'Your agent');
-      await a.frame.locator('[data-chat-list] li', { hasText: PLAN_ASK }).first().click({ timeout: 10_000 });
+      await openChat(a);
       await say(a, PUBLISH_ASK);
       const asked = await runTurns(a);
       assert.equal(`${asked.state} ${asked.waiting_on}`, 'waiting approval', JSON.stringify(asked));
