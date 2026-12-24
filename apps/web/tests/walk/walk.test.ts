@@ -493,9 +493,11 @@ test('WALK: one client from start to finish', async (t) => {
       await say(a, PUBLISH_ASK);
       const asked = await runTurns(a);
       assert.equal(`${asked.state} ${asked.waiting_on}`, 'waiting approval', JSON.stringify(asked));
-      await shows(a, PUBLISH_PLAN);
+      // The card itself: the folded list of steps holds the same words, out of sight.
+      const card = a.frame.locator('[data-approval-status="pending"]', { hasText: PUBLISH_PLAN });
+      await card.waitFor({ timeout: 30_000 });
       const jobs = heavyJobs(a).length;
-      await a.frame.getByRole('button', { name: 'Approve', exact: true }).last().click({ timeout: 10_000 });
+      await card.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 10_000 });
       await until('the publish job', 60_000, async () => (await stack.runKeeper(), heavyJobs(a).length > jobs));
       const job = await runPageWork(a);
       assert.ok(job.reason?.includes(DRAFT_LINE), `the publish step ended otherwise: ${JSON.stringify(job)}`);
