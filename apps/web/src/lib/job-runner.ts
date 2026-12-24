@@ -7,7 +7,7 @@
 // A key or a Convert & Flow value is read for the one job that needs it, goes
 // in that one call, and never goes in a job row, a log or a reason.
 
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import https from 'node:https';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { agentParagraphsForTurn, eventsForTurns, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
@@ -23,6 +23,7 @@ import { readEngineRecords } from './engine-records';
 import {
   createSupabaseJobStore,
   easternDay,
+  REASON_DATABASE_BUSY,
   resumeWaitingJob,
   TIMED_ENGINE_PREFIX,
   utcSeconds,
@@ -352,12 +353,68 @@ function jobFilesToken(secret: string, job: JobRow, now: Date, seconds: number):
   return `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
 }
 
-function databaseHost(address: string): string | null {
+// The sandbox's database address: the pooler of the engine's own address with the job's
+// login in place of the shared worker, who can name any company and never enters a sandbox.
+function jobDatabase(): { host: string; address: (login: string, password: string) => string } | null {
   try {
-    return hostOfAddress(new URL(address).hostname);
+    const url = new URL(process.env.UFA_WORKER_DB_URL ?? '');
+    const project = /^worker(\..+)?$/.exec(url.username); // the pooler reads the project after the dot
+    if (!project || url.searchParams.has('password')) return null;
+    return {
+      host: hostOfAddress(url.hostname),
+      address: (login, password) => {
+        url.username = login + (project[1] ?? '');
+        url.password = password;
+        return url.href;
+      },
+    };
   } catch {
     return null;
   }
+}
+
+// What PostgreSQL keeps in place of a password (RFC 5803), so the password itself is never sent to it.
+function scramVerifier(password: string): string {
+  const salt = randomBytes(16);
+  const salted = pbkdf2Sync(password, salt, 4096, 32, 'sha256');
+  const part = (label: string) => createHmac('sha256', salted).update(label).digest();
+  const stored = createHash('sha256').update(part('Client Key')).digest('base64');
+  return `SCRAM-SHA-256$4096:${salt.toString('base64')}$${stored}:${part('Server Key').toString('base64')}`;
+}
+
+// The database gave up waiting: for a lock (0015_job_logins.sql's own words, or PostgreSQL's
+// lock, deadlock and time limits) or, in Supabase's data service, for a free connection.
+const BUSY_WORDS = 'the tables of the job logins are busy';
+const BUSY_CODES = ['55P03', '40P01', '57014', 'PGRST003'];
+
+// A login the database itself limits to this job's company and time (0015_job_logins.sql).
+// Null when the database is busy: nothing was made, and it can be asked again.
+async function openJobLogin(
+  client: SupabaseClient,
+  job: JobRow,
+  seconds: number,
+): Promise<{ login: string; password: string } | null> {
+  const password = randomBytes(32).toString('base64url');
+  const { data, error } = await client.rpc('app_open_job_login', {
+    p_job_id: job.job_id,
+    p_attempt: job.attempts,
+    p_seconds: Math.ceil(seconds),
+    p_verifier: scramVerifier(password),
+  });
+  if (error && (error.message === BUSY_WORDS || BUSY_CODES.includes(error.code))) return null;
+  if (error || typeof data !== 'string' || !data) throw new Error("The job's own database login could not be made.");
+  return { login: data, password };
+}
+
+// Takes one login away and every leftover with it: a login of a job that is over.
+export async function closeJobLogins(
+  client: SupabaseClient | null = null,
+  login: string | null = null,
+): Promise<void> {
+  const env = client ? null : readSupabaseAdminEnv();
+  const database = client ?? (env && createSupabaseAdminClient(env.url, env.key));
+  // Best effort: the database shows a finished job's login nothing, and the next keeper tries again.
+  await database?.rpc('app_close_job_logins', { p_role: login });
 }
 
 function notSetUp(setting: string): JobOutcome {
@@ -371,16 +428,15 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
 
   const signingSecret = process.env.SUPABASE_JWT_SECRET;
   if (!signingSecret) return notSetUp('SUPABASE_JWT_SECRET');
-  // Its own setting, never the engine's UFA_WORKER_DB_URL: that login can name any company,
-  // so whether a sandbox may hold it is typed in by a person, not assumed here.
-  const databaseUrl = process.env.UFA_SANDBOX_DB_URL ?? '';
-  const dbHost = databaseHost(databaseUrl);
-  if (!dbHost) return notSetUp('UFA_SANDBOX_DB_URL');
+  const database = jobDatabase();
+  if (!database) return notSetUp('UFA_WORKER_DB_URL');
 
   const connection = await chosenConnection(rt.client, job.company_id);
   const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
   const startedAt = rt.now().getTime();
-  const outcome = await createSandboxJobRunner({
+  let login: string | null = null;
+  let databaseBusy = false;
+  const runInSandbox = createSandboxJobRunner({
     image: process.env.UFA_SANDBOX_IMAGE || undefined,
     // shortcut: a longer build is carried on from its stored steps by the next keeper;
     // start the sandbox detached if builds often outlive one keeper run.
@@ -389,13 +445,22 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       convertAndFlow: CAF_HOSTS,
       signInMint: SIGN_IN_MINT_HOSTS,
       model: connection ? [connection.address] : [],
-      supabase: [rt.supabaseUrl, dbHost],
+      supabase: [rt.supabaseUrl, database.host],
     }),
-    readJobSecrets: async (row) => ({
-      ...(await caf.handOverForJob(row, 'keeper')),
-      UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
-      UFA_WORKER_DB_URL: databaseUrl,
-    }),
+    readJobSecrets: async (row) => {
+      const own = await openJobLogin(rt.client, row, timeLimitSeconds);
+      if (!own) {
+        databaseBusy = true;
+        throw new Error(REASON_DATABASE_BUSY); // ends the start before a sign-in is read or a sandbox made
+      }
+      login = own.login;
+      const handed = await caf.handOverForJob(row, 'keeper');
+      return {
+        ...handed,
+        UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
+        UFA_WORKER_DB_URL: database.address(own.login, own.password),
+      };
+    },
     readModelCredential: async (): Promise<ModelCredential | null> => {
       if (!connection) return null;
       const key = await createSupabaseSecretVault(rt.client).read(job.company_id, connection.key_name);
@@ -403,7 +468,14 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
     },
     files: { url: new URL(rt.supabaseUrl).origin },
     createSandbox: rt.createSandbox,
-  })(job, ctx);
+  });
+  let outcome: JobOutcome;
+  try {
+    outcome = await runInSandbox(job, ctx);
+  } finally {
+    if (login) await closeJobLogins(rt.client, login).catch(() => undefined);
+  }
+  if (databaseBusy) return { state: 'queued', reason: REASON_DATABASE_BUSY };
   const seconds = Math.ceil((rt.now().getTime() - startedAt) / 1000);
   // A count that could not be written must not turn finished work into a failed job.
   await rt.jobs

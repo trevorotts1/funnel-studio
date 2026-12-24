@@ -1,3 +1,4 @@
+import { parseAdminAccounts } from '../support';
 import { normalizedAddress } from './address';
 import type { AuthDeps } from './deps';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './supabase';
@@ -14,8 +15,11 @@ export function getAuthDeps(): AuthDeps | null {
   const client = createSupabaseAdminClient(adminEnv.url, adminEnv.key);
   return {
     store: new SupabaseAuthStore(client),
-    issuer: new SupabaseSessionIssuer(client),
+    // A client of its own: checking a sign-in code leaves that client signed in as
+    // the person, and the store must keep the server key.
+    issuer: new SupabaseSessionIssuer(createSupabaseAdminClient(adminEnv.url, adminEnv.key)),
     verifier: new SupabaseSessionVerifier(client),
     appAddress,
+    namedAccounts: parseAdminAccounts(process.env.BLACKCEO_SUPPORT_ACCOUNTS),
   };
 }

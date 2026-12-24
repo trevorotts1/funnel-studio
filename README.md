@@ -37,10 +37,12 @@ npm run test:unit
 npm run typecheck
 ```
 
-- `test:unit` runs `node --import tsx --test tests/unit/*.test.ts`.
+- `test:unit` runs every `tests/unit/*.test.ts`; a test that never ends fails by
+  name after two minutes.
 - `build` (`next build`) is the production build; F65 adds the app frame and
   layout that the first production build needs.
-- Node 20.19 or later is required; this build Mac uses Node 26 from
+- Node 22.19 or later is required (the Supabase client and `@vercel/sandbox`
+  do not run on Node 20); GitHub uses Node 22, this build Mac uses Node 26 from
   `/opt/homebrew/opt/node@26/bin`.
 
 F64 makes no screen, no route, no model call and no call to the engine. Its

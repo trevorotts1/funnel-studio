@@ -8,5 +8,7 @@ export type AuthDeps = {
   issuer: SessionIssuer;
   verifier: SessionVerifier;
   appAddress: string;
+  // Who must pass the second sign-in step and reaches /admin; missing means nobody.
+  namedAccounts?: readonly string[];
   now?: () => number;
 };

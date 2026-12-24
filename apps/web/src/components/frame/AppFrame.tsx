@@ -146,6 +146,13 @@ export function AppFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frameMode, queryPrefs?.look, queryPrefs?.menu_width]);
 
+  // Inside a frame the saved look arrives with the session, after the first draw.
+  useEffect(() => {
+    if (!frameMode) return;
+    setPrefs((current) => mergePrefs(mergePrefs(current, session?.prefs), queryPrefs));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frameMode, session?.prefs?.look, session?.prefs?.menu_width, queryPrefs?.look, queryPrefs?.menu_width]);
+
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.look = prefs.look;
@@ -204,6 +211,16 @@ export function AppFrame({
   }
 
   if (loading) return <LoadingFrame />;
+
+  // F109: a support person has no company, so the company gate says nothing about
+  // /admin; the server has already decided what this page holds.
+  if (gate.path === '/admin' && !frameMode) {
+    return (
+      <div className="fs-app fs-bare" data-gate="admin" data-look={prefs.look}>
+        {children}
+      </div>
+    );
+  }
 
   if (gate.state === 'signed-out') {
     const publicPage = gate.path === '/sign-in' || gate.embed;

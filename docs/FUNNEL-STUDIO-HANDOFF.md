@@ -347,8 +347,9 @@ this section must be settled. If one is not, stop there.
    with Test values now. Then redeploy.
 8. **Check that Test is alive (support).** Open the Test address in a private
    window: you must see the sign-in page and nothing else. Sign in as support
-   and open `/health`: the keeper must show as beating. (See open points 1 and
-   2 below.)
+   ("BlackCEO support accounts" in `docs/RELEASING.md`): `/admin` must open.
+   Then open `/health`: the keeper must show as beating. (See open points 1
+   and 2 below.)
 9. **Switch on Trevor's own company, then do the proofs.**
    - Support opens `/admin`, makes the company, types the owner's email beside
      it, and makes a pairing code. The code works once, for ten minutes.
@@ -399,12 +400,12 @@ this section must be settled. If one is not, stop there.
 Found by reading the code on 23 December 2026. Cross each one out when it is
 settled.
 
-1. **BlackCEO support cannot sign in yet, so steps 8 and 9 stop.** The app
-   refuses anyone who does not belong to a company
-   (`apps/web/src/lib/auth/direct.ts`), and support people do not. `/admin` also
-   asks for the second sign-in step, and the app has no screen to set that step
-   up or pass it. `/admin` is the only screen that makes a company, so nobody
-   can make the first one.
+1. **Support reaches `/admin`, but not yet `/health`.** A named support account
+   now signs in, sets up its second step and opens `/admin`. The Health page
+   still asks for a session that belongs to a company
+   (`apps/web/src/app/health/loader.ts`), and support people have none. Until
+   that is settled, only a named person who also belongs to a company can open
+   it for step 8.
 2. **On Test, nothing wakes the keeper.** Vercel's every-minute call goes only
    to the Production deployment. On the Test address a job waits until someone
    calls `/api/keeper` with the Test `CRON_SECRET`. Choose who or what makes

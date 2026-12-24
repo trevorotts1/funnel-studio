@@ -24,6 +24,7 @@ import PagesPage from '../../src/app/pages/page';
 import ConversationPage from '../../src/app/c/[chatId]/page';
 import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
 import QuizPage from '../../src/app/q/[quiz]/page';
+import ResultsPage from '../../src/app/results/page';
 import { SettingsScreen } from '../../src/components/more/SettingsScreen';
 import { NotFoundContent } from '../../src/components/frame/NotFoundContent';
 import {
@@ -296,8 +297,6 @@ test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1
       `${name}: coming-in-this-build only while an entry is greyed`,
     );
   }
-  assert.ok(rail.includes(COMING_IN_BUILD));
-  assert.ok(wide.includes(COMING_IN_BUILD));
   assertMatchesParts(rail);
   assertMatchesParts(wide);
 
@@ -321,6 +320,7 @@ test('F65-A2: the menu has the top entry, four groups and thirteen entries in S1
     NAV_ENTRIES.slice(0, 3).map((entry) => entry.label),
   );
   assert.equal((mixedHtml.match(/fs-nav-entry-disabled/g) ?? []).length, mixedGreyed.length);
+  assert.ok(mixedHtml.includes(COMING_IN_BUILD), 'a greyed entry says coming in this build');
   for (const entry of mixedOpen) {
     assert.ok(entryOpening(mixedHtml, entry.label).includes(`href="${entry.href}"`), `${entry.label} folded in a mixed list links`);
   }
@@ -710,7 +710,7 @@ test('F65-A6: no library is added and every import is already in the scaffold', 
     'typescript',
   ]);
   assert.equal(pkg.scripts.build, 'next build');
-  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --test tests/unit/*.test.ts');
+  assert.equal(pkg.scripts['test:unit'], 'node --import tsx --test --test-timeout=120000 tests/unit/*.test.ts');
 
   const allowed = new Set([
     'react',
@@ -724,6 +724,7 @@ test('F65-A6: no library is added and every import is already in the scaffold', 
     'node:crypto',
     'node:fs',
     'node:path',
+    'node:stream',
     'node:url',
     'node:crypto',
   ]);
@@ -1305,15 +1306,8 @@ test('JOINS1-S1 routes: the framed entry resolves every app route and forwards i
   assert.ok((settings.props as { today_limits?: unknown }).today_limits, "Settings keeps its Today's limits part");
 
   const results = embedFrameChild({ params: { path: ['results'] } });
-  assert.notEqual(results.type, NotFoundContent, '/results routes through the page loader like any other route');
-  const loadScreen = results.type as (props: { path: string; query: Record<string, unknown> }) => Promise<ReactElement>;
-  const lazyPages = await loadScreen({ path: '/pages', query: { campaign: 'run_demo_1' } });
-  assert.equal(lazyPages.type, PagesPage, 'the page loader resolves the real page file for a route');
-  assert.deepEqual(
-    await (lazyPages.props as { searchParams: Promise<unknown> }).searchParams,
-    { campaign: 'run_demo_1' },
-  );
-  assert.equal((await loadScreen({ path: '/../secret', query: {} })).type, NotFoundContent);
+  assert.equal(results.type, ResultsPage);
+  assert.equal(embedFrameChild({ params: { path: ['..', 'secret'] } }).type, NotFoundContent);
 
   const unknown = embedFrameChild({ params: { path: ['not-here'] } });
   assert.equal(unknown.type, NotFoundContent);

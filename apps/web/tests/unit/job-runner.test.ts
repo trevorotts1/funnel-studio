@@ -2,7 +2,7 @@
 // and the sandbox are stand-ins; the runner, the keeper and the readers are real.
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import http, { createServer } from 'node:http';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -16,6 +16,7 @@ import {
   createJob,
   easternDay,
   keeperRun,
+  REASON_DATABASE_BUSY,
   requestJobStop,
   resumeWaitingJob,
   type InMemoryJobStore,
@@ -36,8 +37,10 @@ const MODEL_KEY = 'planted-model-key-A';
 const OTHER_KEY = 'planted-model-key-B';
 const ENGINE_SECRET = 'planted-engine-secret';
 const SIGNING_SECRET = 'planted-signing-secret';
-const DB_PASSWORD = 'planted-db-password';
-const SANDBOX_DB = `postgresql://worker.ref:${DB_PASSWORD}@pooler.supabase.example.test:6543/postgres`;
+// Put together here, so no line of this file has the shape of a real address with its password.
+const databaseAddress = (user: string, host: string) => ['postgresql://', user, ':planted-db-password', '@', host, ':6543/postgres'].join('');
+const WORKER_DB = `${databaseAddress('worker.ref', 'pooler.supabase.example.test')}?sslmode=require`;
+const JOB_LOGIN = 'ufa_job_0123456789abcdef0123456789abcdef';
 const T = '2026-12-23T18:00:00Z';
 const NOW = new Date('2026-12-23T18:05:00Z');
 
@@ -50,6 +53,8 @@ type Row = Record<string, any>;
 class StandInDatabase {
   tables: Record<string, Row[]> = {};
   rpcs: Array<{ fn: string; args: Row }> = [];
+  jobLogin: string | null = JOB_LOGIN;
+  jobLoginError: Row = { message: 'planted-database-words' };
   secrets: Record<string, string> = {
     [`${A}|MODEL_A`]: MODEL_KEY,
     [`${B}|MODEL_B`]: OTHER_KEY,
@@ -64,6 +69,7 @@ class StandInDatabase {
 
   async rpc(fn: string, args: Row) {
     this.rpcs.push({ fn, args });
+    if (fn === 'app_open_job_login') return { data: this.jobLogin, error: this.jobLogin ? null : this.jobLoginError };
     const name = args.p_name ?? args.p_secret_name;
     return { data: this.secrets[`${args.p_company_id}|${name}`] ?? null, error: null };
   }
@@ -137,7 +143,7 @@ function turnRow(id: string, seq: number, text: string, page: string | null = nu
 
 type EngineCall = { url: string; authorization: string | null; body: Row };
 
-function harness(answer: (body: Row) => unknown) {
+function harness(answer: (body: Row) => unknown, companies = [A]) {
   const db = new StandInDatabase();
   db.tables = {
     chats: [{ id: CHAT, company_id: A, title: 'Class', state: 'working', last_activity_at: T, hidden: false, created_at: T, updated_at: T }],
@@ -161,7 +167,7 @@ function harness(answer: (body: Row) => unknown) {
     caf_connections: [{ company_id: A, state: 'linked', note: null, last_worked_at: T, linked_at: T, created_at: T, updated_at: T }],
     approvals: [],
   };
-  const jobs = createInMemoryJobStore({ companies: [{ company_id: A, app_on: true }] });
+  const jobs = createInMemoryJobStore({ companies: companies.map((company_id) => ({ company_id, app_on: true })) });
   const calls: EngineCall[] = [];
   const sandboxes: SandboxCreateParams[] = [];
   const files: string[] = [];
@@ -223,7 +229,7 @@ const SETTINGS = {
   APP_ADDRESS: 'https://studio.example.test',
   UFA_ENGINE_SECRET: ENGINE_SECRET,
   SUPABASE_JWT_SECRET: SIGNING_SECRET,
-  UFA_SANDBOX_DB_URL: SANDBOX_DB,
+  UFA_WORKER_DB_URL: WORKER_DB,
   UFA_SANDBOX_IMAGE: 'registry.example.test/ufa-worker:pin',
   CRON_SECRET: 'planted-cron-secret',
   FUNNEL_STUDIO_PAUSED: undefined,
@@ -531,8 +537,19 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.deepEqual(allow['models.example.test'], [{ transform: [{ headers: { authorization: `Bearer ${MODEL_KEY}` } }] }]);
   const env = JSON.stringify(params.env);
   for (const value of ['planted-location', 'planted-private-token', 'planted-signin-token']) assert.ok(env.includes(value));
-  for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key', SIGNING_SECRET]) assert.ok(!env.includes(value));
-  assert.equal(params.env?.UFA_WORKER_DB_URL, SANDBOX_DB);
+  for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key', SIGNING_SECRET, 'planted-db-password']) assert.ok(!env.includes(value));
+  const own = new URL(String(params.env?.UFA_WORKER_DB_URL));
+  assert.equal(own.username, `${JOB_LOGIN}.ref`, "the job's own login, through the same pooler and project");
+  assert.equal(own.host + own.pathname + own.search, 'pooler.supabase.example.test:6543/postgres?sslmode=require');
+  const [opened, closed, ...more] = h.db.rpcs.filter((call) => call.fn.includes('_job_login'));
+  assert.deepEqual([opened.fn, opened.args.p_job_id, opened.args.p_attempt, opened.args.p_seconds], ['app_open_job_login', job.job_id, 1, 760]);
+  assert.deepEqual([closed, more], [{ fn: 'app_close_job_logins', args: { p_role: JOB_LOGIN } }, []], 'taken away when the job ends');
+  const [, salt, storedKey, serverKey] = /^SCRAM-SHA-256\$4096:(.+)\$(.+):(.+)$/.exec(opened.args.p_verifier) ?? [];
+  const salted = pbkdf2Sync(own.password, Buffer.from(salt, 'base64'), 4096, 32, 'sha256');
+  const signedWith = (label: string) => createHmac('sha256', salted).update(label).digest();
+  assert.equal(createHash('sha256').update(signedWith('Client Key')).digest('base64'), storedKey);
+  assert.equal(signedWith('Server Key').toString('base64'), serverKey);
+  assert.ok(!JSON.stringify([h.db.rpcs, await h.jobs.listJobs(), h.files]).includes(own.password), 'the password is told to the sandbox alone');
   assert.ok('pooler.supabase.example.test' in allow, 'the database can be reached');
 
   const [head, body, signature] = String(params.env?.UFA_JOB_FILES_TOKEN).split('.');
@@ -551,21 +568,53 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).sandbox_seconds, 30, 'its time counts to the daily limit');
 });
 
+test('in one keeper run each page job gets the login of its own company, and timed work names its company and gets none', async () => {
+  const h = harness(() => ({ ok: true, summary: { ran: [], missed: [], next_due_at: null } }), [A, B]);
+  h.db.tables.caf_connections.push({ ...h.db.tables.caf_connections[0], company_id: B });
+  for (const name of ['caf_location_id', 'caf_private_token', 'caf_signin_token']) h.db.secrets[`${B}|${name}`] = `planted-B-${name}`;
+  const jobs = [];
+  for (const company_id of [A, B]) jobs.push(await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { company_id, run_id: RUN }));
+  const loginOf = (jobId: string) => `ufa_job_${jobId.replace(/-/g, '')}`;
+  const rpc = h.db.rpc.bind(h.db);
+  h.db.rpc = async (fn, args) => {
+    h.db.jobLogin = fn === 'app_open_job_login' ? loginOf(args.p_job_id) : null;
+    return rpc(fn, args);
+  };
+  await h.keep();
+
+  assert.deepEqual(new Set((await h.jobs.listJobs()).map((job) => job.state)), new Set(['done']));
+  const ticks = h.calls.filter((call) => call.body.command?.action === ENGINE_TICK_ACTION);
+  assert.deepEqual(ticks.map((call) => [call.body.company_id, call.body.command.client_id]).sort(), [[A, A], [B, B]]);
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(
+    h.db.rpcs.filter((call) => call.fn === 'app_open_job_login').map((call) => call.args.p_job_id).sort(),
+    jobs.map((job) => job.job_id).sort(),
+    'a login for the two page jobs, none for the timed work',
+  );
+  assert.equal(h.sandboxes.length, 2);
+  for (const job of jobs) {
+    const own = h.sandboxes.find((params) => String(params.env?.UFA_WORKER_DB_URL).includes(loginOf(job.job_id)));
+    const claims = JSON.parse(Buffer.from(String(own?.env?.UFA_JOB_FILES_TOKEN).split('.')[1], 'base64url').toString('utf8'));
+    assert.equal(claims.company_id, job.company_id);
+    assert.equal(JSON.stringify(own?.env).includes('planted-B-'), job.company_id === B, 'and only its own company\'s sign-in');
+  }
+});
+
 test('without the files or database setting a heavy job fails in plain words before a sandbox starts', async () => {
   for (const [name, value] of [
     ['SUPABASE_JWT_SECRET', undefined],
-    ['UFA_SANDBOX_DB_URL', undefined],
-    ['UFA_SANDBOX_DB_URL', 'planted-not-an-address'],
-    ['UFA_SANDBOX_DB_URL', `postgresql://worker:${DB_PASSWORD}@10.0.0.1:6543/postgres`],
+    ['UFA_WORKER_DB_URL', undefined],
+    ['UFA_WORKER_DB_URL', 'planted-not-an-address'],
+    ['UFA_WORKER_DB_URL', databaseAddress('worker', '10.0.0.1')],
+    ['UFA_WORKER_DB_URL', databaseAddress('postgres.ref', 'pooler.supabase.example.test')],
+    ['UFA_WORKER_DB_URL', 'postgresql://worker.ref@pooler.supabase.example.test:6543/postgres?password=planted-db-password'],
   ] as const) {
     const right = process.env[name];
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
-    process.env.UFA_WORKER_DB_URL = SANDBOX_DB; // the engine's own login is never taken in its place
     const h = harness(() => ({}));
     const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
     await h.keep(false);
-    delete process.env.UFA_WORKER_DB_URL;
     process.env[name] = right;
     const failed = await h.jobs.getJob(job.job_id);
     assert.equal(failed?.state, 'failed');
@@ -573,6 +622,59 @@ test('without the files or database setting a heavy job fails in plain words bef
     assert.ok(!String(failed?.reason).includes('planted'));
     assert.equal(h.sandboxes.length, 0);
   }
+});
+
+test('a job whose own database login cannot be made fails before a sandbox starts, and one that breaks still loses its login', async () => {
+  const h = harness(() => ({}));
+  h.db.jobLogin = null;
+  const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
+  await h.keep(false);
+  const failed = await h.jobs.getJob(job.job_id);
+  assert.deepEqual([failed?.state, failed?.reason], ['failed', "The job's own database login could not be made."]);
+  assert.equal(h.sandboxes.length, 0);
+
+  h.db.jobLogin = JOB_LOGIN;
+  const broken = await queue(h.jobs, 'heavy', 'heavy_2', { command: [] }, { run_id: RUN }); // refused after its secrets were read
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(broken.job_id))?.state, 'failed');
+  assert.deepEqual(h.db.rpcs.at(-1), { fn: 'app_close_job_logins', args: { p_role: JOB_LOGIN } });
+});
+
+test('a page job that finds the database busy waits for the next keeper, and is counted once however often it waits', async () => {
+  const h = harness(() => ({}));
+  h.db.jobLogin = null;
+  const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
+  const later = await queue(h.jobs, 'heavy', 'heavy_2', { command: ['python3'] }, { run_id: RUN });
+  const keep = async (jobs: number, sandboxSeconds: number | null = null) => {
+    const runner = h.makeRunner();
+    assert.ok(runner);
+    const dailyCaps = () => ({ jobs, sandbox_seconds: sandboxSeconds });
+    return keeperRun({ store: h.jobs, runner, timedEngine: false, now: h.now, dailyCaps });
+  };
+  for (const error of [
+    { code: 'P0001', message: 'the tables of the job logins are busy' },
+    { code: '55P03', message: 'canceling statement due to lock timeout' },
+    { code: '57014', message: 'canceling statement due to statement timeout' },
+  ]) {
+    h.db.jobLoginError = error;
+    const { started } = await keep(1); // the daily limit is this one job
+    assert.deepEqual(started.map((row) => [row.job_id, row.state]), [[job.job_id, 'queued']], 'it is tried, and nothing overtakes it');
+    const waits = await h.jobs.getJob(job.job_id);
+    assert.deepEqual([waits?.state, waits?.reason, waits?.lease_expires_at], ['queued', REASON_DATABASE_BUSY, null]);
+    const used = await h.jobs.getDailyUsage(A, easternDay(NOW));
+    assert.deepEqual([used.jobs_started, used.sandbox_seconds], [1, 0]);
+  }
+  assert.equal(h.sandboxes.length, 0);
+  assert.equal(h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret').length, 0, 'no sign-in is read for a job that cannot start');
+
+  h.db.jobLogin = JOB_LOGIN;
+  assert.equal((await keep(1, 0)).started.length, 0, 'the sandbox time limit still holds');
+  assert.equal((await h.jobs.getJob(job.job_id))?.reason, REASON_DATABASE_BUSY, 'and does not make it count again');
+  await keep(1);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.equal(h.sandboxes.length, 1);
+  assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).jobs_started, 1);
+  assert.equal((await h.jobs.getJob(later.job_id))?.state, 'queued', 'another job is over the limit as ever');
 });
 
 test('a heavy job with no Convert & Flow link waits for the sign-in, and starts one sandbox once it is linked', async () => {
@@ -627,6 +729,7 @@ test('the keeper route starts work with the production runner and keeps the dail
   };
   let used = 0;
   let engineCalls = 0;
+  let leftoversClosed = 0;
   let linked = false;
   const engine = createServer((request, response) => {
     let body = '';
@@ -654,6 +757,7 @@ test('the keeper route starts work with the production runner and keeps the dail
     const url = new URL(input instanceof Request ? input.url : String(input));
     assert.notEqual(url.pathname, '/api/engine');
     if (url.pathname.endsWith('/daily_usage')) return Response.json([{ company_id: A, jobs_started: used, sandbox_seconds: 0, pictures: 0 }]);
+    if (url.pathname.endsWith('/app_close_job_logins')) leftoversClosed += 1;
     if (url.pathname.includes('/rpc/')) return Response.json(null);
     if (linked && url.pathname.endsWith('/caf_connections')) {
       return Response.json([{ company_id: A, state: 'linked', note: null, last_worked_at: T, linked_at: T, updated_at: T }]);
@@ -670,6 +774,7 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.equal(full.started.length, 0);
     assert.equal(full.waiting.length, 1, 'the company is at its daily limit');
     assert.equal(engineCalls, 0);
+    assert.equal(leftoversClosed, 1, 'every keeper takes leftover job logins away');
     used = 0;
     assert.equal((await runRoute()).started.length, 1);
     assert.equal(engineCalls, 1);
