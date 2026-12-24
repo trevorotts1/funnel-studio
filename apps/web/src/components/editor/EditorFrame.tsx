@@ -197,7 +197,14 @@ function ChecksPanel({ checks, revision }: { checks?: StoredChecks | null; revis
             <section aria-label="Look lines">
               <h3 className="fs-editor-panel-title">Look lines</h3>
               {view.look_lines.length === 0 ? (
-                <p className="fs-editor-panel-row">No look lines were stored.</p>
+                // The stored look keeps a line only when it failed, so an empty list is said as what it means.
+                <p className="fs-editor-panel-row" data-no-look-lines="true">
+                  {view.look === 'not looked at'
+                    ? 'Nobody has looked at this page yet.'
+                    : view.look === 'blocked'
+                      ? 'The look did not pass, and it stored no failing line.'
+                      : 'The look passed. No look line failed.'}
+                </p>
               ) : (
                 <ul className="fs-editor-panel-list">
                   {view.look_lines.map((line, index) => (

@@ -23,7 +23,8 @@ import {
 } from './approvals';
 import { SupabaseAuthStore } from './auth/supabase-store';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
-import { CafLinkService, createSupabaseCafLinkStore } from './caf-link';
+import { notesForBackground, type MemoryNote } from './brain';
+import { CafLinkService, createSupabaseCafLinkStore, SKILL6_REVOKED_EXIT_CODE } from './caf-link';
 import type { ModelConnectionRecord } from './connect';
 import { parseHeaderLine } from './contract';
 import { callEngine, EngineRefusal } from './engine';
@@ -166,6 +167,19 @@ async function earlierConversation(
   return said.slice(-CONVERSATION_MAX);
 }
 
+// The company's Memory notes and the asker's own (F86), one line each. A message that does not say who
+// sent it (from a door, or one that waited in the queue) gets the "About me" notes of a company's only author.
+async function memoryNotes(rt: Runtime, job: JobRow): Promise<string[]> {
+  const { data, error } = await rt.client.from('notes').select('scope, text, author_id').eq('company_id', job.company_id);
+  if (error) throw new Error('The Memory notes could not be read.');
+  const notes = (data ?? []) as Array<MemoryNote & { author_id: string }>;
+  const authors = new Set(notes.filter((note) => note.scope === 'me').map((note) => note.author_id));
+  const asker = job.payload.asked_by ?? (authors.size === 1 ? [...authors][0] : null);
+  return notesForBackground(notes.filter((note) => note.scope === 'company' || note.author_id === asker)).map((note) =>
+    note.text.replace(/\s+/g, ' '),
+  );
+}
+
 // A turn that stopped at a question is over once a later message of its chat runs.
 async function closeAnsweredTurns(rt: Runtime, job: JobRow): Promise<void> {
   const waiting = await rt.jobs.listJobs({ company_id: job.company_id, kind: 'turn', states: ['waiting'] });
@@ -230,7 +244,10 @@ async function runTurn(rt: Runtime, job: JobRow): Promise<JobOutcome> {
       owner_message: turn.text,
       header_line: forwarded.header_line,
       run_id: parseHeaderLine(forwarded.header_line).campaign_run_id,
-      notes: turn.page_ref ? [`The page the owner has open: ${turn.page_ref}`.slice(0, 500)] : [],
+      notes: [
+        ...(turn.page_ref ? [`The page the owner has open: ${turn.page_ref}`.slice(0, 500)] : []),
+        ...(await memoryNotes(rt, job)),
+      ],
       conversation: await earlierConversation(rt, companyId, chatId, turn.seq),
       model_connections: [
         {
@@ -300,6 +317,10 @@ async function approvedActionCommand(rt: Runtime, job: JobRow): Promise<Answer |
   };
 }
 
+// The engine's own words (ufa/campaign/commands/own_actions.py) for a yes that does not say every input:
+// the turn that asked was told so (decidedTurnState) and its agent sends the command with this yes.
+const WORK_FOR_THE_AGENT = 'Ask the agent to do it with this yes.';
+
 async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
   const tick = job.request_key.startsWith(TIMED_ENGINE_PREFIX);
   let command: unknown;
@@ -335,6 +356,9 @@ async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
     return { state: 'waiting', waiting_on: 'owner', reason: reason ?? 'Waiting for the owner.' };
   }
   if (result.state === 'done' || result.state === 'running') return { state: 'done' };
+  if (job.payload.action === APPROVAL_ACTION_JOB_ACTION && result.recovery_action === WORK_FOR_THE_AGENT) {
+    return { state: 'done', reason };
+  }
   return { state: 'failed', reason: reason ?? 'The engine did not do this.' };
 }
 
@@ -460,6 +484,10 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       const handed = await caf.handOverForJob(row, 'keeper');
       return {
         ...handed,
+        // The look's reviewer (engine/host/pageworker/look.py): how to ask the chosen model, without its key.
+        ...(connection?.model
+          ? { UFA_LOOK_CONNECTION: JSON.stringify({ kind: connection.kind, address: connection.address, model: connection.model }) }
+          : {}),
         UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
         UFA_WORKER_DB_URL: database.address(own.login, own.password),
       };
@@ -484,6 +512,10 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   await rt.jobs
     .bumpDailyUsage(job.company_id, easternDay(rt.now()), { sandbox_seconds: seconds })
     .catch(() => undefined);
+  // The link must say so before the job waits on it, or the next keeper would start the job again.
+  if (outcome.state === 'waiting' && outcome.waiting_on === 'sign-in') {
+    await caf.handleSkill6Exit(job.company_id, SKILL6_REVOKED_EXIT_CODE);
+  }
   return outcome;
 }
 

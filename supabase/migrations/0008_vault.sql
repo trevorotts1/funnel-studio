@@ -72,38 +72,7 @@ grant select, insert, update, delete on public.caf_connections to service_role;
 -- Oversight: every secret read is logged, append only (who, which job, when)
 -- ---------------------------------------------------------------------------
 
-create table if not exists public.secret_reads (
-  id uuid primary key default gen_random_uuid(),
-  company_id uuid not null references public.companies(company_id) on delete restrict,
-  secret_name text not null check (secret_name in ('caf_location_id', 'caf_private_token', 'caf_signin_token')),
-  job_id uuid not null,
-  read_by text not null check (
-    char_length(read_by) between 1 and 128
-    and position(E'\n' in read_by) = 0
-    and position(E'\r' in read_by) = 0
-  ),
-  read_at timestamptz not null default now()
-);
-create index if not exists secret_reads_company_read_at_idx on public.secret_reads (company_id, read_at desc);
-alter table public.secret_reads enable row level security;
-do $$
-begin
-  if not exists (
-    select 1 from pg_policies
-    where schemaname = 'public' and tablename = 'secret_reads' and policyname = 'secret_reads_company_read'
-  ) then
-    execute $policy$create policy secret_reads_company_read on public.secret_reads for select to authenticated using (company_id = public.app_company_id())$policy$;
-  end if;
-  if not exists (
-    select 1 from pg_policies
-    where schemaname = 'public' and tablename = 'secret_reads' and policyname = 'secret_reads_worker_read'
-  ) then
-    execute $policy$create policy secret_reads_worker_read on public.secret_reads for select to worker using (company_id = public.worker_company_id())$policy$;
-  end if;
-end
-$$;
-grant select on public.secret_reads to authenticated;
-grant select on public.secret_reads to worker;
+-- 0007_oversight.sql makes public.secret_reads, its row rules and its append-only rule.
 grant select, insert on public.secret_reads to service_role;
 
 -- ---------------------------------------------------------------------------
@@ -412,7 +381,7 @@ begin
     raise exception 'caf secret not found' using errcode = 'P0002';
   end if;
 
-  insert into public.secret_reads (company_id, secret_name, job_id, read_by, read_at)
+  insert into public.secret_reads (company_id, secret_name, job_id, reader, read_at)
   values (p_company_id, p_secret_name, p_job_id, v_read_by, now());
   return v_secret;
 end

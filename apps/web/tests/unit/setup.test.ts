@@ -671,6 +671,14 @@ test('F91-A3: GET and PATCH refuse a caller who is not signed in, an invalid ses
   assert.equal(byCookie.headers.get('set-cookie'), null);
   assert.equal((await json(byCookie))?.ok, true);
 
+  // F109-A4: a session that was live when its company was frozen is refused.
+  const claimsA = h.verifier.tokens.get(TOKEN_A)!;
+  h.verifier.tokens.set(TOKEN_A, { ...claimsA, app_on: false });
+  assert.equal((await call(h.route.get, 'GET')).status, 404);
+  assert.equal((await call(h.route.patch, 'PATCH', { look: 'dark' })).status, 404);
+  assert.deepEqual(await resolvePageCaller({ headerToken: TOKEN_A, cookieToken: null }, { verifier: h.verifier }), { state: 'unverified' }, 'its pages load no records');
+  h.verifier.tokens.set(TOKEN_A, claimsA);
+
   // Missing settings answer 503 only after a session token was presented.
   const noDeps = makeSetupRoute(() => null);
   const missing = await call(noDeps.get, 'GET');
@@ -899,7 +907,7 @@ test('F91-A5: every caller check refuses a missing or invalid session, and only 
   });
   // F65-A1: an app that is off gives a page no company to load records for.
   verifier.tokens.get(TOKEN_A)!.app_on = false;
-  assert.deepEqual(await resolvePageCaller({ headerToken: TOKEN_A, cookieToken: null }, { verifier }), { state: 'off' });
+  assert.deepEqual(await resolvePageCaller({ headerToken: TOKEN_A, cookieToken: null }, { verifier }), { state: 'unverified' });
   const brokenVerifier: { verify: SessionVerifier['verify'] } = {
     verify: async () => {
       throw new Error('offline');

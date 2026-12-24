@@ -69,6 +69,7 @@ Test and Live. Never send one by chat or email.
 | `UFA_PACK_TOKEN` | only while the onboarding repository is private (it was public on 23 December 2026) | SECRET. A GitHub key that can only read the onboarding repository. Type it in Vercel and in GitHub (see "The engine pack") |
 | `UFA_ENGINE_COMMAND_URL` | no | leave empty: the app then finds its engine at its own address |
 | `CAF_SIGNIN_URL` | yes | the address of Convert & Flow's own sign-in page, starting with https |
+| `CAF_API_URL` | no | leave empty: the app then asks Convert & Flow at its own public address which account a sign-in belongs to |
 | `BLACKCEO_SUPPORT_ACCOUNTS` | yes | who may open the admin console: the "User UID" of each person from Supabase (Authentication, Users), with commas between them. Empty means nobody. See "BlackCEO support accounts" below |
 | `BLACKCEO_SUPPORT_IDS` | yes | who may open the Health page beside the people in `BLACKCEO_SUPPORT_ACCOUNTS`, who can always open it: the same kind of list, for a person who signs in as a member of a company |
 | `FUNNEL_STUDIO_PAUSED` | no | the stop switch. Leave empty. Type `1` and redeploy to stop all new work for every company; remove it and redeploy to start again |
@@ -158,6 +159,16 @@ pull-request check and never runs on one; see below.
 check file lacks a pull-request trigger, when a pull-request trigger filters
 by path, or when any workflow sets `continue-on-error` (F110-A4). When F95
 adds `engine-pin.yml`, the same test covers it automatically.
+
+## Putting a build on Test
+
+The project `funnel-studio` deploys the branch `ufa-app/build` to the Test
+address by itself, as a Preview. Its "Ignored Build Step" skips every other
+branch and every Production deployment; change that rule when Live is set up.
+Vercel blocks a push whose last commit has an author with no GitHub account it
+knows. Then a named person sends the files of that commit as a **Preview**
+deployment, with "include files outside the root directory" on, and points the
+Test address at it.
 
 ## The secret search
 
@@ -303,6 +314,16 @@ from and never to an address typed in `UFA_PACK_SOURCE`.
 python3 engine/fetch_pack.py --dest <new folder outside the repository>
 engine/image/build.sh <that folder> <image name>
 ```
+
+**With no Docker** (this is how Test got its image on 23 December 2026): GitHub's
+`worker-image` workflow builds the same image after each change in `engine/` on
+`ufa-app/build`, and keeps it three days as the file `worker-image` on that run.
+A named person downloads it, puts it in Vercel's registry
+(`vcr.vercel.com/<team>/funnel-studio/ufa-worker:<first 12 letters of the pin's
+commit>`, with any tool that can copy an OCI file to a registry), waits until
+Vercel shows the image as Ready, types `ufa-worker:<those letters>` as
+`UFA_SANDBOX_IMAGE`, and redeploys. When `engine/pin.json` moves, the pack and
+the image move together.
 
 While the repository is private, first run `read -rs UFA_PACK_TOKEN && export
 UFA_PACK_TOKEN` in the same window and paste the key: it is not shown and not

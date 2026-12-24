@@ -428,7 +428,6 @@ export function getSetupRouteDeps(): SetupRouteDeps | null {
 export type PageCaller =
   | { state: 'ok'; company_id: string; user_id: string; role: 'owner' | 'member' }
   | { state: 'unverified' }
-  | { state: 'off' }
   | { state: 'refused' };
 
 // A page needs a session token. With the auth settings present, the token is
@@ -458,7 +457,8 @@ export async function resolvePageCaller(
     if (typeof claims.owner_id !== 'string' || !ID_PATTERN.test(claims.owner_id)) return { state: 'refused' };
     const role = claims.role === 'owner' ? 'owner' : claims.role === 'member' ? 'member' : null;
     if (!role) return { state: 'refused' };
-    if (claims.app_on !== true) return { state: 'off' };
+    // Off or frozen: load no records. The frame's own switch covers the screen.
+    if (claims.app_on !== true) return { state: 'unverified' };
     return { state: 'ok', company_id: claims.company_id, user_id: claims.owner_id, role };
   } catch {
     return { state: 'refused' };

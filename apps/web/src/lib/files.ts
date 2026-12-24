@@ -416,13 +416,19 @@ async function verifyPresentedSession(
   try {
     const verified = await verifier.verify(token);
     if (!verified.ok) return { ok: false, refusal: 'invalid_session' };
-    if (verified.claims.app_on !== true) return { ok: false, refusal: 'not_found' };
     const session = sessionFromClaims(verified.claims);
     if (!session) return { ok: false, refusal: 'invalid_session' };
+    // A company that is off or frozen is refused here too: the server key skips the row rules.
+    if (verified.claims.app_on !== true) return { ok: false, refusal: 'not_found' };
     return { ok: true, session, nowMs: now ? now() : Date.now() };
   } catch {
     return { ok: false, refusal: 'invalid_session' };
   }
+}
+
+function refusedSessionResponse(refusal: 'no_session' | 'invalid_session' | 'not_found'): Response {
+  if (refusal === 'no_session') return noSessionResponse();
+  return refusal === 'not_found' ? notFoundResponse() : invalidSessionResponse();
 }
 
 function noSessionResponse(): Response {
@@ -442,11 +448,6 @@ function unavailableResponse(what: string): Response {
 
 function notFoundResponse(): Response {
   return jsonResponse({ ok: false, refusal: 'not_found', message: NOT_FOUND_LINE }, 404);
-}
-
-function refusedSessionResponse(refusal: 'no_session' | 'invalid_session' | 'not_found'): Response {
-  if (refusal === 'not_found') return notFoundResponse();
-  return refusal === 'no_session' ? noSessionResponse() : invalidSessionResponse();
 }
 
 // ---------------------------------------------------------------------------
@@ -561,7 +562,9 @@ async function authoriseFiles(
   const deps = getDeps();
   if (!deps) return { ok: false, response: unavailableResponse('files') };
   const verified = await verifyPresentedSession(request, deps.verifier, deps.now);
-  if (!verified.ok) return { ok: false, response: refusedSessionResponse(verified.refusal) };
+  if (!verified.ok) {
+    return { ok: false, response: refusedSessionResponse(verified.refusal) };
+  }
   return { ok: true, deps, session: verified.session, nowMs: verified.nowMs };
 }
 
