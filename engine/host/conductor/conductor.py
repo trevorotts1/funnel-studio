@@ -862,7 +862,7 @@ class Conductor:
         def undone(result: Mapping[str, Any]) -> bool:
             asked = result.get("details") if isinstance(result.get("details"), Mapping) else {}
             return result.get("state") == "refused" or (
-                result.get("state") == "waiting_on_owner" and bool(asked.get("approval_id"))
+                result.get("state") in ("waiting_on_owner", "ready") and bool(asked.get("approval_id"))
                 and asked.get("status") not in ("pending", "changes_requested", "expired")
             )
 

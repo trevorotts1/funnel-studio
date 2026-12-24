@@ -23,6 +23,7 @@ from .records import (
 )
 
 DEFAULT_INPUT_SCHEMA = {"type": "object", "properties": {}}
+LEAST_ROOM = 4096  # every model in use allows an answer this long
 
 # The names providers of the chat format give a model's thinking. An answer that asked for a tool goes back with it,
 # or the provider may refuse the next request of that turn.
@@ -34,6 +35,10 @@ class _RateLimited(Exception):
 
 
 class _CutOff(Exception):
+    pass
+
+
+class _BadRequest(Exception):
     pass
 
 
@@ -411,6 +416,8 @@ def _post_json(url: str, headers: Mapping[str, str], body: Mapping[str, Any], ti
         exc.close()
         if exc.code == 429:
             raise _RateLimited() from None
+        if exc.code == 400:
+            raise _BadRequest() from None
         raise ModelRequestError("http_error", f"The connection answered with HTTP {exc.code}.") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise ModelRequestError("unreachable", "The connection could not be reached.") from None
@@ -436,6 +443,8 @@ def complete_turn(
     The caller supplies the connection record and the model name chosen for the
     role.  A rate limit or a cut-off answer is retried until MAX_ATTEMPTS attempts
     in all have been made; then ModelRequestError says why in plain words.
+    A model that allows a shorter answer than `max_tokens` refuses the request with
+    HTTP 400, so that request is sent again with half the room, down to LEAST_ROOM.
     An answer with tool calls may carry `thinking`: give it back unchanged on that
     assistant message; it is never shown and never logged.
     """
@@ -458,11 +467,15 @@ def complete_turn(
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             headers = _headers_for(wire_format, conn, secret_reader)
-            if wire_format == "openai_chat":
-                body = _build_openai_chat(model, checked_messages, checked_tools, max_tokens)
-            else:
-                body = _build_anthropic_messages(model, checked_messages, checked_tools, max_tokens)
-            payload = _post_json(url, headers, body, timeout)
+            build = _build_openai_chat if wire_format == "openai_chat" else _build_anthropic_messages
+            while True:
+                try:
+                    payload = _post_json(url, headers, build(model, checked_messages, checked_tools, max_tokens), timeout)
+                    break
+                except _BadRequest:
+                    if max_tokens <= LEAST_ROOM:
+                        raise ModelRequestError("http_error", "The connection answered with HTTP 400.") from None
+                    max_tokens = max(LEAST_ROOM, max_tokens // 2)
             turn = _parse_openai_chat(payload) if wire_format == "openai_chat" else _parse_anthropic_messages(payload)
             turn.update(
                 connection_id=conn["connection_id"],

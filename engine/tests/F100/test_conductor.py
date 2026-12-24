@@ -913,6 +913,21 @@ class TestResumeAfterCutOff(ConductorTestCase):
             self.request(turn_id="turn_a6_refused", owner_message="Make the solo page."))
         self.assertEqual((outcome["state"], [sent["action"] for sent in engine.submitted]), ("done", ["page.create"]))
 
+    def test_a6_only_a_command_with_the_owners_yes_is_run_when_it_is_sent_again(self):
+        """The states decidedTurnState() of apps/web/src/lib/approvals.ts gives a step once the owner has decided."""
+        call = {"name": "page.create", "arguments": {"page_key": "solo"}}
+        for status, ran in (("approved", ["page.create"]), ("changes_requested", []), ("expired", [])):
+            with self.subTest(status):
+                engine, store = self._engine(), MemoryTurnStateStore()
+                store.save(f"{COMPANY}:turn:turn_decided", {"turn_id": "turn_decided", "done": False, "outcome": None, "steps": [
+                    {**call, "call_id": "c1", "executed": True, "result": {
+                        "state": "ready" if ran else status, "message": "Decided.", "details": {"approval_id": "apr_1", "status": status}}}]})
+                model = FakeModel([{"state": "done", "text": "", "tool_calls": [{**call, "id": "c2"}]},
+                                   {"state": "done", "text": "So be it.", "tool_calls": []}])
+                Conductor(model=model, engine=engine, emit=[].append, state_store=store, clock=FixedClock()).run_turn(
+                    self.request(turn_id="turn_decided", owner_message="Make the solo page."))
+                self.assertEqual([sent["action"] for sent in engine.submitted], ran)
+
     def test_a6_after_the_yes_the_model_gets_its_own_answers_back_unchanged_with_its_thinking(self):
         """As the providers ask: every earlier message as it was, thinking included, and an answer to every call."""
         waiting = make_result("page.create", "I need your yes.", state="waiting_on_owner", details={"approval_id": "apr_1", "status": "pending"})

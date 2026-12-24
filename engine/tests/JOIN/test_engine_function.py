@@ -680,7 +680,10 @@ class Engine(unittest.TestCase):
                  "WHERE company_id = %s AND approval_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company, approval_id)
         (key, state), = self.sql("SELECT state_key, state FROM public.turn_states WHERE company_id = %s AND state -> 'outcome' ->> 'approval_id' = %s",
                                  self.company, approval_id)
-        state["steps"][-1]["result"]["details"]["status"] = "approved"
+        result = state["steps"][-1]["result"]
+        if result["state"] == "waiting_on_owner":
+            result.update(state="ready", recovery_action="The owner has decided: do not ask for this yes again.")
+        result["details"]["status"] = "approved"
         self.sql("UPDATE public.turn_states SET state = %s::jsonb WHERE company_id = %s AND state_key = %s",
                  json.dumps({**state, "done": False, "outcome": None}), self.company, key)
         return state["steps"][-1]["result"]["details"]["left"]

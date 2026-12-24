@@ -27,7 +27,7 @@ from engine.host.models import (  # noqa: E402
     ModelConnections,
     check_connection,
 )
-from engine.host.models import sight  # noqa: E402
+from engine.host.models import ModelRequestError, sight, wire  # noqa: E402
 
 TOOLS = [{
     "name": "make_page",
@@ -345,6 +345,24 @@ class TestThinkingGoesBack(unittest.TestCase):
 
 
 class TestMaxTokens(unittest.TestCase):
+    def test_a_model_that_allows_a_shorter_answer_is_asked_again_with_less_room(self):
+        """Claude Haiku 4.5 allows 64,000 tokens, others 16,384 or 8,192: each refuses more with HTTP 400."""
+        refused = (400, {"error": {"message": "max_tokens is too large"}})
+        for kind, reply in (("9router_style", openai_text("Done.")), ("provider_style", anthropic_text("Done."))):
+            for refusals, rooms in ((1, [65536, 32768]), (3, [65536, 32768, 16384, 8192]), (9, [65536, 32768, 16384, 8192, 4096])):
+                with self.subTest(kind=kind, refusals=refusals):
+                    server = StandIn(*[refused] * refusals, reply)
+                    self.addCleanup(server.close)
+                    connection = {"connection_id": "c1", "company_id": "company-a", "connection_name": "One", "kind": kind,
+                                  "address": server.address, "key_name": None}
+                    ask = lambda: wire.complete_turn(connection, "a-model", [{"role": "user", "content": "Hi."}], max_tokens=65536)  # noqa: E731
+                    if refusals == 9:  # refused for another reason: it ends, and says so
+                        with self.assertRaisesRegex(ModelRequestError, "HTTP 400"):
+                            ask()
+                    else:
+                        self.assertEqual(ask()["text"], "Done.")
+                    self.assertEqual([one["body"]["max_tokens"] for one in server.requests], rooms)
+
     def test_turn_max_tokens_reaches_both_wire_formats_and_defaults_to_4096(self):
         cases = (
             ("9router_style", "ROUTER_KEY", "Example router", openai_text("Done.")),
