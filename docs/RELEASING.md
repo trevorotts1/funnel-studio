@@ -183,7 +183,8 @@ Face tokens, model-provider keys (`sk-` shapes), Google API keys and OAuth
 secrets, Supabase secret and access keys, Telegram bot tokens, JWT-shaped
 strings, and any value of 32 characters or more with letters and digits given
 to a name that contains secret, token, password or a kind of key (API, private,
-service role), also in JSON. Findings name only the file, the line and
+service role), also in JSON, in backticks, after a TypeScript type, or as a
+`??` or `||` fallback on the same line. Findings name only the file, the line and
 the rule; the matching value is never printed (F110-A1).
 
 When it fails, remove the key from the change. If the key was ever real,

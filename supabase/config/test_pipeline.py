@@ -198,7 +198,17 @@ def test_a1_scanner_catches_a_value_on_every_secret_setting_name():
     settings = [name for name in environments()["server_only_names"] if not name.endswith("_URL")]
     assert {"CRON_SECRET", "UFA_ENGINE_SECRET", "SUPABASE_JWT_SECRET"} <= set(settings)
     for name in [*settings, "secret", "token"]:
-        for line in (f"{name}={value}", f"{name}: '{value}'", f'"{name}": "{value}"'):
+        for line in (
+            f"{name}={value}",
+            f"{name}: '{value}'",
+            f'"{name}": "{value}"',
+            f"const {name} = `{value}`;",
+            f"const {name}: string = '{value}';",
+            f"let {name}: string | undefined = `{value}`;",
+            f"const key = process.env.{name} ?? '{value}';",
+            f"const key = process.env.{name}?.trim() || '{value}';",
+            f"const a = token ?? '{'a' * 32}'; const {name} = '{value}';",
+        ):
             findings = secret_search.scan_added_lines(f"+++ b/notes.txt\n@@ -0,0 +1,1 @@\n+{line}\n")
             assert findings == [("notes.txt", 1, "long-value-for-key-name")], (name, line[: len(name) + 4])
 
@@ -208,11 +218,14 @@ def test_a1_scanner_passes_clean_added_lines():
         "diff --git a/notes.txt b/notes.txt\n"
         "--- a/notes.txt\n"
         "+++ b/notes.txt\n"
-        "@@ -1,1 +1,4 @@\n"
+        "@@ -1,1 +1,7 @@\n"
         "-old line\n"
         "+SUPABASE_SERVICE_ROLE_KEY =\n"
         "+LIVE_SUPABASE_DB_URL: ${{ secrets.LIVE_SUPABASE_DB_URL }}\n"
         "+const name = 'stand-in-role';\n"
+        "+const CRON_SECRET: string = process.env.CRON_SECRET ?? '';\n"
+        "+const token = `${prefix}-${process.env.UFA_ENGINE_SECRET || 'stand-in'}`;\n"
+        f"+open(token ?? '', '{'a1b2c3d4' * 4}');\n"
         "+the settings names are listed in the config file\n"
     )
     assert secret_search.scan_added_lines(diff) == []

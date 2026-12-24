@@ -128,7 +128,12 @@ RULES: tuple[Rule, ...] = (
             r"(?i)\b[A-Za-z0-9_.-]*"
             r"(?:api[_-]?key|apikey|secret|token|private[_-]?key|"
             r"service[_-]?role[_-]?key|password|passwd)"
-            r"[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9+/=_-]{32,})[\"']?"
+            r"[A-Za-z0-9_.-]*(?:"
+            r"[\"'`]?\s*[:=]\s*[\"'`]?"
+            # TypeScript: a type before the value, or the value as a ?? or || fallback.
+            r"|[?!]?\s*:(?:[\w\s.|&\[\]]|<[^<>=;]*>)+=\s*[\"'`]"
+            r"|[^;,]{0,120}?(?:\?\?|\|\|)=?\s*[\"'`]"
+            r")([A-Za-z0-9+/=_-]{32,})[\"'`]?"
         ),
         _looks_like_a_value,
     ),
@@ -170,8 +175,7 @@ def scan_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
             text = raw[1:]
             if current is not None:
                 for rule in RULES:
-                    found = rule.pattern.search(text)
-                    if found is not None and (rule.valid is None or rule.valid(found)):
+                    if any(rule.valid is None or rule.valid(found) for found in rule.pattern.finditer(text)):
                         findings.append((current, new_line, rule.name))
             new_line += 1
         elif raw.startswith(" "):
