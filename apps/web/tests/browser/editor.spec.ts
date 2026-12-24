@@ -13,13 +13,19 @@ const PAGE_REF = 'run_demo:solo:A';
 const ADDRESS = `/p/run_demo/${encodeURIComponent(PAGE_REF)}?revision=1`;
 const HEADING = '<h1>Bake at home</h1>';
 const SECTION = `<section>${HEADING}<p><a href="#order">See the order form</a></p></section>`;
-const HTML = `<!doctype html><html><head><title>Bakery</title></head><body>${SECTION}<div style="height:3000px"></div><form id="order" action="https://collect.example.test/lead"><input name="email" type="email" required><button>Send it</button></form><button type="button" onclick="this.textContent='Pressed'">Press me</button><a href="/pages">Another page</a></body></html>`;
+const SECOND_HEADING = '<h2 style="margin:0">Fresh bread every single day</h2>';
+const SECOND = `<section style="text-align:center">${SECOND_HEADING}</section>`;
+const HTML = `<!doctype html><html><head><title>Bakery</title></head><body>${SECTION}${SECOND}<div style="height:3000px"></div><form id="order" action="https://collect.example.test/lead"><input name="email" type="email" required><button>Send it</button></form><button type="button" onclick="this.textContent='Pressed'">Press me</button><a href="/pages">Another page</a></body></html>`;
 
 const at = HTML.indexOf(SECTION);
 const headingAt = at + '<section>'.length;
+const secondAt = HTML.indexOf(SECOND);
+const secondHeadingAt = HTML.indexOf(SECOND_HEADING);
 const BLOCKS = [
   { block_id: 'block_section_1', kind: 'section', parent_id: null, start: at, end: at + SECTION.length },
   { block_id: 'block_heading_1', kind: 'heading', parent_id: 'block_section_1', start: headingAt, end: headingAt + HEADING.length },
+  { block_id: 'block_section_2', kind: 'section', parent_id: null, start: secondAt, end: secondAt + SECOND.length },
+  { block_id: 'block_heading_2', kind: 'heading', parent_id: 'block_section_2', start: secondHeadingAt, end: secondHeadingAt + SECOND_HEADING.length },
 ];
 
 test.use({ actionTimeout: 15_000 });
@@ -140,6 +146,59 @@ test('F81: hover, click, Escape, the keyboard and the 390 screen select and chan
     }
     await words.focus();
   }
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('F82: New section shows on hover on the line between two sections, covers no words, and lets every other press through', async ({ page, baseURL }) => {
+  test.setTimeout(180_000);
+  const { frame, commands } = await openEditor(page, new URL(baseURL!).origin);
+  const buttons = page.locator('.fs-blocks-gap-btn');
+  const between = page.getByRole('button', { name: 'New section between section 1 and section 2 of 2' });
+  const words = frame.locator('[data-fs-run-start]');
+  await expect(words.first()).toHaveAttribute('tabindex', '0');
+  const under = (x: number, y: number) => page.evaluate(([left, top]) => document.elementFromPoint(left, top)?.localName, [x, y]);
+  const boxOf = async (target: ReturnType<Page['locator']>) => (await target.boundingBox())!;
+
+  // Nothing is chosen and the pointer is on words: no button is seen and the words take the press.
+  for (const heading of [frame.locator('h1'), frame.locator('h2')]) {
+    await heading.locator('span').hover();
+    const box = await boxOf(heading.locator('span'));
+    expect(await under(box.x + box.width / 2, box.y + box.height / 2)).toBe('iframe');
+    for (const button of await buttons.all()) await expect(button).toHaveCSS('opacity', '0');
+  }
+
+  const first = await boxOf(frame.locator('section').first());
+  const second = await boxOf(frame.locator('section').last());
+  const line = (first.y + first.height + second.y) / 2;
+  await page.mouse.move(first.x + 300, line);
+  await expect(between).toHaveCSS('opacity', '1');
+  const shown = await boxOf(between);
+  expect(Math.abs(shown.y + shown.height / 2 - line)).toBeLessThanOrEqual(2);
+  for (const run of await words.all()) {
+    const box = await boxOf(run);
+    const apart = box.x + box.width <= shown.x || box.x >= shown.x + shown.width || box.y + box.height <= shown.y || box.y >= shown.y + shown.height;
+    expect(apart, `the button covers no words: ${await run.textContent()}`).toBe(true);
+  }
+
+  // The pointer goes along the line onto the button, which stays and opens its menu.
+  await page.mouse.move(shown.x + shown.width / 2, line, { steps: 10 });
+  await page.waitForTimeout(500); // time for the page to say that the pointer left it
+  await expect(between).toHaveCSS('opacity', '1');
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.getByRole('menuitem', { name: 'Ask the agent to write one here' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await frame.locator('h1 span').click();
+  await expect(page.locator('.fs81-textbar')).toBeVisible();
+  for (const button of await buttons.all()) await expect(button).toHaveCSS('opacity', '0');
+  expect(commands).toEqual([]);
+
+  // On a phone there is no hover: nothing lies over the words until a section is chosen.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 800 });
+  for (const button of await buttons.all()) await expect(button).toHaveCSS('opacity', '0');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 

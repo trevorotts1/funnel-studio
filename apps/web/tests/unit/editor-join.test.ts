@@ -304,6 +304,7 @@ test('F80-A5: a page the engine placed but never made opens on Convert & Flow, w
   const placed = {
     kind: 'destination',
     run_id: RUN,
+    location_id: 'loc 1',
     pages: [{ page_key: 'solo', address: 'https://pages.example.test/solo', versions: [{ version: 'A', page_id: 'pg_1' }] }],
   };
   const made = { kind: 'page_revision', record_id: PAGE, run_id: RUN, body: { page_key: 'solo' } };
@@ -319,8 +320,16 @@ test('F80-A5: a page the engine placed but never made opens on Convert & Flow, w
     );
   await open([placed], async ({ find }) => {
     const action = find((entry) => attr(entry, 'data-convert-and-flow-action') === 'true');
-    assert.equal(attr(action, 'href'), 'https://pages.example.test/solo');
+    assert.equal(attr(action, 'href'), 'https://app.convertandflow.com/v2/location/loc%201/page-builder/pg_1');
+    assert.equal(action?.textContent, 'Open in Convert & Flow');
     assert.equal(find((entry) => ['iframe', 'button'].includes(entry.localName)), undefined);
+  });
+  // Convert & Flow has given the page no id yet: the button opens its web address and says so.
+  const noId = { ...placed, pages: [{ ...placed.pages[0], versions: [{ version: 'A', page_id: null }] }] };
+  await open([noId], async ({ container, find }) => {
+    const button = find((entry) => attr(entry, 'href') === 'https://pages.example.test/solo');
+    assert.equal(button?.textContent, "Open the page's web address");
+    assert.ok(!container.textContent.includes('Open in Convert & Flow'));
   });
   await open([placed, made], async ({ find }) => {
     assert.ok(find((entry) => entry.localName === 'iframe'), 'a page made here opens in the editor');

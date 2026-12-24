@@ -408,12 +408,14 @@ test('F80-A5: a page with no stored source shows its picture and the Convert & F
   assert.ok(!markup.includes('data-editor="page-settings"'));
   assert.ok(!/contenteditable/i.test(markup));
 
-  // The same with only a plain address: the action falls back to it.
+  // The same with only a plain address: the button opens it and does not say Convert & Flow.
   const fallback = renderEditor({
     page_info: { name: 'Old page', address: 'https://www.example.com/old', has_source: false },
   });
   assert.ok(fallback.includes('href="https://www.example.com/old"'));
-  assert.ok(fallback.includes('Open in Convert &amp; Flow'));
+  assert.ok(fallback.includes('Open the page&#x27;s web address'));
+  assert.ok(!fallback.includes('Open in Convert &amp; Flow'));
+  assert.ok(!fallback.includes('data-convert-and-flow-action'));
   assert.ok(fallback.includes('No picture is stored for this page.'));
 
   // Unsafe picture or action addresses are never drawn.

@@ -33,6 +33,7 @@ export const MESSAGE_PICK_MODE = 'fs81-pick-mode';
 export const MESSAGE_PICKED = 'fs81-picked';
 export const MESSAGE_PICK_CANCELLED = 'fs81-pick-cancelled';
 export const MESSAGE_CANCEL_EDIT = 'fs81-cancel-edit';
+export const MESSAGE_SECTION_LINE = 'fs81-section-line';
 
 // The kinds whose words can be typed into (F68's text kinds) and the ones
 // where Enter finishes the change instead of adding a line.
@@ -107,6 +108,22 @@ export function parseSelectionMessage(data: unknown, map: BlockMap): SelectionRe
     block_id: block.block_id,
     kind: block.kind,
     label: blockLabel(block.kind),
+  };
+}
+
+export type SectionLineSide = 'center' | 'right' | 'left';
+export type SectionLine = { after: string | null; before: string | null; top: number; side: SectionLineSide };
+
+// The line between two sections the pointer is on: null when it left, undefined when the message is another one.
+export function parseSectionLineMessage(data: unknown, channel: string): SectionLine | null | undefined {
+  if (!isRecord(data) || data.channel !== channel || data.type !== MESSAGE_SECTION_LINE) return undefined;
+  const { after, before, top, side } = data;
+  if (typeof top !== 'number' || !Number.isFinite(top)) return null;
+  return {
+    after: typeof after === 'string' ? after : null,
+    before: typeof before === 'string' ? before : null,
+    top,
+    side: side === 'right' || side === 'left' ? side : 'center',
   };
 }
 
@@ -490,6 +507,7 @@ export function selectionScriptBody(options: SelectionScriptOptions): string {
   var editing = null;
   var pending = {};
   var lastHoverId = null;
+  var lastLine = '';
   var outlineEl = null;
   var labelEl = null;
 
@@ -611,8 +629,46 @@ export function selectionScriptBody(options: SelectionScriptOptions): string {
     if (tell !== false) report('fs81-select', el);
   }
 
+  // The line between two sections under the pointer, and a place on it where New section covers no words.
+  function sectionLine(y) {
+    var near = 10, half = 14, wide = 140;
+    var found = document.querySelectorAll('[data-fs-block-kind="section"]');
+    var sections = [];
+    for (var i = 0; i < found.length; i += 1) {
+      var box = found[i].getBoundingClientRect();
+      if (box.height > 0 && !found[i].parentElement.closest('[data-fs-block-kind="section"]')) sections.push({ id: blockId(found[i]), box: box });
+    }
+    for (var at = 0; sections.length > 0 && at <= sections.length; at += 1) {
+      var above = sections[at - 1], below = sections[at];
+      var top = above && below ? (above.box.bottom + below.box.top) / 2 : above ? above.box.bottom : below.box.top;
+      if (Math.abs(y - top) > near) continue;
+      top = Math.max(half, Math.min(top, window.innerHeight - half));
+      var width = document.documentElement.clientWidth;
+      var places = { center: (width - wide) / 2, right: width - wide, left: 0 };
+      var words = document.querySelectorAll('[data-fs-run-start]');
+      for (var side in places) {
+        var free = true;
+        for (var w = 0; free && w < words.length; w += 1) {
+          var run = words[w].getBoundingClientRect();
+          free = run.bottom <= top - half || run.top >= top + half || run.right <= places[side] || run.left >= places[side] + wide;
+        }
+        if (free) return { type: ${JSON.stringify(MESSAGE_SECTION_LINE)}, after: above ? above.id : null, before: below ? below.id : null, top: top, side: side };
+      }
+    }
+    return null;
+  }
+
+  function tellLine(line) {
+    var key = line ? JSON.stringify([line.after, line.before, line.top, line.side]) : '';
+    if (key === lastLine) return;
+    lastLine = key;
+    post(line || { type: ${JSON.stringify(MESSAGE_SECTION_LINE)} });
+  }
+
   function onPointer(event) {
-    if (!active || pickMode || editing) return;
+    if (!active) return;
+    tellLine(pickMode || editing ? null : sectionLine(event.clientY));
+    if (pickMode || editing) return;
     var el = blockEl(event.target);
     if (el) {
       if (el !== hoverEl) { hoverEl = el; refresh(); }
@@ -627,7 +683,8 @@ export function selectionScriptBody(options: SelectionScriptOptions): string {
     }
   }
 
-  function onLeave() {
+  function onLeave(event) {
+    if (active && !event.relatedTarget) tellLine(null); // out of the page, perhaps onto the button itself
     if (!active || editing) return;
     hoverEl = null;
     lastHoverId = null;

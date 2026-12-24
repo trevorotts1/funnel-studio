@@ -37,12 +37,20 @@ export function storedPage(records: readonly EngineRecord[], pageRef: string): S
     .filter((hex): hex is string => Boolean(hex))
     .map((hex) => `#${hex.length === 3 ? [...hex].map((digit) => digit + digit).join('') : hex}`);
 
+  // The page's own place in Convert & Flow, as Skill 6 opens it (engine adapters/skill06/module.py, _builder_url).
+  const location = word(place?.location_id);
+  const pageId = word(placedVersion?.page_id);
+
   let pageInfo: EditorPageInfo | null = null;
   if (source || current || published || placedVersion) {
     pageInfo = {
       name: word(current?.seo?.title) || word(current?.funnel_name) || pageKey,
       address: word(published?.address) || word(placed?.address) || word(current?.preview_address),
       has_source: source !== null,
+      convert_and_flow_url:
+        location && pageId
+          ? `https://app.convertandflow.com/v2/location/${encodeURIComponent(location)}/page-builder/${encodeURIComponent(pageId)}`
+          : null,
     };
   }
   return { page_info: pageInfo, brand_colours: [...new Set(colours)] };

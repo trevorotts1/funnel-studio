@@ -54,6 +54,7 @@ export const ASK_TO_PUBLISH_LABEL = 'Ask to publish';
 export const ASKING_LABEL = 'Asking...';
 export const NEEDS_YES_LINE = 'changed, needs your yes';
 export const OPEN_IN_CONVERT_AND_FLOW_LABEL = 'Open in Convert & Flow';
+export const OPEN_WEB_ADDRESS_LABEL = "Open the page's web address";
 export const NO_CHECKS_LINE = 'No stored checks for this revision.';
 export const PAGE_LOAD_FAILED_TITLE = 'This page could not be loaded';
 
