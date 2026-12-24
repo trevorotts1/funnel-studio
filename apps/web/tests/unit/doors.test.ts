@@ -785,6 +785,7 @@ test('F122-A4: with the company app off its paired box is refused and nothing is
   });
   assert.equal(moved.res.status, 200);
   assert.equal((await callA(h, { ...read, request_key: 'req_off_pull', door: 'schedule' })).res.status, 200);
+  assert.equal((await callA(h, { ...read, request_key: 'req_off_may_move', door: 'chat', run_id: 'move-check' })).res.status, 200);
 
   // The same words with the same key work once the app is on.
   h.boxes.companies.find((row) => row.company_id === COMPANY_A)!.app_on = true;

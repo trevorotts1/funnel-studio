@@ -1532,9 +1532,11 @@ async function authoriseDoorRequest(
   }
   const call = parsed.data;
   // Campaigns move in before the app is turned on and out after it is turned off (Design 7), and
-  // Command Center's own event pull (the schedule door) only reads what is already stored.
+  // Command Center's own event pull (the schedule door) only reads what is already stored. Before the box locks
+  // anything, Command Center asks whether the move may start: a read of the campaign named move-check, which holds nothing.
   const worksWhileOff =
-    call.call === 'transfer_campaign' || (call.call === 'read_events' && call.door === 'schedule');
+    call.call === 'transfer_campaign' ||
+    (call.call === 'read_events' && (call.door === 'schedule' || call.run_id === 'move-check'));
   if (!worksWhileOff && (await deps.boxes.getCompanyRecord(box.company_id))?.app_on !== true) {
     return {
       ok: false,
