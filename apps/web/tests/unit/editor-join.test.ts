@@ -14,7 +14,6 @@ import { quizMapFromDraft, quizStepsFromDraft, storedQuizFromRows } from '../../
 import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
 import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
 import QuizPage from '../../src/app/q/[quiz]/page';
-import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
 import * as openApp from '../../src/components/frame/open-app';
 import { getDynamicParam } from 'next/dist/shared/lib/router/utils/get-dynamic-param';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';

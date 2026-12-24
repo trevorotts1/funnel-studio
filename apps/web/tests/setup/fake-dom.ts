@@ -32,10 +32,12 @@ function makeFakeStyle(): Record<string, unknown> {
   return style;
 }
 
-// Only what the app asks for: #id, [name], [name="value"] and :not([name]), with a space for "inside".
+// Only what the app asks for: a tag name, #id, [name], [name="value"] and :not([name]), with a space for "inside".
 function matchesPart(node: FakeNode, part: string): boolean {
   if (!(node instanceof FakeElement)) return false;
-  const rest = part.replace(/#([\w-]+)|:not\(\[([\w-]+)\]\)|\[([\w-]+)(?:="([^"]*)")?\]/g, (_all, id, not, name, value) => {
+  const tag = /^[a-z]+/.exec(part)?.[0];
+  if (tag && node.nodeName.toLowerCase() !== tag) return false;
+  const rest = part.slice(tag?.length ?? 0).replace(/#([\w-]+)|:not\(\[([\w-]+)\]\)|\[([\w-]+)(?:="([^"]*)")?\]/g, (_all, id, not, name, value) => {
     const ok = id ? node.id === id : not ? !node.hasAttribute(not) : value === undefined ? node.hasAttribute(name) : node.getAttribute(name) === value;
     return ok ? '' : '!';
   });
@@ -158,7 +160,7 @@ export class FakeNode {
   }
 
   closest(selector: string): FakeNode | null {
-    if (matchesPart(this, selector)) return this;
+    if (selector.split(', ').some((part) => matchesPart(this, part))) return this;
     return this.parentNode?.closest(selector) ?? null;
   }
 
