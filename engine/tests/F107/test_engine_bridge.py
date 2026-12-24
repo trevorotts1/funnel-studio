@@ -8,7 +8,9 @@ when the pack happens to be importable.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,7 +29,7 @@ from engine.host.approvals import (  # noqa: E402
     SupabaseApprovalStore,
     cloud_approvals_module,
 )
-from engine.host.approvals.bridge import StoredPublishPages  # noqa: E402
+from engine.host.approvals.bridge import StoredPublishPages, _split  # noqa: E402
 from engine.host.approvals.records import approval_display  # noqa: E402
 from engine.host.conductor import Conductor, MemoryTurnStateStore  # noqa: E402
 from engine.host.store_conn import CloudStoreHost  # noqa: E402
@@ -194,6 +196,37 @@ class StoredPublishPagesTests(unittest.TestCase):
         self.assertEqual(version["wide_picture_ref"], f"{page}:r3:live_desktop")
         self.assertEqual(version["measured_checks"], checks)
         self.assertEqual(shown([])["wide_picture_ref"], f"{page}:r3:desktop")
+
+
+class TheSplitAfterTheRealFinishCode(unittest.TestCase):
+    """F107-A4: finish_records.json holds what the pack's own split and finish code leave in the store after each
+    ending (finish_records.py runs that code). The same file is read in apps/web/tests/unit/approvals.test.ts."""
+    HERE = Path(__file__).resolve().parent
+    KEPT = json.loads((HERE / "finish_records.json").read_text(encoding="utf-8"))
+    ENGINE_SOURCE = os.environ.get("UFA_ENGINE_SOURCE")
+    READS = {
+        "running": "Running now: version A gets 50 percent, version B gets 50 percent",
+        "stopped": None,
+        "not settled": "Not settled: a finish of this test was begun and is not confirmed, so the split may be running "
+                       "or stopped; read the live page",
+    }
+
+    def test_every_ending_of_a_finish_reads_as_running_stopped_or_not_settled(self):
+        kept = self.KEPT
+        self.assertEqual({case["reads"] for case in kept["cases"]}, set(self.READS))
+        for case in kept["cases"]:
+            with self.subTest(case["name"]):
+                store = FakeStudioStore([{**row["record"], "kind": row["kind"]} for row in case["records"]])
+                split = _split(store, kept["company_id"], kept["location_id"], kept["run_id"], kept["page_key"])
+                self.assertEqual(split, self.READS[case["reads"]])
+
+    @unittest.skipUnless(ENGINE_SOURCE, "needs the engine's own source and tests (UFA_ENGINE_SOURCE)")
+    def test_the_kept_records_are_what_the_real_finish_code_writes(self):
+        made = subprocess.run(
+            [sys.executable, str(self.HERE / "finish_records.py"), self.ENGINE_SOURCE, self.KEPT["engine_commit"]],
+            capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(made.returncode, 0, made.stderr[-2000:])
+        self.assertEqual(json.loads(made.stdout), self.KEPT)
 
 
 class FakeApprovalError(Exception):

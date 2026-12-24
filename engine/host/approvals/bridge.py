@@ -233,11 +233,19 @@ def _picture(pictures: Any, view: str, kept_ref: str) -> Optional[str]:
     return _first(refs, lambda ref: isinstance(ref, str) and ID_RE.match(ref))
 
 
+# A finish that was begun and never confirmed: sent with no answer yet, no answer at all, or handed to the owner to do by hand.
+FINISH_NOT_CONFIRMED = ("stopping", "unknown", "operator_required")
+SPLIT_NOT_SETTLED = ("Not settled: a finish of this test was begun and is not confirmed, so the split may be running "
+                     "or stopped; read the live page")
+
+
 def _split(store: Any, company_id: str, location_id: str, run_id: str, page_key: str) -> Optional[str]:
     """The split of one page, from its one open test (`storedSplit` in apps/web/src/lib/approvals.ts).
 
     A verified or restored test, or a stopped split, is over; a test closed to analysis still splits
-    visitors until split.finish stops it."""
+    visitors until a finish stops it, and a finish Skill 6 refused leaves it running. An unresolved test,
+    or a finish that is not confirmed (the pack's ufa/experiments/finish writes `test_finish`, never
+    `split_finish`), is neither: nobody knows until the live page is read."""
     def stored(kind: str) -> List[Dict[str, Any]]:
         return [record for record in store.find(company_id, kind, run_id=run_id) if record.get("location_id") == location_id]
 
@@ -252,6 +260,8 @@ def _split(store: Any, company_id: str, location_id: str, run_id: str, page_key:
 
     if body("split_finish").get("stopped") is True:
         return None
+    if tests[-1]["state"] == "unresolved" or body("test_finish").get("state") in FINISH_NOT_CONFIRMED:
+        return SPLIT_NOT_SETTLED
     shares = body("split_run")
     if "control_traffic" in shares and "variant_traffic" in shares:
         return (f"Running now: version A gets {shares['control_traffic']} percent, "

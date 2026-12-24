@@ -158,8 +158,14 @@ export class MemoryPublishRecordSource implements PublishRecordSource {
 // and publish records, and Skill 71's page revisions (look and pictures).
 const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision', 'page_checks']);
 
-// The page's test and its split, as the engine keeps them (ufa/experiments/native_split).
-const SPLIT_KINDS = ['experiment', 'split_run', 'split_finish'];
+// The page's test and its split, as the engine keeps them: ufa/experiments/native_split, and the finish of
+// ufa/experiments/finish, which writes `test_finish` and never `split_finish`.
+const SPLIT_KINDS = ['experiment', 'split_run', 'split_finish', 'test_finish'];
+
+// A finish that was begun and never confirmed: sent with no answer yet, no answer at all, or handed to the owner to do by hand.
+const FINISH_NOT_CONFIRMED = ['stopping', 'unknown', 'operator_required'];
+const SPLIT_NOT_SETTLED =
+  'Not settled: a finish of this test was begun and is not confirmed, so the split may be running or stopped; read the live page';
 
 // Where each page of the campaign lives (ufa/core/contracts/schemas/destination.json): its pages hold their own address.
 const DESTINATION_KIND = 'destination';
@@ -233,7 +239,8 @@ function storedLiveAddress(rows: readonly unknown[], locationId: string, runId: 
 }
 
 // The split of one page, from its one open test. A verified or restored test, or a stopped split, is over;
-// a test closed to analysis still splits visitors until split.finish stops it.
+// a test closed to analysis still splits visitors until a finish stops it, and a finish Skill 6 refused leaves it running.
+// An unresolved test, or a finish that is not confirmed, is neither: nobody knows until the live page is read.
 function storedSplit(rows: readonly unknown[], locationId: string, runId: string, pageKey: string): string | null {
   const latest = latestRecords(rows, SPLIT_KINDS, locationId, runId);
   const open = [...latest]
@@ -248,6 +255,9 @@ function storedSplit(rows: readonly unknown[], locationId: string, runId: string
     return isObject(body) ? body : {};
   };
   if (bodyOf('split_finish').stopped === true) return null;
+  if (open.state === 'unresolved' || FINISH_NOT_CONFIRMED.includes(String(bodyOf('test_finish').state))) {
+    return SPLIT_NOT_SETTLED;
+  }
   const { control_traffic: a, variant_traffic: b } = bodyOf('split_run');
   if (typeof a === 'number' && typeof b === 'number') {
     return `Running now: version A gets ${a} percent, version B gets ${b} percent`;

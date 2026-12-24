@@ -1396,6 +1396,37 @@ test('F107-A4: a publish approval shows the split the engine stored for that pag
   }
 });
 
+// engine/tests/F107/finish_records.json holds what the engine's own split and finish code leave in its store after
+// each ending; engine/tests/F107/finish_records.py runs that code to write it. Nothing in it is typed by hand.
+test('F107-A4: after every ending of the real finish code the split reads as running, stopped or not settled', async () => {
+  const kept = JSON.parse(readFileSync(join(repoRoot, 'engine/tests/F107/finish_records.json'), 'utf8')) as {
+    company_id: string; location_id: string; run_id: string;
+    cases: Array<{ name: string; reads: string; records: Array<{ kind: string; record: Record<string, any> }> }>;
+  };
+  const reads: Record<string, string | null> = {
+    running: 'Running now: version A gets 50 percent, version B gets 50 percent',
+    stopped: null,
+    'not settled':
+      'Not settled: a finish of this test was begun and is not confirmed, so the split may be running or stopped; read the live page',
+  };
+  assert.deepEqual(new Set(kept.cases.map((entry) => entry.reads)), new Set(Object.keys(reads)));
+  // The page itself is this file's own stored page, put in the company, location and campaign of the engine's records.
+  const page = JSON.parse(
+    JSON.stringify(publicationRows())
+      .replaceAll(COMPANY_A, kept.company_id).replaceAll(LOCATION, kept.location_id).replaceAll(RUN, kept.run_id),
+  ) as Array<Record<string, unknown>>;
+  for (const entry of kept.cases) {
+    const rows = entry.records.map(({ kind, record }, index) => ({
+      client_id: record.client_id, kind, record_id: record.record_id ?? record.experiment_id,
+      revision: record.revision, seq: 100 + index, run_id: record.run_id, text: JSON.stringify(record),
+    }));
+    const fake = makeFakeSupabase({ records: [...page, ...rows] });
+    const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
+    const pages = await source.loadPublishPages(kept.company_id, kept.location_id, kept.run_id);
+    assert.deepEqual(pages.map((shown) => [shown.page_id, shown.split]), [[`${kept.run_id}:solo`, reads[entry.reads]]], entry.name);
+  }
+});
+
 test('F107-A4: a publish approval shows the live address or says it is not known, never the draft preview link', async () => {
   const live = 'https://www.example.com/solo';
   const drafts = publicationRows().filter((row) => row.kind !== 'destination');

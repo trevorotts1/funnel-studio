@@ -1,0 +1,2145 @@
+{
+ "cases": [
+  {
+   "name": "split.start started the even split",
+   "reads": "running",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "collecting",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "approval_id": "approval-1",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "proof": {
+        "blocks": [
+         {
+          "bytes": 1200,
+          "name": "solo-b01",
+          "place": 1,
+          "sha256": "f8f02c2fa52c8b617f08b2231b57e47bf1f7145b069105e6c1bea081a5c1fced"
+         }
+        ],
+        "split_receipt": "runs/run-a/split/start.json",
+        "variant_receipt": "runs/run-a/split/create.json"
+       },
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-22T14:30:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "split.finish stopped the split",
+   "reads": "stopped",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": null,
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-22T14:30:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_finish",
+     "record": {
+      "body": {
+       "experiment_id": "experiment-1",
+       "kept": "B",
+       "loser_stored_sha256": "0bc4ff9b716b42e1fb107841a41549cdf4421f7d6ee927c454dd5284020d974a",
+       "page_id": "page-2",
+       "stopped": true,
+       "stopped_at": "2026-12-22T14:30:00Z"
+      },
+      "client_id": "client-a",
+      "kind": "split_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "split.finish gave the by-hand step and stored nothing",
+   "reads": "running",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": null,
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 1,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "collecting",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-22T14:30:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.end closed the test to analysis",
+   "reads": "running",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote stopped the split and verified the page",
+   "reads": "stopped",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": {
+       "client_id": "client-a",
+       "cutoff": "2026-12-22T14:00:00Z",
+       "decided_at": "2026-12-22T14:30:00Z",
+       "decision_id": "decision-1",
+       "evidence": "runs/run-a/tests/experiment-1.json",
+       "experiment_id": "experiment-1",
+       "idea": "B0",
+       "location_id": "location-a",
+       "metric": "registration",
+       "number_verdict": {
+        "a": {
+         "outcomes": 70,
+         "rate": 0.1,
+         "visitors": 700
+        },
+        "b": {
+         "outcomes": 112,
+         "rate": 0.16,
+         "visitors": 700
+        },
+        "difference_points": 6.0,
+        "interval_points": [
+         2.5,
+         9.5
+        ],
+        "quality_ok": true,
+        "winner": "B",
+        "z": 3.34
+       },
+       "page_key": "solo",
+       "page_kind": "opt_in",
+       "reason": "The recorded verdict is recommend_b.",
+       "run_id": "run-a",
+       "schema_version": "1.0",
+       "verdict": "recommend_b",
+       "visitor_temperature": "cold",
+       "workspace_id": "workspace-a"
+      },
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 3,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "verified",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "evidence": "runs/client-a/run-a/tests/experiment-1/finish-release-1-verified.json",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": true,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "new_a_revision": 2,
+       "next_idea": "B1",
+       "operator_confirmed": false,
+       "page_key": "solo",
+       "problems": [],
+       "read_back_at": "2026-12-22T14:30:00Z",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "verified",
+       "variant_page_id": "page-2",
+       "verified": true
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 3,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: Skill 6 answered failed",
+   "reads": "running",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "child_message": "Skill 6 refused the split finish.",
+       "child_state": "failed",
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "experiment_id": "experiment-1",
+       "failure_code": "provider_refused",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "failed",
+       "variant_page_id": "page-2"
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 2,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: Skill 6 refused",
+   "reads": "running",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "child_message": "Skill 6 refused the split finish.",
+       "child_state": "refused",
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "experiment_id": "experiment-1",
+       "failure_code": "invalid_input",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "failed",
+       "variant_page_id": "page-2"
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 2,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: no approved capture, by-hand steps given and nothing stored",
+   "reads": "running",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: the worker died while the stop was being sent",
+   "reads": "not settled",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "stopping",
+       "variant_page_id": "page-2"
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: Skill 6 gave no answer",
+   "reads": "not settled",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "child_state": "unknown",
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "evidence": "runs/client-a/run-a/tests/experiment-1/finish-release-1-unknown.json",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "unknown",
+       "variant_page_id": "page-2"
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 2,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: Skill 6 handed the stop to the owner by hand",
+   "reads": "not settled",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": null,
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 2,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "closed_to_analysis",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "operator_required",
+       "steps": [
+        "Skill 6 needs the approved capture: open the split step overview, end the split keeping the chosen version, confirm, reload and send the result."
+       ],
+       "variant_page_id": "page-2"
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 2,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: the split was stopped but the page did not read back",
+   "reads": "not settled",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": {
+       "client_id": "client-a",
+       "cutoff": "2026-12-22T14:00:00Z",
+       "decided_at": "2026-12-22T14:30:00Z",
+       "decision_id": "decision-1",
+       "evidence": "runs/run-a/tests/experiment-1.json",
+       "experiment_id": "experiment-1",
+       "idea": "B0",
+       "location_id": "location-a",
+       "metric": "registration",
+       "number_verdict": {
+        "a": {
+         "outcomes": 70,
+         "rate": 0.1,
+         "visitors": 700
+        },
+        "b": {
+         "outcomes": 112,
+         "rate": 0.16,
+         "visitors": 700
+        },
+        "difference_points": 6.0,
+        "interval_points": [
+         2.5,
+         9.5
+        ],
+        "quality_ok": true,
+        "winner": "B",
+        "z": 3.34
+       },
+       "page_key": "solo",
+       "page_kind": "opt_in",
+       "reason": "The recorded verdict is recommend_b.",
+       "run_id": "run-a",
+       "schema_version": "1.0",
+       "verdict": "recommend_b",
+       "visitor_temperature": "cold",
+       "workspace_id": "workspace-a"
+      },
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "unresolved",
+      "revision": 3,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "unresolved",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "evidence": "runs/client-a/run-a/tests/experiment-1/finish-release-1-failed.json",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "problems": [
+        "The page that answered does not carry the promoted revision's code."
+       ],
+       "read_back_at": "2026-12-22T14:30:00Z",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "failed",
+       "variant_page_id": "page-2",
+       "verified": false
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 2,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: Skill 6 did not confirm the kept page",
+   "reads": "not settled",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": {
+       "client_id": "client-a",
+       "cutoff": "2026-12-22T14:00:00Z",
+       "decided_at": "2026-12-22T14:30:00Z",
+       "decision_id": "decision-1",
+       "evidence": "runs/run-a/tests/experiment-1.json",
+       "experiment_id": "experiment-1",
+       "idea": "B0",
+       "location_id": "location-a",
+       "metric": "registration",
+       "number_verdict": {
+        "a": {
+         "outcomes": 70,
+         "rate": 0.1,
+         "visitors": 700
+        },
+        "b": {
+         "outcomes": 112,
+         "rate": 0.16,
+         "visitors": 700
+        },
+        "difference_points": 6.0,
+        "interval_points": [
+         2.5,
+         9.5
+        ],
+        "quality_ok": true,
+        "winner": "B",
+        "z": 3.34
+       },
+       "page_key": "solo",
+       "page_kind": "opt_in",
+       "reason": "The recorded verdict is recommend_b.",
+       "run_id": "run-a",
+       "schema_version": "1.0",
+       "verdict": "recommend_b",
+       "visitor_temperature": "cold",
+       "workspace_id": "workspace-a"
+      },
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "unresolved",
+      "revision": 3,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "unresolved",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "evidence": "runs/client-a/run-a/tests/experiment-1/finish-release-1-failed.json",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "problems": [
+        "Skill 6 did not confirm the kept page id page-2 after stopping the split."
+       ],
+       "read_back_at": "2026-12-22T14:30:00Z",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "failed",
+       "variant_page_id": "page-2",
+       "verified": false
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 2,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: the owner's by-hand stop did not read back",
+   "reads": "not settled",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": {
+       "client_id": "client-a",
+       "cutoff": "2026-12-22T14:00:00Z",
+       "decided_at": "2026-12-22T14:30:00Z",
+       "decision_id": "decision-1",
+       "evidence": "runs/run-a/tests/experiment-1.json",
+       "experiment_id": "experiment-1",
+       "idea": "B0",
+       "location_id": "location-a",
+       "metric": "registration",
+       "number_verdict": {
+        "a": {
+         "outcomes": 70,
+         "rate": 0.1,
+         "visitors": 700
+        },
+        "b": {
+         "outcomes": 112,
+         "rate": 0.16,
+         "visitors": 700
+        },
+        "difference_points": 6.0,
+        "interval_points": [
+         2.5,
+         9.5
+        ],
+        "quality_ok": true,
+        "winner": "B",
+        "z": 3.34
+       },
+       "page_key": "solo",
+       "page_kind": "opt_in",
+       "reason": "The recorded verdict is recommend_b.",
+       "run_id": "run-a",
+       "schema_version": "1.0",
+       "verdict": "recommend_b",
+       "visitor_temperature": "cold",
+       "workspace_id": "workspace-a"
+      },
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "unresolved",
+      "revision": 3,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "unresolved",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "evidence": "runs/client-a/run-a/tests/experiment-1/finish-release-1-failed.json",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": false,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "next_idea": null,
+       "page_key": "solo",
+       "problems": [
+        "The page that answered does not carry the promoted revision's code."
+       ],
+       "read_back_at": "2026-12-22T14:30:00Z",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "failed",
+       "variant_page_id": "page-2",
+       "verified": false
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  },
+  {
+   "name": "finish.promote: no answer, then the live page settled it",
+   "reads": "stopped",
+   "records": [
+    {
+     "kind": "experiment",
+     "record": {
+      "authority": "ask_owner",
+      "baseline": {
+       "revision": 1,
+       "version": "A"
+      },
+      "baseline_rate": 0.1,
+      "challenger": {
+       "revision": 1,
+       "version": "B"
+      },
+      "client_id": "client-a",
+      "decision": {
+       "client_id": "client-a",
+       "cutoff": "2026-12-22T14:00:00Z",
+       "decided_at": "2026-12-22T14:30:00Z",
+       "decision_id": "decision-1",
+       "evidence": "runs/run-a/tests/experiment-1.json",
+       "experiment_id": "experiment-1",
+       "idea": "B0",
+       "location_id": "location-a",
+       "metric": "registration",
+       "number_verdict": {
+        "a": {
+         "outcomes": 70,
+         "rate": 0.1,
+         "visitors": 700
+        },
+        "b": {
+         "outcomes": 112,
+         "rate": 0.16,
+         "visitors": 700
+        },
+        "difference_points": 6.0,
+        "interval_points": [
+         2.5,
+         9.5
+        ],
+        "quality_ok": true,
+        "winner": "B",
+        "z": 3.34
+       },
+       "page_key": "solo",
+       "page_kind": "opt_in",
+       "reason": "The recorded verdict is recommend_b.",
+       "run_id": "run-a",
+       "schema_version": "1.0",
+       "verdict": "recommend_b",
+       "visitor_temperature": "cold",
+       "workspace_id": "workspace-a"
+      },
+      "eligible": "Everyone who opens the page for solo owners.",
+      "experiment_id": "experiment-1",
+      "frozen_evidence": null,
+      "hypothesis": "Speaking to time brings more sign-ups than speaking to money.",
+      "location_id": "location-a",
+      "new_route": "page-2",
+      "old_route": "page-1",
+      "outcome": {
+       "metric": "registration",
+       "min_gain_points": 5,
+       "window_days": 7
+      },
+      "owner": "owner-1",
+      "page_kind": "opt_in",
+      "quality": {
+       "max_loss_points": 5,
+       "metric": "attendance",
+       "min_mature_per_arm": 50,
+       "window_days": 7
+      },
+      "recovery_status": "ready",
+      "revision": 3,
+      "route": {
+       "destination_id": "destination-1",
+       "page_key": "solo"
+      },
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "spend_limit": null,
+      "state": "verified",
+      "stopping_rule": {
+       "max_enrollment_days": 42,
+       "min_days": 14,
+       "target_total": 1400
+      },
+      "undo": "Version A stays stored and goes back in.",
+      "unit": "visitor",
+      "version_b": {
+       "file": "runs/run-a/solo/version-b.json",
+       "idea": "B0",
+       "number_to_move": "registration",
+       "reason": "The second angle speaks to time, not money.",
+       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+       "unchanged": [
+        "the look",
+        "the form",
+        "every picture"
+       ]
+      },
+      "visitor_temperature": "cold",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "split_run",
+     "record": {
+      "body": {
+       "allocation": "even",
+       "control_traffic": 50,
+       "experiment_id": "experiment-1",
+       "page_ids": {
+        "A": "page-1",
+        "B": "page-2"
+       },
+       "page_key": "solo",
+       "route": {
+        "destination_id": "destination-1",
+        "page_key": "solo"
+       },
+       "source": "convert_and_flow",
+       "started_at": "2026-12-08T00:00:00Z",
+       "variant_traffic": 50
+      },
+      "client_id": "client-a",
+      "kind": "split_run",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 1,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    },
+    {
+     "kind": "test_finish",
+     "record": {
+      "body": {
+       "baseline_revision": 1,
+       "challenger_revision": 1,
+       "child_state": "unknown",
+       "control_page_id": "page-1",
+       "decision_id": "decision-1",
+       "evidence": "runs/client-a/run-a/tests/experiment-1/finish-release-1-reconciled.json",
+       "experiment_id": "experiment-1",
+       "keep": "B",
+       "kept_page_id": "page-2",
+       "ledger_written": true,
+       "loser_page_id": "page-1",
+       "loser_sha256": "bfb2838070a8bd9527746ca24b21f568a89837b18d3fa4940971f24c3c409996",
+       "new_a_revision": 2,
+       "next_idea": "B1",
+       "operator_confirmed": false,
+       "page_key": "solo",
+       "problems": [],
+       "read_back_at": "2026-12-22T14:30:00Z",
+       "release_id": "release-1",
+       "started_at": "2026-12-22T14:30:00Z",
+       "state": "verified",
+       "variant_page_id": "page-2",
+       "verified": true
+      },
+      "client_id": "client-a",
+      "kind": "test_finish",
+      "location_id": "location-a",
+      "record_id": "run-a:experiment-1",
+      "revision": 4,
+      "run_id": "run-a",
+      "schema_version": "1.0",
+      "workspace_id": "workspace-a"
+     }
+    }
+   ]
+  }
+ ],
+ "company_id": "client-a",
+ "engine_commit": "fc6d6db2a282fd2f9a46576b6b84785ecf67a72b",
+ "location_id": "location-a",
+ "page_key": "solo",
+ "run_id": "run-a"
+}
