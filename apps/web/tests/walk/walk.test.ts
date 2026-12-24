@@ -45,7 +45,7 @@ const install = (version: 'A' | 'B') => ({
     page_key: 'solo', version, revision: 1, funnel_id: campaign.funnel, funnel_name: campaign.funnel ? null : 'Bread class', page_id: null,
     page_name: `Bread class ${version}`, path: `/bread-class-${version.toLowerCase()}`, chooser_file: null,
     seo: {
-      title: 'The evening bread class', description: 'Bake your own bread in one evening.', keywords: ['bread class', 'evening class'],
+      title: 'The evening bread class', description: 'Bake your own bread in one evening.', keywords: ['eyebrow words', 'headline words', 'section 1'],
       author: 'Walk Bakery', canonical: `https://www.example.com/bread-class-${version.toLowerCase()}`,
     },
   },

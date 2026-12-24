@@ -175,6 +175,10 @@ def sanitize_reason(text: str, environ: Dict[str, str]) -> str:
     """One plain line of at most 300 characters with every secret value hidden."""
     lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
     line = lines[-1] if lines else ""
+    try:
+        line = str(json.loads(line)["message"])  # the engine's own answer: its plain sentence, not the first part of its record
+    except (ValueError, TypeError, KeyError):
+        pass
     for value in secret_values(environ):
         line = line.replace(value, "[hidden]")
     line = re.sub(r"\s+", " ", line).strip()
