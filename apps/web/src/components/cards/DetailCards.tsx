@@ -5,7 +5,6 @@ import {
   HISTORY_BY_WORDS,
   MEASURE_WORDS,
   VERSION_TAG_WORDS,
-  fileHrefOr,
   notBroughtWords,
   periodWords,
   timeWords,
@@ -54,14 +53,13 @@ export function StoppedBody({ payload }: { payload: StoppedPayload }) {
 }
 
 export function DesignBody({ payload, fileHref }: { payload: DesignPayload; fileHref?: FileHref }) {
-  const hrefFor = fileHrefOr(fileHref);
   const notBrought = notBroughtWords(payload.not_brought);
   return (
     <div className="flex flex-col gap-2" data-design-card="true">
-      <img
-        src={hrefFor(payload.picture_ref)}
+      <StoredPicture
+        pictureRef={payload.picture_ref}
+        fileHref={fileHref}
         alt={`Imported design frame ${payload.frame_id}`}
-        data-picture-ref={payload.picture_ref}
         className="block max-h-[200px] w-full rounded-[4px] border border-[color:var(--fs-line)] object-contain"
       />
       <p className="m-0 text-[11px] text-[color:var(--fs-ink-muted)]">
@@ -222,7 +220,6 @@ export function TileRequestBody({ payload }: { payload: TileRequestPayload }) {
 }
 
 export function QuizStepsBody({ payload, fileHref }: { payload: QuizStepsPayload; fileHref?: FileHref }) {
-  const hrefFor = fileHrefOr(fileHref);
   return (
     <div className="flex flex-col gap-2" data-quiz-steps-card="true">
       <p className="m-0 text-[13px] font-semibold text-[color:var(--fs-ink)]">
@@ -230,10 +227,10 @@ export function QuizStepsBody({ payload, fileHref }: { payload: QuizStepsPayload
       </p>
       <div className="flex items-center gap-2">
         {payload.frame.preview_picture_ref ? (
-          <img
-            src={hrefFor(payload.frame.preview_picture_ref)}
+          <StoredPicture
+            pictureRef={payload.frame.preview_picture_ref}
+            fileHref={fileHref}
             alt={`${payload.frame.frame_name} preview`}
-            data-picture-ref={payload.frame.preview_picture_ref}
             className="block h-10 w-10 rounded-[4px] border border-[color:var(--fs-line)] object-cover"
           />
         ) : (
@@ -246,10 +243,10 @@ export function QuizStepsBody({ payload, fileHref }: { payload: QuizStepsPayload
           <li key={step.step_id} className="text-[13px] text-[color:var(--fs-ink)]" data-step-id={step.step_id}>
             <span className="flex flex-wrap items-center gap-2">
               {step.preview_picture_ref ? (
-                <img
-                  src={hrefFor(step.preview_picture_ref)}
+                <StoredPicture
+                  pictureRef={step.preview_picture_ref}
+                  fileHref={fileHref}
                   alt={`${step.step_name} preview`}
-                  data-picture-ref={step.preview_picture_ref}
                   className="block h-8 w-8 rounded-[4px] border border-[color:var(--fs-line)] object-cover"
                 />
               ) : (

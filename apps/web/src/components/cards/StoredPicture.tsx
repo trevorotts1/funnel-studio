@@ -6,18 +6,9 @@ import { apiFetch } from '../../lib/auth/client';
 import { defaultFileHref, type FileHref } from '../../lib/cards';
 
 // One stored picture of the signed-in company. Inside Command Center's frame the
-// session is a header, which a plain <img src> cannot send, so the picture is
-// asked for with the session and shown from memory.
-export function StoredPicture({
-  pictureRef,
-  fileHref,
-  openLarge,
-  ...img
-}: Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
-  pictureRef: string;
-  fileHref?: FileHref;
-  openLarge?: boolean;
-}) {
+// session is a header, which a plain <img src> or download link cannot send, so
+// the picture is asked for with the session and shown from memory.
+export function useStoredPicture(pictureRef: string, fileHref?: FileHref): { src: string | undefined; failed: boolean } {
   const [loaded, setLoaded] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const hosted = Boolean(fileHref);
@@ -47,12 +38,27 @@ export function StoredPicture({
     };
   }, [hosted, pictureRef]);
 
+  return { src: fileHref ? fileHref(pictureRef) : loaded ?? undefined, failed };
+}
+
+export const PICTURE_FAILED_LINE = 'The picture could not be opened.';
+
+export function StoredPicture({
+  pictureRef,
+  fileHref,
+  openLarge,
+  ...img
+}: Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
+  pictureRef: string;
+  fileHref?: FileHref;
+  openLarge?: boolean;
+}) {
+  const { src, failed } = useStoredPicture(pictureRef, fileHref);
   if (failed) {
     return img['aria-hidden'] ? null : (
-      <span className="text-[11px] text-[color:var(--fs-ink-muted)]">The picture could not be opened.</span>
+      <span className="text-[11px] text-[color:var(--fs-ink-muted)]">{PICTURE_FAILED_LINE}</span>
     );
   }
-  const src = fileHref ? fileHref(pictureRef) : loaded ?? undefined;
   const picture = <img src={src} data-picture-ref={pictureRef} {...img} />;
   return openLarge && src ? (
     <a href={src} target="_blank" rel="noreferrer" aria-label={`Open the ${img.alt} in full size`}>
