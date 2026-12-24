@@ -14,6 +14,7 @@ import {
   type EventsQuery,
   type PollTimers,
   type StepEvent,
+  type StepsPoller,
 } from '../../lib/steps';
 import { timeWords } from '../../lib/cards';
 
@@ -23,7 +24,7 @@ import { timeWords } from '../../lib/cards';
 //
 // While a step is running the part asks /api/events again every few seconds
 // with the last event point (after) and stops when no step is running; a new
-// turn (the owner sends a message) starts it again. It never invents a step:
+// turn (the owner sends a message) or a new event in the chat starts it again. It never invents a step:
 // every line is a stored step event, and a step event with no origin is shown
 // under the plain line "Done outside this chat".
 
@@ -31,6 +32,8 @@ export type ThreadStepsProps = {
   chat_id: string;
   origin_tag: string;
   turn_id: string;
+  // The last event the open chat has: when it changes, the steps are asked for again.
+  newest_event_id?: string | null;
   // Stand-in events for rendering without a network call; when given, no
   // request is made.
   events?: readonly ChatEvent[];
@@ -98,6 +101,7 @@ export function ThreadSteps({
   chat_id,
   origin_tag,
   turn_id,
+  newest_event_id = null,
   events,
   initial_after,
   poll_ms,
@@ -110,6 +114,8 @@ export function ThreadSteps({
   const [error, setError] = useState('');
   const cursorRef = useRef<string | null>(initial_after ?? null);
   const itemsRef = useRef<ChatEvent[]>(events ? [...events] : []);
+  const pollerRef = useRef<StepsPoller | null>(null);
+  const newestRef = useRef(newest_event_id);
 
   useEffect(() => {
     if (standIn) return;
@@ -133,6 +139,7 @@ export function ThreadSteps({
         const next = mergeEvents(itemsRef.current, answer.events);
         itemsRef.current = next;
         setItems(next);
+        setError('');
         setLoading(false);
       },
       onError() {
@@ -141,6 +148,7 @@ export function ThreadSteps({
         setError('The steps could not be loaded right now.');
       },
     });
+    pollerRef.current = poller;
     void poller.start(startAfter);
     return () => {
       cancelled = true;
@@ -148,6 +156,12 @@ export function ThreadSteps({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [standIn, chat_id, origin_tag, turn_id, initial_after, poll_ms, fetcher, timers]);
+
+  useEffect(() => {
+    if (newestRef.current === newest_event_id) return;
+    newestRef.current = newest_event_id;
+    void pollerRef.current?.restart();
+  }, [newest_event_id]);
 
   const sourceEvents = events ?? items;
   const summary = summarizeSteps(sourceEvents, origin_tag, turn_id);

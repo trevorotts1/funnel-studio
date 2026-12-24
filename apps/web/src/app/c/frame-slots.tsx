@@ -67,7 +67,12 @@ export function makeThreadSlots(): ThreadSlots {
       />
     ),
     steps: (props) => (
-      <ThreadSteps chat_id={props.chat_id} origin_tag={props.origin_tag} turn_id={props.turn_id} />
+      <ThreadSteps
+        chat_id={props.chat_id}
+        origin_tag={props.origin_tag}
+        turn_id={props.turn_id}
+        newest_event_id={props.newest_event_id}
+      />
     ),
     cards: (props) => <ThreadCards {...props} />,
     questionCard: (props) => <QuestionCard chat_id={props.chat_id} question_id={props.question_id} />,
