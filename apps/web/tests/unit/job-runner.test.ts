@@ -622,6 +622,20 @@ test('an approved action is carried out on the stored campaign and account', asy
   assert.deepEqual(command.principal, { kind: 'owner', id: OWNER });
 });
 
+test('a yes the engine leaves to the agent is no failed job, and any other refusal still is', async () => {
+  for (const [recovery_action, state] of [['Ask the agent to do it with this yes.', 'done'], ['Put right what is named here.', 'failed']]) {
+    const h = harness((body) =>
+      body.op === 'records'
+        ? { records: body.kinds[0] === 'campaign' ? [{ client_id: A, run_id: RUN, revision: 7, workspace_id: 'ws_1', location_id: 'loc_1' }] : [] }
+        : { state: 'refused', failure_code: 'missing_prerequisite', message: 'The yes does not say: page_key.', recovery_action });
+    const payload = { action: 'approval.run', approval_id: 'approval_1', decided_by: OWNER };
+    const job = await queue(h.jobs, 'light', 'approval_action:approval_1', payload, { run_id: RUN });
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, state);
+    assert.equal((await h.jobs.getJob(job.job_id))?.reason, 'The yes does not say: page_key.');
+  }
+});
+
 test('a heavy job starts one sandbox, saved copies off, with only its own secrets and a short address list', async () => {
   const h = harness(() => ({}));
   const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3', '-m', 'ufa.campaign.commands.run'] }, { run_id: RUN });
