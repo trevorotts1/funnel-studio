@@ -479,7 +479,14 @@ test('approvals: ask, wait, decide, and the turn that waited hears it', async ()
   sql(`begin; select public.worker_set_company('${who.companyId}');
        insert into public.turn_states (company_id, state_key, state) values ('${who.companyId}', 'chat:turn-1',
          '{"turn_id":"turn-1","done":true,"outcome":{"approval_id":"approval-1"},"steps":[]}'); commit`, 'worker');
-  const decided = await store.decide(who.companyId, 'approval-1', 'approved', { kind: 'owner', id: who.userId }, iso(), 'chat');
+  const yes = () => store.decide(who.companyId, 'approval-1', 'approved', { kind: 'owner', id: who.userId }, iso(), 'chat');
+  await assert.rejects(yes(), { code: 'no_model' }, 'nobody could write the page: the yes is not taken');
+  assert.equal((await store.get(who.companyId, 'approval-1'))?.status, 'pending');
+  await createSupabaseConnectRecordStore(mine, server).saveModelConnections(who.companyId, [{
+    connection_id: 'model-1', company_id: who.companyId, connection_name: 'My model', kind: 'provider_style', address: 'https://model.example.test/v1',
+    model: 'example-1', key_name: 'MODEL_KEY_1', chosen: true, healthy: true, last_passed_at: iso(),
+  }]);
+  const decided = await yes();
   assert.equal(decided.updated?.status, 'approved');
   assert.deepEqual(await new SupabaseApprovalTurnStates(server).decided(decided.updated!, new Date()), ['turn-1']);
   assert.equal((await store.decide(who.companyId, 'approval-1', 'changes_requested', { kind: 'owner', id: who.userId }, iso(), 'chat')).existing?.status, 'approved');
