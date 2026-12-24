@@ -1,11 +1,13 @@
 'use client';
 
 import * as React from 'react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import {
   agentParagraphsForTurn,
   eventsForTurns,
+  lastEventId,
   formatAge,
   newRequestKey,
   splitUrls,
@@ -20,6 +22,7 @@ import {
   type UndoRevisionView,
 } from './view';
 import { ThreadApprovals } from '../approvals/ThreadApprovals';
+import { PUT_IN_BOX_EVENT, putInBox, screenBox } from '../../lib/box';
 import { openAppHref } from '../frame/open-app';
 import type { ApprovalDecider, ApprovalRecord, ApprovalViewer, MessageSender } from '../../lib/cards';
 
@@ -311,6 +314,7 @@ export type ThreadPanelProps = {
   transport?: ThreadTransport | null;
   onNavigate?: (path: string) => void;
   onEditSubmit?: (turn: Turn, text: string) => Promise<void> | void;
+  onSent?: (chatId: string) => void;
   viewer?: ApprovalViewer | null;
   on_decide?: ApprovalDecider;
   on_send_message?: MessageSender;
@@ -332,6 +336,7 @@ export function ThreadPanel({
   transport = null,
   onNavigate,
   onEditSubmit,
+  onSent,
   viewer = null,
   on_decide,
   on_send_message,
@@ -417,7 +422,21 @@ export function ThreadPanel({
     }
   }
 
-  if (variant === 'docked' && folded) {
+  // Folded away, the box is not on the screen: words for it open the agent first.
+  const hidesBox = variant === 'docked' && folded;
+  useEffect(() => {
+    if (!hidesBox) return;
+    function open(event: Event) {
+      if (event.defaultPrevented || screenBox()) return;
+      flushSync(() => setFolded(false));
+      putInBox((event as CustomEvent).detail);
+      event.preventDefault();
+    }
+    window.addEventListener(PUT_IN_BOX_EVENT, open);
+    return () => window.removeEventListener(PUT_IN_BOX_EVENT, open);
+  }, [hidesBox]);
+
+  if (hidesBox) {
     return (
       <div className="fs-thread fs-thread-docked" data-variant="docked">
         <style>{THREAD_CSS}</style>
@@ -570,7 +589,7 @@ export function ThreadPanel({
                 <div className="fs-thread-answer">
                   <ReactMarkdown>{entry.text}</ReactMarkdown>
                 </div>
-                {slots.steps ? renderSlot(slots.steps, { chat_id: chatId ?? '', origin_tag: `studio:${chatId ?? ''}`, turn_id: entry.slot_turn_id }) : null}
+                {slots.steps ? renderSlot(slots.steps, { chat_id: chatId ?? '', origin_tag: `studio:${chatId ?? ''}`, turn_id: entry.slot_turn_id, newest_event_id: lastEventId(view.events) }) : null}
                 {slots.cards
                   ? renderSlot(slots.cards, {
                       chat_id: chatId ?? '',
@@ -672,6 +691,7 @@ export function ThreadPanel({
             chat_id: chatId,
             origin_tag: `studio:${chatId}`,
             turn_id: lastOwner.turn_id,
+            newest_event_id: lastEventId(view.events),
           })
         ) : null}
         {chatId && view.question_id && slots.questionCard ? (
@@ -685,6 +705,7 @@ export function ThreadPanel({
             chat_id: chatId,
             page_ref: openPageRef,
             working_mode: view.working_mode,
+            on_sent: onSent,
           })
         ) : (
           <div className="fs-thread-composer-missing" data-slot="composer">

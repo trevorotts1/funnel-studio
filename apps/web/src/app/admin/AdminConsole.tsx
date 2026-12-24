@@ -76,7 +76,7 @@ async function api(path: string, init?: RequestInit): Promise<Record<string, unk
 }
 
 function capText(value: number | null): string {
-  return value === null ? 'no cap' : String(value);
+  return value === null ? 'the default' : String(value);
 }
 
 function draftFor(company: Company): CapsDraft {

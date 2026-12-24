@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { usePathname } from 'next/navigation';
 import { ChevronDown, Plus, Send, X } from 'lucide-react';
 import {
   ATTACH_LABEL,
@@ -31,6 +32,8 @@ import {
   type WorkingMode,
 } from '../../lib/starters';
 import { apiFetch } from '../../lib/auth/client';
+import { PUT_IN_BOX_EVENT, screenBox } from '../../lib/box';
+import { chooseModelConnection, fetchConnectionReport } from '../../lib/connect';
 import { COMING_IN_BUILD } from '../../lib/nav';
 import { openAppHref } from '../frame/open-app';
 import { ToolIcon } from './ToolIcon';
@@ -51,6 +54,7 @@ export type ComposerBoxProps = {
   ad_name?: string | null;
   ad_id?: string | null;
   onRemoveAd?: () => void;
+  // Left out, the box asks for the company's own connections.
   model_connections?: readonly ModelConnection[];
   linked_tools?: LinkedTools;
   campaign_run_id?: string | null;
@@ -125,7 +129,7 @@ export function ComposerBox({
   ad_name = null,
   ad_id = null,
   onRemoveAd,
-  model_connections = [],
+  model_connections: given_connections,
   linked_tools = {},
   campaign_run_id = null,
   run_command,
@@ -151,8 +155,11 @@ export function ComposerBox({
 
   const mode = normalizeMode(working_mode);
   const linked = linkedToolKinds(linked_tools);
+  const pathname = usePathname();
+  const [loadedConnections, setLoadedConnections] = useState<readonly ModelConnection[] | null>(null);
+  const model_connections = given_connections ?? loadedConnections ?? undefined;
   const choices = modelChoices(model_connections);
-  const modelLabel = modelChipLabel(model_connections);
+  const modelLabel = model_connections ? modelChipLabel(model_connections) : 'Model';
   const connectionsReady = brainFolded();
   const linkToolsAria = linked.length === 0 ? undefined : `${LINK_TOOLS_LABEL}: ${linked.map((kind) => TOOL_LABELS[kind]).join(', ')}`;
   const linkToolsBody = linked.length === 0 ? LINK_TOOLS_LABEL : linked.map((kind) => <ToolIcon key={kind} kind={kind} />);
@@ -168,6 +175,17 @@ export function ComposerBox({
   useEffect(() => {
     requestKeyRef.current = null;
   }, [picked]);
+
+  // Asked again on another screen and when the menu opens: a model may have been chosen in Connections meanwhile.
+  function loadConnections() {
+    if (given_connections) return;
+    fetchConnectionReport().then(
+      (report) => setLoadedConnections(report.model_connections),
+      () => undefined, // the chip keeps what it knew
+    );
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(loadConnections, [given_connections, pathname]);
 
   // Another ad is another message, so a retry may not reuse the old key.
   useEffect(() => {
@@ -192,6 +210,21 @@ export function ComposerBox({
     if (value === undefined) setOwnText(next);
     onValueChange?.(next);
   }
+
+  // An idea or a setup sentence is added after words already typed, never over them.
+  useEffect(() => {
+    function take(event: Event) {
+      if (event.defaultPrevented) return;
+      // With the agent beside the screen, only the box the person sees takes the words.
+      const otherPanel = screenBox() ? '#fs-panel-agent' : '#fs-panel-screen';
+      if (textAreaRef.current?.closest(otherPanel) && document.querySelector('#fs-panel-agent')) return;
+      event.preventDefault();
+      const words = String((event as CustomEvent).detail);
+      changeText(text.trim() ? `${text}\n${words}` : words);
+    }
+    window.addEventListener(PUT_IN_BOX_EVENT, take);
+    return () => window.removeEventListener(PUT_IN_BOX_EVENT, take);
+  });
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -250,11 +283,11 @@ export function ComposerBox({
   async function handleModel(connectionId: string) {
     setOpenMenu(null);
     setNotice('');
-    if (!on_choose_model) {
-      setNotice('Choose a model in Connections.');
-      return;
-    }
     try {
+      if (!on_choose_model) {
+        setLoadedConnections((await chooseModelConnection(connectionId)).model_connections);
+        return;
+      }
       const answer = await on_choose_model(connectionId);
       const refused = refusalMessage(answer);
       if (refused) setNotice(refused);
@@ -368,7 +401,10 @@ export function ComposerBox({
                 aria-haspopup="menu"
                 aria-expanded={openMenu === 'model'}
                 aria-controls={`${baseId}-model-menu`}
-                onClick={() => setOpenMenu(openMenu === 'model' ? null : 'model')}
+                onClick={() => {
+                  if (openMenu !== 'model') loadConnections();
+                  setOpenMenu(openMenu === 'model' ? null : 'model');
+                }}
               >
                 <span className="sr-only">Model: </span>
                 <span className="fs-composer-chip-label">{modelLabel}</span>
@@ -383,7 +419,7 @@ export function ComposerBox({
                 >
                   {choices.length === 0 ? (
                     <p className="fs-composer-menu-note">
-                      {NO_MODEL_LINKED}.{' '}
+                      {model_connections ? NO_MODEL_LINKED : 'Your models could not be read yet'}.{' '}
                       {connectionsReady ? (
                         <a className="fs-composer-menu-link" href={CONNECTIONS_HREF}>
                           Open Connections

@@ -7,13 +7,14 @@ import http, { createServer } from 'node:http';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import '../setup/safe-assert';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { POST } from '../../src/app/api/keeper/route';
 import { createProductionJobRunner, ENGINE_TICK_ACTION, wakeWaitingJobs } from '../../src/lib/job-runner';
 import {
   connectJobRunner,
   createInMemoryJobStore,
   createJob,
+  DAILY_LIMIT_LINE,
   easternDay,
   keeperRun,
   REASON_DATABASE_BUSY,
@@ -25,6 +26,7 @@ import {
 } from '../../src/lib/jobs';
 import type { SandboxCreateParams, SandboxLike } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
+import { SupabaseOversightStore, setCompanyCaps } from '../../src/lib/support';
 import { createSessionThreadDeps, sendOwnerMessage } from '../../src/lib/thread';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -841,6 +843,42 @@ test('in one keeper run each page job gets the login of its own company, and tim
   }
 });
 
+// As engine/host/compose.py queues them.
+const heavyCommand = (action: string) => ({
+  command: ['python3', '-m', 'engine.host.compose', '--client', A, '--run', RUN, '--action', action, '--inputs-file', 'commands/1.inputs.json'],
+});
+const PICTURE_JOB = heavyCommand('picture.make');
+
+test("F111-A1: a picture that was made is counted, and at the company's pictures cap the next one waits with the plain line", async () => {
+  const h = harness(() => ({}), [A, B]);
+  h.db.tables.caf_connections.push({ ...h.db.tables.caf_connections[0], company_id: B });
+  for (const name of ['caf_location_id', 'caf_private_token', 'caf_signin_token']) h.db.secrets[`${B}|${name}`] = `planted-B-${name}`;
+  const pictures = async (company = A) => (await h.jobs.getDailyUsage(company, easternDay(h.now()))).pictures;
+  const keep = () =>
+    keeperRun({ store: h.jobs, runner: h.makeRunner()!, timedEngine: false, now: h.now, dailyCaps: (id) => ({ pictures: id === A ? 1 : null }) });
+
+  h.sandboxEndsWith(1);
+  const failed = await queue(h.jobs, 'heavy', 'picture_0', PICTURE_JOB, { run_id: RUN });
+  await keep();
+  assert.equal((await h.jobs.getJob(failed.job_id))?.state, 'failed');
+  assert.equal(await pictures(), 0, 'a picture that was not made is not counted');
+
+  h.sandboxEndsWith(0);
+  const made = await queue(h.jobs, 'heavy', 'picture_1', PICTURE_JOB, { run_id: RUN });
+  const held = await queue(h.jobs, 'heavy', 'picture_2', PICTURE_JOB, { run_id: RUN });
+  const page = await queue(h.jobs, 'heavy', 'page_1', heavyCommand('page.build'), { run_id: RUN });
+  const other = await queue(h.jobs, 'heavy', 'picture_1', PICTURE_JOB, { run_id: RUN, company_id: B });
+  await keep(); // one keeper run: the cap is reached while it works
+  const states = await Promise.all([made, held, page, other].map(async (job) => (await h.jobs.getJob(job.job_id))?.state));
+  assert.deepEqual(states, ['done', 'queued', 'done', 'done'], 'only the picture over the cap waits, and another company goes on');
+  assert.equal((await h.jobs.getJob(held.job_id))?.reason, DAILY_LIMIT_LINE);
+  assert.deepEqual([await pictures(), await pictures(B)], [1, 1], 'a page is no picture');
+
+  h.later(24 * 3600 * 1000);
+  await keep();
+  assert.equal((await h.jobs.getJob(held.job_id))?.state, 'done', 'the next day it is made');
+});
+
 test('without the files or database setting a heavy job fails in plain words before a sandbox starts', async () => {
   for (const [name, value] of [
     ['SUPABASE_JWT_SECRET', undefined],
@@ -989,9 +1027,12 @@ test('the keeper route starts work with the production runner and keeps the dail
     payload: { command: { client_id: A, action: 'page.history' } }, created_at: T, updated_at: T,
   };
   let used = 0;
+  let pictures = 0;
   let engineCalls = 0;
   let leftoversClosed = 0;
   let linked = false;
+  let beats = 0;
+  const company: Row = { company_id: A, company_name: 'Company A', app_on: false, created_at: T };
   const engine = createServer((request, response) => {
     let body = '';
     request.on('data', (part) => (body += part));
@@ -1017,7 +1058,13 @@ test('the keeper route starts work with the production runner and keeps the dail
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     assert.notEqual(url.pathname, '/api/engine');
-    if (url.pathname.endsWith('/daily_usage')) return Response.json([{ company_id: A, jobs_started: used, sandbox_seconds: 0, pictures: 0 }]);
+    if (url.pathname.endsWith('/daily_usage')) return Response.json([{ company_id: A, jobs_started: used, sandbox_seconds: 0, pictures }]);
+    if (url.pathname.endsWith('/companies')) {
+      if (init?.method === 'PATCH') Object.assign(company, JSON.parse(String(init.body)));
+      return Response.json([company]);
+    }
+    if (url.pathname.endsWith('/access_log')) return Response.json({ ...JSON.parse(String(init?.body)) });
+    if (url.pathname.endsWith('/app_record_keeper_beat')) beats += 1;
     if (url.pathname.endsWith('/app_close_job_logins')) leftoversClosed += 1;
     if (url.pathname.includes('/rpc/')) return Response.json(null);
     if (linked && url.pathname.endsWith('/caf_connections')) {
@@ -1036,8 +1083,25 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.equal(full.waiting.length, 1, 'the company is at its daily limit');
     assert.equal(engineCalls, 0);
     assert.equal(leftoversClosed, 1, 'every keeper takes leftover job logins away');
-    used = 0;
-    assert.equal((await runRoute()).started.length, 1);
+    assert.equal(beats, 1, 'every keeper run is stored as a beat');
+
+    // The company's own cap, set where the admin console sets it.
+    const admin = { account_id: 'support_1', aal: 'aal2' as const };
+    const oversight = new SupabaseOversightStore(createClient('https://database.example.test', 'planted'));
+    const setCap = (caps: { jobs?: number | null; pictures?: number | null }) =>
+      setCompanyCaps({ store: oversight, namedAccounts: [admin.account_id] }, { actor: admin, company_id: A, caps }, 0);
+    await setCap({ jobs: 1 });
+    used = 1;
+    assert.equal((await runRoute()).waiting.length, 1, 'the cap of the admin console holds');
+    assert.equal(engineCalls, 0);
+    await setCap({ jobs: null, pictures: 2 });
+    pictures = 2;
+    const light = { kind: row.kind, payload: row.payload, reason: null };
+    Object.assign(row, { kind: 'heavy', payload: PICTURE_JOB, reason: null });
+    assert.equal((await runRoute()).waiting.length, 1, 'the pictures cap of the admin console holds a picture');
+    assert.deepEqual([row.state, row.reason], ['queued', DAILY_LIMIT_LINE]);
+    Object.assign(row, light);
+    assert.equal((await runRoute()).started.length, 1, 'with no cap of its own the default holds');
     assert.equal(engineCalls, 1);
     assert.equal(row.state, 'done');
 
@@ -1045,8 +1109,10 @@ test('the keeper route starts work with the production runner and keeps the dail
     assert.equal((await runRoute()).started.length, 0, 'not linked yet');
     linked = true;
     process.env.FUNNEL_STUDIO_PAUSED = '1';
+    const before = beats;
     await runRoute();
     assert.equal(row.state, 'waiting', 'a paused keeper wakes nothing');
+    assert.equal(beats, before + 1, 'a paused keeper is not a stopped one');
     delete process.env.FUNNEL_STUDIO_PAUSED;
     assert.equal((await runRoute()).started.length, 1, 'the route itself wakes what can go on');
     assert.equal(row.state, 'done');

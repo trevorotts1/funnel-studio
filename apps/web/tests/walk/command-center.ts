@@ -1,4 +1,4 @@
-// One client's box: Command Center's own pairing, pass and link routes and its own Funnel Studio page, over a new
+// One client's box: Command Center's own pairing, pass, link and move routes and its own Funnel Studio page, over a new
 // database, run from a checkout of blackceo-command-center (the working folder). The rest of Command Center is
 // not started. The one thing stood in for is Cloudflare Access: /walk/sign-in gives the owner's signed session.
 // Settings: WALK_PORT, WALK_OWNER, and Command Center's own (CC_PUBLIC_URL, FUNNEL_STUDIO_APP_URL, ...).
@@ -16,13 +16,16 @@ process.env.MC_TENANT_REGISTRY_JSON = JSON.stringify({
 });
 
 async function main(): Promise<void> {
-  const [pair, pass, link, tenant] = await Promise.all([
+  const [pair, pass, link, move, tenant] = await Promise.all([
     load('src/app/api/funnel-studio/pair/route.ts'),
     load('src/app/api/funnel-studio/pass/route.ts'),
     load('src/app/api/funnel-studio/link/route.ts'),
+    load('src/app/api/funnel-studio/move/route.ts'),
     load('src/lib/auth/tenant-context.ts'),
   ]);
-  const { build } = createRequire(join(root, 'package.json'))('esbuild');
+  const need = createRequire(join(root, 'package.json'));
+  const { build } = need('esbuild');
+  const { NextRequest } = need('next/server');
   const page = await build({
     stdin: {
       contents: `import * as React from 'react'; import { createRoot } from 'react-dom/client';
@@ -43,6 +46,8 @@ async function main(): Promise<void> {
     'POST /api/funnel-studio/pair': pair.POST,
     'POST /api/funnel-studio/pass': pass.POST,
     'POST /api/funnel-studio/link': link.POST,
+    'GET /api/funnel-studio/move': move.GET,
+    'POST /api/funnel-studio/move': move.POST,
     'GET /page.js': async () => new Response(script, { headers: { 'content-type': 'text/javascript' } }),
     // The frame fills the window, as Command Center's stylesheet makes it; that stylesheet is not built here.
     'GET /funnel-studio': async () =>
@@ -68,7 +73,7 @@ async function main(): Promise<void> {
     const route = routes[`${req.method} ${url.pathname}`];
     const answer = route
       ? await route(
-          new Request(url, {
+          new NextRequest(url, {
             method: req.method,
             headers: Object.entries(req.headers).map(([name, value]) => [name, String(value)] as [string, string]),
             body: chunks.length > 0 ? Buffer.concat(chunks) : undefined,

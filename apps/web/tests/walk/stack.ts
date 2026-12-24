@@ -301,6 +301,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       { address: `https://${HOST}:${boxA}`, owner: 'owner-a@example.test' },
       { address: `https://${HOST}:${boxB}`, owner: 'owner-b@example.test' },
     ];
+    const boxTokens = boxes.map(secret);
     const startBox = async (box: Box, index: number) => {
       const [port, front] = [[ccA, boxA], [ccB, boxB]][index];
       const home = join(dir, `box-${index}`);
@@ -314,6 +315,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
           DATABASE_PATH: join(home, 'mission-control.sqlite'),
           CC_TEST_FIXTURE_ROOT: home,
           MC_TENANT_SESSION_SECRET: secret(),
+          MC_API_TOKEN: boxTokens[index],
           CC_PUBLIC_URL: box.address,
           FUNNEL_STUDIO_APP_URL: app,
           NODE_EXTRA_CA_CERTS: ca,
@@ -366,6 +368,23 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       modelCalls,
       // For the steps after a support sign-in that failed: Supabase's own session of a person past both steps.
       supportToken: (await authCall('/walk/two-step-session', { email: 'support@example.test' })).access_token as string,
+      // The one command a box runs to move its campaigns in, by the box's own engine (here the same pack's Skill 86).
+      moveIn: async (box: Box) => {
+        const index = boxes.indexOf(box);
+        const { stdout } = await promisify(execFile)(
+          setting('WALK_PYTHON'),
+          ['-m', 'ufa.campaign.commands.run', 'move', '--client', 'default'],
+          {
+            cwd: join(WEB, 'api/_engine/pack/86-ultimate-funnel-ai'),
+            env: {
+              PATH: process.env.PATH, PYTHONPATH: process.env.PYTHONPATH, PYTHONDONTWRITEBYTECODE: '1', SSL_CERT_FILE: ca,
+              HOME: join(dir, `box-${index}`), OPENCLAW_ROOT: join(dir, `box-${index}`, '.openclaw'),
+              MISSION_CONTROL_URL: box.address, MC_API_TOKEN: boxTokens[index],
+            } as unknown as NodeJS.ProcessEnv,
+          },
+        ).catch((error) => ({ stdout: String(error.stdout || error) }));
+        return stdout;
+      },
       // Vercel's clock: the one call it makes every minute.
       runKeeper: () => call(`${app}/api/keeper`, { headers: { authorization: `Bearer ${cronSecret}` } }),
       // Vercel's sandbox: what a finished build leaves in the engine's store.
@@ -373,7 +392,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
         void execFileSync(setting('WALK_PYTHON'), [join(HERE, 'sandbox_work.py'), company, runId], {
           env: { ...appEnv, UFA_PACK_ROOT: join(WEB, 'api/_engine/pack') }, stdio: ['ignore', 'ignore', 'pipe'],
         }),
-      secrets: [serviceKey, jwtKey, cronSecret, appSettings.UFA_ENGINE_SECRET, 'walk-model-key', ...Object.values(CAF_ON_THE_BOX)],
+      secrets: [...boxTokens, serviceKey, jwtKey, cronSecret, appSettings.UFA_ENGINE_SECRET, 'walk-model-key', ...Object.values(CAF_ON_THE_BOX)],
       logs: (tail: number) =>
         readdirSync(dir)
           .filter((name) => name.endsWith('.log'))
