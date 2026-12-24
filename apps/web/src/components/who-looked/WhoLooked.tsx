@@ -10,6 +10,7 @@
 
 import * as React from 'react';
 import { useEffect, useState } from 'react';
+import { apiFetch } from '../../lib/auth/client';
 import { Card, EmptyState, LoadingCard } from '../ui/primitives';
 
 export const WHO_LOOKED_PATH = '/admin/who-looked';
@@ -60,7 +61,7 @@ export function parseWhoLookedAnswer(raw: unknown): WhoLookedEntry[] {
 }
 
 export async function fetchWhoLooked(): Promise<WhoLookedEntry[]> {
-  const response = await fetch(WHO_LOOKED_PATH, {
+  const response = await apiFetch(WHO_LOOKED_PATH, {
     method: 'GET',
     credentials: 'same-origin',
     cache: 'no-store',

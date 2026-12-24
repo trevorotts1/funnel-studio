@@ -5,7 +5,9 @@
 // A page revision is never given by a link: it is read only through the preview
 // route, by campaign, page and revision, with the company taken from the
 // session. The preview answer is marked do not index and do not store and its
-// copy carries the form guard; the stored file is never changed.
+// copy carries the form guard; the stored file is never changed. The pages and
+// pictures the engine kept are found through its records (engine-files.ts); a
+// page picture is read with the session itself, so it has no link at all.
 
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -16,7 +18,16 @@ import type { SessionVerifier } from './auth/issuer';
 import { readSessionCookieToken, readSessionHeader } from './auth/session';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { SupabaseSessionVerifier } from './auth/supabase-store';
+import { storedLook, storedMeasuredChecks } from './approvals';
 import { ID_PATTERN } from './contract/common';
+import {
+  readEngineChecks,
+  readEnginePage,
+  readEnginePicture,
+  SupabaseEngineFiles,
+  type EngineFiles,
+} from './engine-files';
+import { DEFAULT_FILES_BUCKET } from './sandbox';
 
 export const FILES_BUCKET = 'funnel-studio-files';
 export const FILE_LINK_TTL_SECONDS = 60;
@@ -88,6 +99,7 @@ export type FilesDeps = {
   verifier: SessionVerifier;
   storage: FileStorage;
   files: FileRecordStore;
+  engine?: EngineFiles;
   linkSecret: string;
   now?: () => number;
 };
@@ -95,6 +107,7 @@ export type FilesDeps = {
 export type PreviewDeps = {
   verifier: SessionVerifier;
   storage: FileStorage;
+  engine?: EngineFiles;
   frameOrigins?: () => Promise<readonly string[]>;
   now?: () => number;
 };
@@ -391,7 +404,7 @@ function presentedToken(request: Request): string | null {
 
 type VerifiedSession =
   | { ok: true; session: FileSession; nowMs: number }
-  | { ok: false; refusal: 'no_session' | 'invalid_session' };
+  | { ok: false; refusal: 'no_session' | 'invalid_session' | 'not_found' };
 
 async function verifyPresentedSession(
   request: Request,
@@ -405,10 +418,17 @@ async function verifyPresentedSession(
     if (!verified.ok) return { ok: false, refusal: 'invalid_session' };
     const session = sessionFromClaims(verified.claims);
     if (!session) return { ok: false, refusal: 'invalid_session' };
+    // A company that is off or frozen is refused here too: the server key skips the row rules.
+    if (verified.claims.app_on !== true) return { ok: false, refusal: 'not_found' };
     return { ok: true, session, nowMs: now ? now() : Date.now() };
   } catch {
     return { ok: false, refusal: 'invalid_session' };
   }
+}
+
+function refusedSessionResponse(refusal: 'no_session' | 'invalid_session' | 'not_found'): Response {
+  if (refusal === 'no_session') return noSessionResponse();
+  return refusal === 'not_found' ? notFoundResponse() : invalidSessionResponse();
 }
 
 function noSessionResponse(): Response {
@@ -449,7 +469,7 @@ export function makePreviewHandler(
       const deps = getDeps();
       if (!deps) return unavailableResponse('preview');
       const verified = await verifyPresentedSession(request, deps.verifier, deps.now);
-      if (!verified.ok) return verified.refusal === 'no_session' ? noSessionResponse() : invalidSessionResponse();
+      if (!verified.ok) return refusedSessionResponse(verified.refusal);
       return notFoundResponse();
     }
     if (!token) return notFoundResponse();
@@ -460,13 +480,23 @@ export function makePreviewHandler(
     if (!verified.ok) return notFoundResponse();
 
     try {
+      const { companyId } = verified.session;
+      const { campaign_id, page_id, revision } = address;
+      if (new URL(request.url).searchParams.get('part') === 'checks') {
+        const stored = deps.engine && (await readEngineChecks(deps.engine, companyId, campaign_id, page_id, revision));
+        if (!stored) return notFoundResponse();
+        const checks = { revision, measured_checks: storedMeasuredChecks(stored.measured_checks), ...storedLook(stored.look_receipt) };
+        return jsonResponse({ ok: true, checks });
+      }
       const path = pageStoragePath(
         verified.session.companyId,
         address.campaign_id,
         address.page_id,
         address.revision,
       );
-      const bytes = await getCompanyFile(deps.storage, verified.session.companyId, path);
+      const bytes =
+        (deps.engine && (await readEnginePage(deps.engine, companyId, campaign_id, page_id, revision))) ??
+        (await getCompanyFile(deps.storage, companyId, path));
       if (!bytes) return notFoundResponse();
       const origins = deps.frameOrigins ? await deps.frameOrigins().catch(() => []) : [];
       const html = previewHtml(Buffer.from(bytes).toString('utf8'));
@@ -505,7 +535,7 @@ function safeHeaderFileName(fileName: string): string {
   return cleaned.length > 0 ? cleaned : 'file';
 }
 
-function fileHeaders(record: FileRecord, size: number): Record<string, string> {
+function fileHeaders(record: Pick<FileRecord, 'file_name' | 'mime_type'>, size: number): Record<string, string> {
   const inline = isAllowedUploadType(record.mime_type);
   const contentType = inline ? normalizeMimeType(record.mime_type) : 'application/octet-stream';
   const disposition = `${inline ? 'inline' : 'attachment'}; filename="${safeHeaderFileName(record.file_name)}"; filename*=UTF-8''${encodeURIComponent(record.file_name)}`;
@@ -533,10 +563,7 @@ async function authoriseFiles(
   if (!deps) return { ok: false, response: unavailableResponse('files') };
   const verified = await verifyPresentedSession(request, deps.verifier, deps.now);
   if (!verified.ok) {
-    return {
-      ok: false,
-      response: verified.refusal === 'no_session' ? noSessionResponse() : invalidSessionResponse(),
-    };
+    return { ok: false, response: refusedSessionResponse(verified.refusal) };
   }
   return { ok: true, deps, session: verified.session, nowMs: verified.nowMs };
 }
@@ -666,6 +693,21 @@ export function makeFilesHandlers(getDeps: () => FilesDeps | null): FilesHandler
     }
     const expires = url.searchParams.get('expires');
     const signature = url.searchParams.get('signature');
+    if (expires === null && signature === null && auth.deps.engine) {
+      try {
+        const picture = await readEnginePicture(auth.deps.engine, auth.session.companyId, fileId);
+        if (!picture) return notFoundResponse();
+        return new Response(picture.slice().buffer, {
+          status: 200,
+          headers: fileHeaders({ file_name: 'page-picture.png', mime_type: 'image/png' }, picture.length),
+        });
+      } catch {
+        return jsonResponse(
+          { ok: false, refusal: 'files_unavailable', message: 'The file could not be read right now.' },
+          500,
+        );
+      }
+    }
     if (expires === null || signature === null) return notFoundResponse();
 
     let record: FileRecord | null;
@@ -836,6 +878,10 @@ export class SupabaseFileRecordStore implements FileRecordStore {
   }
 }
 
+function engineFiles(client: SupabaseClient): EngineFiles {
+  return new SupabaseEngineFiles(client, new SupabaseFileStorage(client, DEFAULT_FILES_BUCKET));
+}
+
 export function getFilesDeps(): FilesDeps | null {
   const admin = readSupabaseAdminEnv();
   if (!admin) return null;
@@ -846,6 +892,7 @@ export function getFilesDeps(): FilesDeps | null {
     verifier: new SupabaseSessionVerifier(client),
     storage: new SupabaseFileStorage(client),
     files: new SupabaseFileRecordStore(client),
+    engine: engineFiles(client),
     linkSecret,
   };
 }
@@ -857,6 +904,7 @@ export function getPreviewDeps(): PreviewDeps | null {
   return {
     verifier: new SupabaseSessionVerifier(client),
     storage: new SupabaseFileStorage(client),
+    engine: engineFiles(client),
     frameOrigins: async () => pairedOrigins(await fetchPairedFrameBoxes()),
   };
 }

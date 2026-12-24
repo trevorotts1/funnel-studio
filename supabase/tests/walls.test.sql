@@ -796,6 +796,28 @@ begin
 end
 $$;
 
+-- 1b. LIVETEST: a real Supabase project hands anon and authenticated rights no
+-- migration names. 0021 takes them back.
+savepoint supabase_defaults;
+do $$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; end $$;
+grant all on all tables in schema public to anon;
+grant truncate, references, trigger on all tables in schema public to authenticated;
+grant delete on public.approvals to authenticated;
+\ir ../migrations/0021_only_named_grants.sql
+select wall_test.audit();
+do $$
+declare t record;
+begin
+  for t in select oid, relname from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'v') loop
+    perform wall_test.require(not has_table_privilege('anon'::name, t.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'), format('anon has no right on %s', t.relname));
+    perform wall_test.require(not has_table_privilege('authenticated'::name, t.oid, 'TRUNCATE, REFERENCES, TRIGGER'), format('authenticated cannot truncate %s', t.relname));
+  end loop;
+  perform wall_test.require(has_table_privilege('authenticated'::name, 'public.chats', 'SELECT, INSERT'), 'authenticated keeps the rights its row rules name');
+  perform wall_test.ok('rights Supabase adds by itself are taken back');
+end
+$$;
+rollback to savepoint supabase_defaults;
+
 -- 2. F94-A1: each company's signed-in session tries every table and view.
 select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
 set local role authenticated;
@@ -944,6 +966,54 @@ begin
 end
 $$;
 rollback to savepoint oversight_append_only;
+
+-- 3d. DBREAL: a running job with a live lease is handed its Convert & Flow
+--     value and one secret_reads row says so; without a lease it gets neither.
+savepoint hand_over;
+grant usage on schema wall_test to service_role;
+create schema if not exists vault;
+do $vault_setup$
+begin
+  -- The throwaway database has no Supabase Vault; stand in for what is read.
+  if to_regclass('vault.decrypted_secrets') is null then
+    execute 'create table vault.secrets (name text unique, secret text)';
+    execute 'create view vault.decrypted_secrets as select name, secret as decrypted_secret from vault.secrets';
+    execute $q$insert into vault.secrets values ('caf:11111111-1111-4111-8111-111111111111:caf_location_id', 'fixture-location')$q$;
+  else
+    execute $q$select vault.create_secret('fixture-location', 'caf:11111111-1111-4111-8111-111111111111:caf_location_id', '')$q$;
+  end if;
+end
+$vault_setup$;
+insert into public.jobs (id, company_id, kind, state, attempts, lease_expires_at, request_key) values
+  ('10000019-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'heavy', 'running', 1, now() + interval '5 minutes', 'dbreal-live'),
+  ('10000019-1111-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', 'light', 'running', 1, now() - interval '5 minutes', 'dbreal-late');
+set local role service_role;
+do $$
+declare
+  v_value text;
+  v_late boolean := false;
+begin
+  v_value := public.caf_hand_over_secret('11111111-1111-4111-8111-111111111111', 'caf_location_id', '10000019-1111-4000-8000-000000000001', 'job_runner');
+  perform wall_test.require(v_value = 'fixture-location', 'DBREAL a running job gets the value');
+  begin
+    perform public.caf_hand_over_secret('11111111-1111-4111-8111-111111111111', 'caf_location_id', '10000019-1111-4000-8000-000000000002', 'job_runner');
+  exception when raise_exception then
+    v_late := true;
+  end;
+  perform wall_test.require(v_late, 'DBREAL a job whose lease ran out gets nothing');
+end
+$$;
+reset role;
+do $$
+begin
+  perform wall_test.require(
+    (select count(*) from public.secret_reads where job_id in ('10000019-1111-4000-8000-000000000001', '10000019-1111-4000-8000-000000000002')
+      and secret_name = 'caf_location_id' and reader = 'job_runner') = 1,
+    'DBREAL one secret_reads row for the hand-over');
+  perform wall_test.ok('DBREAL a running job is handed its value and the read is logged');
+end
+$$;
+rollback to savepoint hand_over;
 
 -- 4. F94-A3: probes fail the audit and name themselves; safe views pass.
 select wall_test.expect_audit_names(
@@ -1279,6 +1349,8 @@ reset role;
 rollback to savepoint default_grants;
 
 savepoint a5_support;
+insert into public.support_windows (company_id, support_account, reason, started_at, expires_at)
+values ('11111111-1111-4111-8111-111111111111', 'd0000000-0000-4000-8000-000000000001', 'Open window', now(), now() + interval '60 minutes');
 select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'support', 'd0000000-0000-4000-8000-000000000001'::uuid), true);
 set local role authenticated;
 do $$
@@ -1321,6 +1393,140 @@ end
 $$;
 reset role;
 rollback to savepoint a5_support;
+
+-- F109-A1: a support session made inside a window reads nothing once the window
+-- has ended, and another account's or another company's open window does not help it.
+savepoint support_ended;
+insert into public.support_windows (company_id, support_account, reason, started_at, expires_at) values
+  ('11111111-1111-4111-8111-111111111111', 'd0000000-0000-4000-8000-000000000001', 'Ended window', now() - interval '60 minutes', now()),
+  ('22222222-2222-4222-8222-222222222222', 'd0000000-0000-4000-8000-000000000001', 'Other company', now(), now() + interval '60 minutes');
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'support', 'd0000000-0000-4000-8000-000000000001'::uuid), true);
+set local role authenticated;
+select wall_test.check_no_rows();
+do $$ begin perform wall_test.ok('F109-A1 a support session reads nothing after its window ends'); end $$;
+reset role;
+rollback to savepoint support_ended;
+
+-- F109-A3: the one function that opens a window writes the window and its log line together.
+savepoint window_log;
+do $$
+declare
+  v_a constant uuid := '11111111-1111-4111-8111-111111111111';
+  v_window constant uuid := '10000012-1111-4000-8000-0000000000aa';
+begin
+  perform public.app_open_support_window(v_window, v_a, 'support_demo', 'Check the page copy', now(), now() + interval '60 minutes');
+  perform wall_test.require((select count(*) from public.support_windows where id = v_window and company_id = v_a) = 1, 'F109-A3 the window is stored');
+  perform wall_test.require(
+    (select count(*) from public.access_log
+      where window_id = v_window and company_id = v_a and actor_kind = 'support' and actor_id = 'support_demo'
+        and action = 'window_opened' and detail = '{"reason": "Check the page copy"}'::jsonb) = 1,
+    'F109-A3 the window is in the log, once, with who and why');
+  begin
+    perform public.app_open_support_window(gen_random_uuid(), v_a, 'support_demo', '  ', now(), now() + interval '60 minutes');
+    raise exception 'WALL FAIL: F109-A3 a window with no reason was opened';
+  exception when raise_exception then
+    if sqlerrm not like 'a support window needs a reason%' then raise; end if;
+  end;
+  perform wall_test.ok('F109-A3 every opened window is in the log; a window with no reason is refused');
+end
+$$;
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
+set local role authenticated;
+do $$
+begin
+  perform wall_test.require(
+    (select count(*) from public.access_log where window_id = '10000012-1111-4000-8000-0000000000aa') = 1, 'F109-A3 the owner reads the log line');
+  perform wall_test.expect_refused(
+    $q$select public.app_open_support_window(gen_random_uuid(), '11111111-1111-4111-8111-111111111111', 'x', 'x', now(), now() + interval '60 minutes')$q$,
+    'F109-A3 a signed-in session opens a window');
+end
+$$;
+reset role;
+rollback to savepoint window_log;
+
+-- F109-A4: the real freeze. Vault is not there in a throwaway database, so its
+-- table and its one way in are stood in for; the secret names come from the app's own name functions.
+create or replace function wall_test.row_counts() returns jsonb
+language plpgsql as $$
+declare
+  t record;
+  v_count bigint;
+  v_all jsonb := '{}'::jsonb;
+begin
+  for t in
+    select n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname in ('public', 'ufa') and c.relkind = 'r'
+  loop
+    execute format('select count(*) from %I.%I', t.nspname, t.relname) into v_count;
+    v_all := v_all || jsonb_build_object(t.nspname || '.' || t.relname, v_count);
+  end loop;
+  return v_all;
+end;
+$$;
+
+savepoint freeze_company;
+do $$
+declare
+  v_a constant uuid := '11111111-1111-4111-8111-111111111111';
+  v_b constant uuid := '22222222-2222-4222-8222-222222222222';
+  v_owner_a constant uuid := 'a0000000-0000-4000-8000-000000000001';
+  v_before jsonb;
+  v_boxes integer;
+  v_out jsonb;
+begin
+  if to_regclass('vault.secrets') is null then
+    create schema if not exists vault;
+    create table vault.secrets (id uuid primary key default gen_random_uuid(), name text unique, description text, secret text not null);
+    create function vault.create_secret(new_secret text, new_name text, new_description text) returns uuid language sql as
+      'insert into vault.secrets (secret, name, description) values ($1, $2, $3) returning id';
+  end if;
+  perform vault.create_secret('stand-in', public.caf_secret_name(v_a, 'caf_private_token'), 'Convert & Flow link');
+  perform vault.create_secret('stand-in', public.app_connection_secret_name(v_a, 'MODEL_KEY_A'), 'Model connection key');
+  perform vault.create_secret('stand-in', public.app_connection_secret_name(v_b, 'MODEL_KEY_B'), 'Model connection key');
+  insert into public.jobs (company_id, kind, request_key, state, waiting_on) values
+    (v_a, 'heavy', 'freeze-running', 'running', null),
+    (v_a, 'light', 'freeze-waiting', 'waiting', 'owner'),
+    (v_a, 'light', 'freeze-done', 'done', null);
+  update public.companies set app_on = true where company_id = v_a;
+  select count(*) into v_boxes from public.paired_boxes where company_id = v_a and revoked_at is null;
+  perform wall_test.require(v_boxes > 0, 'F109-A4 company A has a live box to revoke');
+  v_before := wall_test.row_counts();
+  perform wall_test.require((v_before ->> 'public.chat_campaign_links')::int > 0, 'F109-A4 there is a campaign row to keep');
+
+  v_out := public.app_freeze_company(v_a, 'admin_demo');
+  perform wall_test.require(
+    v_out @> jsonb_build_object('secrets_destroyed', 2, 'jobs_stopped', 3, 'boxes_revoked', v_boxes, 'campaigns_deleted', 0, 'already_frozen', false),
+    format('F109-A4 the freeze reports what it did: %s', v_out));
+
+  perform wall_test.require((select frozen_at is not null and not app_on from public.companies where company_id = v_a), 'F109-A4 company A is frozen and off');
+  perform wall_test.require((select count(*) from vault.secrets where name like '%' || v_a::text || '%') = 0, 'F109-A4 every stored secret of A is gone');
+  perform wall_test.require((select count(*) from vault.secrets where name like '%' || v_b::text || '%') = 1, 'F109-A4 the secret of B is kept');
+  perform wall_test.require(
+    (select count(*) from public.jobs where company_id = v_a and state = 'stopped' and stop_requested and waiting_on is null and reason = 'company frozen') = 3,
+    'F109-A4 the queued, running and waiting jobs of A are stopped');
+  perform wall_test.require((select state from public.jobs where company_id = v_a and request_key = 'freeze-done') = 'done', 'F109-A4 a finished job stays finished');
+  perform wall_test.require((select count(*) from public.jobs where company_id = v_b and state = 'queued') = 1, 'F109-A4 the job of B is untouched');
+  perform wall_test.require((select count(*) from public.paired_boxes where company_id = v_a and revoked_at is null) = 0, 'F109-A4 every box of A is revoked');
+  perform wall_test.require((select count(*) from public.pairing_codes where company_id = v_a and used_at is null) = 0, 'F109-A4 no pairing code of A is left open');
+  perform wall_test.require(
+    wall_test.row_counts() = v_before || jsonb_build_object('public.access_log', (v_before ->> 'public.access_log')::int + 1),
+    'F109-A4 no row of any table is deleted, and one log line is added');
+
+  v_out := public.custom_access_token_hook(jsonb_build_object('user_id', v_owner_a, 'claims', '{"aal": "aal2"}'::jsonb)) -> 'claims';
+  perform wall_test.require(v_out #> '{app_metadata,company_id}' is null, format('F109-A4 the owner of a frozen company gets no company: %s', v_out));
+
+  v_out := public.app_freeze_company(v_a, 'admin_demo');
+  perform wall_test.require(v_out @> '{"already_frozen": true, "secrets_destroyed": 0, "jobs_stopped": 0, "boxes_revoked": 0}', format('F109-A4 a second freeze does nothing more: %s', v_out));
+  perform wall_test.require((select count(*) from public.access_log where company_id = v_a and action = 'freeze') = 1, 'F109-A4 the freeze is in the log once');
+end
+$$;
+select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
+set local role authenticated;
+select wall_test.check_no_rows();
+select wall_test.expect_refused($q$select public.app_freeze_company('22222222-2222-4222-8222-222222222222', 'x')$q$, 'F109-A4 a signed-in session freezes a company');
+do $$ begin perform wall_test.ok('F109-A4 the real freeze destroys secrets, stops jobs and sign-ins, and deletes no row'); end $$;
+reset role;
+rollback to savepoint freeze_company;
 
 savepoint a5_worker;
 set local role worker;

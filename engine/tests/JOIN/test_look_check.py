@@ -1,0 +1,124 @@
+"""F99-A4 in the sandbox: the look is taken by a model that can see, or stops with "no model here can see pictures".
+
+The model is a stand-in on this machine that reads what the picture shows.  The seeing rows run the real Skill 71 of the
+pinned pack (UFA_PACK_ARCHIVE) and need Pillow, as the worker image has.
+"""
+import base64
+import importlib.util
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[3]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from engine.host.compose import EngineHost  # noqa: E402
+from engine.host.models import sight  # noqa: E402
+
+ARCHIVE = os.environ.get("UFA_PACK_ARCHIVE")
+NO_SIGHT = "no model here can see pictures"
+NOTE = "In section 1 the heading and the button line up and every word is easy to read."
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        return
+
+    def do_POST(self):
+        content = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][0]["content"]
+        said = self.server.see(content) if self.server.see else "I see words but no picture."
+        data = json.dumps({"choices": [{"message": {"role": "assistant", "content": said}, "finish_reason": "stop"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class Look(unittest.TestCase):
+    def setUp(self):
+        self.model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        self.model.see = None
+        threading.Thread(target=self.model.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(self.model.server_close)
+        self.addCleanup(self.model.shutdown)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"PYTHONPATH": str(REPO), "UFA_LOOK_CONNECTION": json.dumps(
+            {"kind": "9router_style", "address": f"http://127.0.0.1:{self.model.server_address[1]}/v1", "model": "look-setting"})}))
+
+    def host(self, pack):
+        host = EngineHost(company_id="company-a", pack_root=pack, workspace=self.root / "work", sandbox=True)
+        self.look = Path(host.base_host.run_folder("company-a", "run-a")) / "look"
+        self.look.mkdir()
+        return host
+
+    def test_a_blind_model_stops_both_looks_before_anything_is_scored(self):
+        host = self.host(self.root)
+        worker = host.start_skill71_worker("company-a", "run-a", "reviewer", f"Score the page.\nlook_dir={self.look}")
+        self.assertEqual((worker["state"], worker["session_id"]), ("unavailable", None))
+        self.assertTrue(worker["line"].startswith(NO_SIGHT), worker)
+        # The program does not exist: had it been started, the answer would be another one.
+        answer = host.run_child([sys.executable, str(self.root / "visual_repair.py"), str(self.look)])
+        self.assertNotIn(answer["exit_code"], (0, 1), "the engine reads 0 and 1 as a look that was taken")
+        self.assertTrue(answer["output"].startswith(NO_SIGHT), answer)
+        self.assertEqual(list(self.look.iterdir()), [])
+
+    @unittest.skipUnless(ARCHIVE and importlib.util.find_spec("PIL"), "needs the pinned pack and Pillow")
+    def test_a_model_that_sees_takes_both_looks_with_the_real_skill_71(self):
+        from PIL import Image
+
+        with tarfile.open(ARCHIVE) as pack:
+            pack.extractall(self.root / "pack", filter="data")
+        skill = next((self.root / "pack").rglob("visual_check.py")).parents[1]
+        letters = json.loads((skill / "assets/visual-standards/sight-test/letters.json").read_text(encoding="utf-8"))
+        shown = []
+
+        def see(content):
+            pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
+            if pictures[0] == base64.b64encode(sight.make_code_picture_png("TIGER")).decode():
+                return "TIGER"
+            if len(pictures) == 1:  # Skill 71's own sight test, drawn in 18 pixel squares
+                grey = Image.open(io.BytesIO(base64.b64decode(pictures[0]))).convert("L")
+                rows = [["".join("1" if grey.getpixel(((2 + 6 * i + x) * 18 + 9, (2 + y) * 18 + 9)) < 128 else "0" for x in range(5))
+                         for y in range(7)] for i in range(6)]
+                return "".join(next(letter for letter, shape in letters.items() if shape == row) for row in rows)
+            shown.append(len(pictures))
+            brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
+            return json.dumps({"scores": {line: {"score": 9, "note": NOTE} for line in brief["lines_to_score"]}, "automatic_failures": []})
+
+        self.model.see = see
+        self.enterContext(mock.patch.object(sight, "make_code_word", return_value="TIGER"))
+        host = self.host(skill.parent)
+        for width in (390, 1440):
+            Image.new("RGB", (width, 2600), "white").save(self.look / f"{width}.png")
+        named = [f"--picture=full-{width}={width}.png" for width in (390, 1440)]
+        script = str(skill / "scripts/visual_check.py")
+        result = self.look / "private/visual-check/look-only/result.json"
+
+        packet = host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+        self.assertEqual(packet["exit_code"], 0, packet)
+        worker = host.start_skill71_worker("company-a", "run-a", "reviewer", f"Score the page.\nlook_dir={self.look}")
+        self.assertEqual(worker["state"], "started", worker)
+        self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["status"], "passed")
+
+        (self.look / "intake.json").write_text('{"design_system": 2}', encoding="utf-8")
+        looked = host.run_child([sys.executable, str(skill / "scripts/visual_repair.py"), str(self.look), "--look-only",
+                                 "--builder-session", "the-builder", *named])
+        self.assertEqual(looked["exit_code"], 0, looked)
+        self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["status"], "passed")
+        self.assertEqual(len(shown), 4, "two looks each time")
+        self.assertGreater(min(shown), 4, "every picture of the packet is shown")
+
+
+if __name__ == "__main__":
+    unittest.main()

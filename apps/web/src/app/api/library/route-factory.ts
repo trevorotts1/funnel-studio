@@ -1,5 +1,6 @@
-// F87 — the library routes (S7, Skills and Knowledge). Two handlers:
+// F87 — the library routes (S7, Skills and Knowledge). Three handlers:
 //   GET    /api/library                 the Skills rows and the Knowledge view
+//   POST   /api/library/files           list one file the existing uploader (F108) has stored
 //   DELETE /api/library/files/<fileId>  remove one knowledge file (asks once in the UI)
 //
 // Every handler checks the session before anything else. The company comes from
@@ -14,6 +15,7 @@ import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/ses
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from '../../../lib/auth/supabase';
 import { SupabaseSessionVerifier } from '../../../lib/auth/supabase-store';
 import { ID_PATTERN } from '../../../lib/contract/common';
+import { readEngineAbilities, readEngineRecords } from '../../../lib/engine-records';
 import {
   LIBRARY_DESIGN_LINE,
   buildKnowledgeView,
@@ -30,13 +32,13 @@ import { StoreRefusal, validateSession, type StoreSession } from '../../../lib/s
 
 export type LibraryStore = {
   listFiles(): Promise<KnowledgeFileRecord[]>;
+  addFile(fileId: string): Promise<KnowledgeFileRecord>;
   removeFile(fileId: string): Promise<KnowledgeFileRecord>;
 };
 
 // Where phase one's records come from: F02's capability report, F103's pack
 // skill list and F06's offer (whose facts carry the audiences and brand on
-// file). Wired to the pinned engine through F95 when it is folded in; a
-// stand-in is injected in tests.
+// file), with the audiences the owner decided on beside it.
 export type LibrarySource = {
   capabilityReport(): Promise<CapabilityReportView | null>;
   packSkills(): Promise<readonly PackSkill[] | null>;
@@ -54,27 +56,33 @@ export type LibraryFileRouteContext = { params: Promise<{ fileId?: string | stri
 
 export type LibraryHandlers = {
   get: (request: Request) => Promise<Response>;
+  addFile: (request: Request) => Promise<Response>;
   removeFile: (request: Request, context: LibraryFileRouteContext) => Promise<Response>;
 };
 
-// shortcut: F95's cloud engine bridge for F02/F06/F103 is not folded in at this
-// base; until it is, the source answers nothing on file and every ability reads
-// "Not set up" from the absent report. Replace this with the engine source when
-// F95 lands; the handlers already read every field through LibrarySource.
-export const EMPTY_LIBRARY_SOURCE: LibrarySource = {
-  async capabilityReport() {
-    return null;
-  },
-  async packSkills() {
-    return null;
-  },
-  async offer() {
-    return null;
-  },
-  async brandFacts() {
-    return [];
-  },
-};
+// The engine's own answers, each asked once for one screen.
+export function engineLibrarySource(session: StoreSession): LibrarySource {
+  const abilities = readEngineAbilities(session);
+  const records = readEngineRecords(session, ['offer', 'audience_set']);
+  // The engine lists records oldest change first, so the last offer is the one on file now.
+  const offer = records.then((all) => all.filter((record) => record.kind === 'offer').at(-1) ?? null);
+  return {
+    capabilityReport: async () => (await abilities).capability_report,
+    packSkills: async () => (await abilities).pack_skills,
+    offer: () => offer,
+    async brandFacts() {
+      const runId = (await offer)?.run_id;
+      const set = (await records).find((record) => record.kind === 'audience_set' && record.run_id === runId);
+      const body = (set?.body ?? {}) as { status?: string; audiences?: Array<{ name: string; angle: string }> };
+      return (body.audiences ?? []).map(({ name, angle }, index) => ({
+        name: `audience_${index + 1}`,
+        value: angle === name ? name : `${name}: ${angle}`,
+        source: 'audience_set',
+        state: body.status === 'confirmed' ? 'confirmed' : 'unconfirmed',
+      }));
+    },
+  };
+}
 
 // Production wiring: the same server Supabase client and verified session as
 // F96's auth routes. Missing settings answer 503.
@@ -85,7 +93,7 @@ export function getLibraryDeps(): LibraryDeps | null {
   return {
     verifier: new SupabaseSessionVerifier(client),
     storeFor: (session) => makeSupabaseLibraryStore(client, session),
-    sourceFor: () => EMPTY_LIBRARY_SOURCE,
+    sourceFor: engineLibrarySource,
   };
 }
 
@@ -154,6 +162,28 @@ export function makeSupabaseLibraryStore(client: LibraryClient, session: StoreSe
       return files;
     },
 
+    // The name, type and size are the uploader's own record of the file, never the browser's words.
+    async addFile(fileId) {
+      const { data: stored, error } = await client
+        .from('files')
+        .select('id, company_id, file_name, storage_path, mime_type, bytes')
+        .eq('company_id', bound.companyId)
+        .eq('id', fileId)
+        .eq('kind', 'upload')
+        .maybeSingle();
+      if (error) throw new StoreRefusal('uploaded file could not be read', 'knowledge_file', fileId);
+      if (!isRecord(stored)) {
+        throw new StoreRefusal(`uploaded file ${fileId} is not in this company`, 'knowledge_file', fileId);
+      }
+      const { data, error: refused } = await client
+        .from('knowledge_files')
+        .insert({ ...stored, kind: 'file' })
+        .select(FILE_COLUMNS)
+        .single();
+      if (refused || !isRecord(data)) throw new StoreRefusal('knowledge file could not be saved', 'knowledge_file', fileId);
+      return knowledgeFileFromRow(data, bound);
+    },
+
     async removeFile(fileId) {
       if (typeof fileId !== 'string' || !ID_PATTERN.test(fileId)) {
         throw new StoreRefusal('knowledge file id is not valid', 'knowledge_file', fileId ?? null);
@@ -196,7 +226,7 @@ function fileNotFound(): Response {
   return jsonResponse({ ok: false, refusal: 'file_not_found', message: 'That file is not in this company.' }, 404);
 }
 
-function libraryFailure(error: unknown, action: 'list' | 'remove'): Response {
+function libraryFailure(error: unknown, action: 'list' | 'add' | 'remove'): Response {
   if (error instanceof StoreRefusal && error.entity === 'knowledge_file') {
     if (/company_id comes from the session/.test(error.message)) {
       return badRequest('The company comes from the signed-in session.');
@@ -214,7 +244,9 @@ function libraryFailure(error: unknown, action: 'list' | 'remove'): Response {
       message:
         action === 'remove'
           ? 'That file could not be removed right now.'
-          : 'Skills and Knowledge could not be loaded right now.',
+          : action === 'add'
+            ? 'That file could not be added right now.'
+            : 'Skills and Knowledge could not be loaded right now.',
     },
     500,
   );
@@ -294,6 +326,22 @@ export function makeLibraryHandlers(getDeps: () => LibraryDeps | null): LibraryH
     }
   }
 
+  async function addFile(request: Request): Promise<Response> {
+    const auth = await authorise(request, getDeps);
+    if (!auth.ok) return auth.response;
+    if (auth.session.role === 'support') {
+      return jsonResponse({ ok: false, refusal: 'support_read_only', message: 'A support session can only read.' }, 403);
+    }
+    const body: unknown = await request.json().catch(() => null);
+    const fileId = isRecord(body) && Object.keys(body).length === 1 ? body.file_id : null;
+    if (typeof fileId !== 'string' || !ID_PATTERN.test(fileId)) return badRequest('Name one uploaded file.');
+    try {
+      return jsonResponse({ ok: true, file: await auth.deps.storeFor(auth.session).addFile(fileId) }, 201);
+    } catch (error) {
+      return libraryFailure(error, 'add');
+    }
+  }
+
   async function removeFile(request: Request, context: LibraryFileRouteContext): Promise<Response> {
     const auth = await authorise(request, getDeps);
     if (!auth.ok) return auth.response;
@@ -311,5 +359,5 @@ export function makeLibraryHandlers(getDeps: () => LibraryDeps | null): LibraryH
     }
   }
 
-  return { get, removeFile };
+  return { get, addFile, removeFile };
 }

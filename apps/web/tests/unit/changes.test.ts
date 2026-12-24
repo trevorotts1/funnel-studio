@@ -242,7 +242,7 @@ class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>();
 
   register(token: string, companyId: string, ownerId: string, role: 'owner' | 'member' = 'owner'): void {
-    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2026-12-23T13:00:00Z' });
+    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2026-12-23T13:00:00Z', app_on: true });
   }
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -1432,6 +1432,13 @@ test('F79-A5 the changes route refuses a caller who is not signed in', async () 
   assert.equal((await readJson(res)).refusal, 'invalid_session');
 
   // Missing settings: unsigned is still 401 before settings are read; signed-in gets 503.
+  // F109-A4: a session that was live when its company was frozen is refused.
+  const claimsA = h.verifier.tokens.get(TOKEN_A)!;
+  h.verifier.tokens.set(TOKEN_A, { ...claimsA, app_on: false });
+  res = await h.handlers.get(makeRequest('GET', `${CHANGES_ROUTE}?chat_id=${CHAT_A}`, { token: TOKEN_A }));
+  assert.equal(res.status, 404);
+  h.verifier.tokens.set(TOKEN_A, claimsA);
+
   const noDeps = makeChangesHandlers(() => null);
   res = await noDeps.get(makeRequest('GET', `${CHANGES_ROUTE}?chat_id=${CHAT_A}`));
   assert.equal(res.status, 401);
@@ -1809,6 +1816,22 @@ test('the accept/discard mark only moves forward and keeps cleared lines as need
   assert.deepEqual(undo.cleared_change_ids, ['c3', 'c4']);
   assert.equal(undo.action, 'undo_line');
   assert.equal(changeMarkerSchema.safeParse({ ...undo, cleared_change_ids: ['c3', 'c3'] }).success, false);
+});
+
+test('Supabase changes store: a yes to an approval that ran out is refused and saves nothing', async () => {
+  const pub = publishApproval();
+  const db = new FakeSupabase();
+  seedApproval(db, pub);
+  const store = makeSupabaseChangesStore(
+    db as unknown as SupabaseClient,
+    { userId: USER_A, companyId: COMPANY_A, role: 'owner' },
+    new FakeFeed(),
+  );
+  await assert.rejects(
+    () => store.decideApproval({ approval_id: pub.approval_id, decision: 'approved', decided_by: USER_A, decided_at: pub.request.expires_at }),
+    (error: unknown) => error instanceof ChangesError && error.status === 409 && error.message === 'This approval has run out.',
+  );
+  assert.equal(approvalWrites(db).length, 0);
 });
 
 test('Supabase changes store: approvals stay inside the company and only the owner decides', async () => {

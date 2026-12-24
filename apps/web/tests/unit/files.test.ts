@@ -24,6 +24,8 @@ import {
   TOO_LARGE_LINE,
   TYPE_REFUSED_LINE,
   createFileLink,
+  getFilesDeps,
+  getPreviewDeps,
   isSafeId,
   makeFilesHandlers,
   makePreviewHandler,
@@ -37,6 +39,7 @@ import {
   type FilesDeps,
   type PreviewDeps,
 } from '../../src/lib/files';
+import { SupabaseEngineFiles, engineFileKey, type EngineFiles } from '../../src/lib/engine-files';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -105,6 +108,7 @@ class StandInVerifier implements SessionVerifier {
       owner_id: ownerId,
       role,
       expires_at: new Date(T0 + 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      app_on: true,
     });
   }
 
@@ -412,11 +416,11 @@ function routePathFromFile(file: string): string {
   return '/' + rel.replace(/\[[^\]]+\]/g, 'test');
 }
 
-test('F108-A3: a walk of every API route returns no page file to a caller with no session', async () => {
+test('F108-A3: a walk of every route in the app returns no page file to a caller with no session', async () => {
   const routeFiles = walkFiles(appDir, ['node_modules'])
-    .filter((file) => file.endsWith('/route.ts') && file.split('/').includes('api'))
+    .filter((file) => /\/route\.[jt]sx?$/.test(file))
     .sort();
-  assert.ok(routeFiles.length >= 6, 'the walk finds the API routes');
+  assert.ok(routeFiles.length >= 6, 'the walk finds the routes');
   const seen = new Set<string>();
   const httpMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'];
 
@@ -455,6 +459,9 @@ test('F108-A3: a walk of every API route returns no page file to a caller with n
   assert.ok(seen.has('GET /api/preview'), 'walk covers GET /api/preview');
   assert.ok(seen.has('POST /api/files'), 'walk covers POST /api/files');
   assert.ok(seen.has('GET /api/files/test'), 'walk covers GET /api/files/[fileId]');
+  for (const outside of ['GET /q/test/steps', 'GET /health/today', 'GET /admin/who-looked', 'GET /admin/actions/test']) {
+    assert.ok(seen.has(outside), `walk covers ${outside}`);
+  }
 
   // The preview route with a real address and no session returns not found,
   // never the stale page bytes that are sitting in storage.
@@ -475,56 +482,14 @@ test('F108-A3: a walk of every API route returns no page file to a caller with n
 
 // ---------------------------------------------------------------------------
 // F108-A4 — no ad link, split test, redirect or Convert & Flow setting ever
-// points at the app's address (a test searches the engine's link builder)
+// points at the app's address. The search of the engine's link builder runs on
+// the pinned pack: engine/tests/F95/pack_checks.py, _check_link_builder.
 // ---------------------------------------------------------------------------
 
-function findEngineLinkBuilder(): string | null {
-  const rel = join('86-ultimate-funnel-ai', 'ufa', 'campaign', 'routes', 'rules.py');
-  const candidates: string[] = [];
-  let dir = repoRoot;
-  for (let depth = 0; depth < 12; depth += 1) {
-    candidates.push(join(dir, 'clones', 'openclaw-onboarding', rel));
-    candidates.push(join(dir, 'ultimate-funnel-app', 'clones', 'openclaw-onboarding', rel));
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  const volumes = resolve('/', 'Volumes');
-  if (existsSync(volumes)) {
-    for (const entry of readdirSync(volumes)) {
-      candidates.push(join(volumes, entry, 'clones', 'openclaw-onboarding', rel));
-      candidates.push(join(volumes, entry, 'ultimate-funnel-app', 'clones', 'openclaw-onboarding', rel));
-    }
-  }
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return readFileSync(candidate, 'utf8');
-  }
-  return null;
-}
-
-test('F108-A4: the engine link builder never points a visitor at the app address', (t) => {
-  const standInAppAddress = 'https://studio.example.test';
-
-  // Our own piece builds only relative /api/files links and holds no app origin.
+test('F108-A4: the app\'s own file links are relative and name no app address', () => {
   const filesSource = readFileSync(join(webRoot, 'src/lib/files.ts'), 'utf8');
-  assert.equal(filesSource.includes(standInAppAddress), false);
   assert.equal(/APP_ADDRESS|NEXT_PUBLIC_APP_URL/.test(filesSource), false);
   assert.match(filesSource, /url: `\/api\/files\//);
-
-  const linkBuilder = findEngineLinkBuilder();
-  if (linkBuilder === null) {
-    t.diagnostic('phase one engine link builder is not in this checkout (the pinned pack check covers it)');
-    return;
-  }
-  assert.match(linkBuilder, /def links_for\(/, 'found the engine link builder');
-  assert.match(linkBuilder, /page\["address"\]/, 'links are built from each page\'s stored address');
-  assert.equal(linkBuilder.includes(standInAppAddress), false, 'no app address in the link builder');
-  assert.equal(
-    /APP_ADDRESS|NEXT_PUBLIC_APP_URL|STUDIO_ORIGIN|FUNNEL_STUDIO|os\.environ|getenv/.test(linkBuilder),
-    false,
-    'the link builder reads no app origin setting',
-  );
-  assert.equal(/https?:\/\//.test(linkBuilder), false, 'the link builder writes no address of its own');
 });
 
 // ---------------------------------------------------------------------------
@@ -595,6 +560,29 @@ test('F108-A5: an upload over the size limit or of a refused type is turned away
   // No session refuses an upload before the form is read.
   const anonymous = await h.handlers.upload(uploadRequest({ bytes, name: 'x.png', type: 'image/png' }));
   assert.equal(anonymous.status, 401);
+});
+
+// ---------------------------------------------------------------------------
+// F109-A4 — a frozen company's live session reaches no file
+// ---------------------------------------------------------------------------
+
+test('F109-A4: a session that was live when its company was frozen can no longer upload, download or preview', async () => {
+  const h = makeHarness();
+  const bytes = new Uint8Array([137, 80, 78, 71]);
+  const before = await upload(h, { token: TOKEN_A, bytes });
+  const { file, link } = before.json as { file: { file_id: string }; link: { url: string } };
+  await putCompanyFile(h.storage, COMPANY_A, pageStoragePath(COMPANY_A, 'run_demo_1', 'page_demo_1', 1), bytes, 'text/html');
+  assert.equal((await fetchFile(h, link.url, file.file_id, TOKEN_A)).status, 200);
+  assert.equal((await h.preview(previewRequest('run_demo_1', 'page_demo_1', 1, TOKEN_A))).status, 200);
+
+  const puts = h.storage.putCalls;
+  for (const appOn of [false, undefined]) {
+    h.verifier.tokens.set(TOKEN_A, { ...h.verifier.tokens.get(TOKEN_A)!, app_on: appOn });
+    assert.equal((await upload(h, { token: TOKEN_A, bytes })).res.status, 404);
+    assert.equal((await fetchFile(h, link.url, file.file_id, TOKEN_A)).status, 404);
+    assert.equal((await h.preview(previewRequest('run_demo_1', 'page_demo_1', 1, TOKEN_A))).status, 404);
+  }
+  assert.equal(h.storage.putCalls, puts, 'nothing more was stored');
 });
 
 // ---------------------------------------------------------------------------
@@ -693,4 +681,198 @@ test('builder checks: owned paths exist, parse, hold no operator path, and the m
   assert.equal(original, '<html><body>kept</body></html>');
   assert.ok(copy.includes(PREVIEW_FORM_GUARD_SCRIPT));
   assert.equal(copy.includes('kept'), true);
+});
+
+// ---------------------------------------------------------------------------
+// SEEIT — the pages, pictures and quiz steps the engine kept
+// ---------------------------------------------------------------------------
+
+function engineHarness() {
+  const h = makeHarness();
+  const RUN = 'run:demo_1';
+  const PAGE = `${RUN}:solo:A`;
+  const QUIZ = `${RUN}:quiz`;
+  const kept = `runs/${COMPANY_A}/run+demo_1/`;
+  const key = `companies/${COMPANY_A}/runs/${RUN}/`;
+  const records: Record<string, Record<string, unknown>> = {
+    [`page_revision|${PAGE}|3`]: {
+      html_file: `${kept}solo/A/r3.html`,
+      pictures: [{ view: 'phone', file: `${kept}solo/A/r3-390.png` }, { view: 'desktop', file: `${kept}solo/A/r3-1440.png` }],
+      look_receipt: { status: 'blocked', round: 3, failing_lines: ['The heading is too small.'], automatic_fails: [] },
+    },
+    // A stored path that leaves the run's folder, or names another company, opens nothing.
+    [`page_revision|${PAGE}|4`]: {
+      html_file: `${kept}../../../${COMPANY_B}/runs/run_b/r1.html`,
+      pictures: [{ view: 'phone', file: `runs/${COMPANY_B}/run_b/r1.png` }],
+    },
+    [`skill06_install|${PAGE}:r3|1`]: { pictures: [{ view: 'phone', file: `${kept}solo/live-A-r3-390.png` }] },
+    [`page_checks|${PAGE}:r3|1`]: { measured_checks: [{ check_name: 'Page check', passed: true, detail: null }] },
+    [`quiz|${QUIZ}|2`]: { questions: [{ id: 'q1' }] },
+  };
+  const upload = (media_id: string, file: string, state = 'complete') => ({ state, picture: { media_id, file } });
+  const media: Record<string, Record<string, unknown>> = {
+    media_kept: upload('media_kept', `${kept}creative/ad.png`),
+    media_own_folder: upload('media_own_folder', 'creative/ad.png'),
+    media_waiting: upload('media_waiting', `${kept}creative/ad.png`, 'sent'),
+    media_other_id: upload('mediaXother_id', `${kept}creative/ad.png`),
+    media_foreign: upload('media_foreign', `runs/${COMPANY_B}/run_b/r1.png`),
+    media_climbs: upload('media_climbs', `../../../${COMPANY_B}/runs/run_b/r1.png`),
+  };
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const files = new Map<string, Uint8Array>([
+    [`${key}solo/A/r3.html`, bytes(`<html><body>${PRIVATE_MARKER}</body></html>`)],
+    [`${key}solo/A/r3-390.png`, bytes('phone picture')],
+    [`${key}solo/live-A-r3-390.png`, bytes('live phone picture')],
+    [`${key}creative/ad.png`, bytes('ad picture')],
+    [`${key}quiz-view/run_demo_1_quiz/q1/r2.html`, bytes('<html><body>Step one</body></html>')],
+    [`companies/${COMPANY_B}/runs/run_b/r1.html`, bytes('other company')],
+    [`companies/${COMPANY_B}/runs/run_b/r1.png`, bytes('other company')],
+  ]);
+  const engine: EngineFiles = {
+    async record(companyId, kind, recordId, revision) {
+      if (companyId !== COMPANY_A) return null;
+      const name = Object.keys(records).find((entry) => entry.startsWith(`${kind}|${recordId}|${revision ?? ''}`));
+      return name ? { run_id: RUN, body: records[name] } : null;
+    },
+    media: async (companyId, id) => (companyId === COMPANY_A && media[id] ? { run_id: RUN, body: media[id] } : null),
+    file: async (path) => files.get(path) ?? null,
+  };
+  h.deps.engine = engine;
+  h.previewDeps.engine = engine;
+  const picture = (ref: string, token?: string) => fetchFile(h, `/api/files/${encodeURIComponent(ref)}`, ref, token);
+  const page = (campaign: string, name: string, revision: number, token?: string, part = '') =>
+    h.preview(new Request(previewUrl(campaign, name, revision) + part, { headers: token ? sessionHeaders(token) : {} }));
+  return { RUN, PAGE, QUIZ, picture, page };
+}
+
+test('SEEIT: an engine file name gives a place inside its own company and run folder, or none', () => {
+  const run = 'run:demo_1';
+  const folder = `runs/${COMPANY_A}/run+demo_1`;
+  assert.equal(engineFileKey(COMPANY_A, run, `${folder}/solo/A/r3.html`), `companies/${COMPANY_A}/runs/${run}/solo/A/r3.html`);
+  assert.equal(engineFileKey(COMPANY_A, run, `${folder}/../../../${COMPANY_B}/runs/run_b/r1.html`), null, 'a path that climbs out');
+  assert.equal(engineFileKey(COMPANY_A, run, `runs/${COMPANY_B}/run_b/r1.png`), null, 'another company\'s file');
+  assert.equal(engineFileKey(COMPANY_A, run, `${folder}/..\\..\\r1.html`), null, 'a backslash');
+  assert.equal(engineFileKey(COMPANY_A, 'run_1:..', `runs/${COMPANY_A}/run_1+../r1.html`), null, 'a run id that climbs');
+});
+
+test('SEEIT: the engine\'s page pictures open for their own company only, and never outside its run folder', async () => {
+  const { PAGE, picture } = engineHarness();
+  const own = await picture(`${PAGE}:r3:phone`, TOKEN_A);
+  assert.equal(own.status, 200);
+  assert.equal(own.headers.get('content-type'), 'image/png');
+  assert.equal(own.headers.get('cache-control')?.includes('no-store'), true);
+  assert.equal(await own.text(), 'phone picture');
+  assert.equal(await (await picture(`${PAGE}:r3:live_phone`, TOKEN_A)).text(), 'live phone picture');
+
+  assert.equal((await picture(`${PAGE}:r3:phone`)).status, 401);
+  assert.equal((await picture(`${PAGE}:r3:phone`, TOKEN_B)).status, 404);
+  assert.equal((await picture(`${PAGE}:r4:phone`, TOKEN_A)).status, 404, 'another company\'s file');
+  assert.equal((await picture(`${PAGE}:r3:desktop`, TOKEN_A)).status, 404, 'a file that is not kept');
+  assert.equal((await picture('some_other_file', TOKEN_A)).status, 404);
+});
+
+test('PICTURE-OPENS: a media library id opens its stored picture for its own company only', async () => {
+  const { picture } = engineHarness();
+  for (const id of ['media_kept', 'media_own_folder']) {
+    const own = await picture(id, TOKEN_A);
+    assert.equal(own.status, 200, id);
+    assert.equal(own.headers.get('content-type'), 'image/png');
+    assert.equal(await own.text(), 'ad picture');
+    assert.equal((await picture(id)).status, 401);
+    assert.equal((await picture(id, TOKEN_B)).status, 404);
+  }
+  for (const id of ['media_waiting', 'media_other_id', 'media_foreign', 'media_climbs', 'media_none']) {
+    assert.equal((await picture(id, TOKEN_A)).status, 404, id);
+  }
+});
+
+test('SEEIT: the preview opens the engine\'s page, its checks and a quiz step for their own company only', async () => {
+  const { RUN, PAGE, QUIZ, page } = engineHarness();
+  for (const name of [PAGE, 'solo:A']) {
+    const opened = await page(RUN, name, 3, TOKEN_A);
+    assert.equal(opened.status, 200);
+    assert.ok((await opened.text()).includes(PRIVATE_MARKER));
+  }
+  const step = await page('run', 'demo_1:quiz:q1', 2, TOKEN_A); // as the editor splits <quiz>:<step>
+  assert.ok((await step.text()).includes('Step one'));
+  assert.equal((await page('run', 'demo_1:quiz:q1', 9, TOKEN_A)).status, 404);
+  assert.equal((await page(RUN, PAGE, 4, TOKEN_A)).status, 404, 'a path that climbs out');
+
+  const checks = await page(RUN, PAGE, 3, TOKEN_A, '&part=checks');
+  assert.deepEqual((await readJson(checks))?.checks, {
+    revision: 3,
+    measured_checks: [{ check_name: 'Page check', passed: true, detail: null }],
+    look: 'blocked',
+    look_lines: ['The heading is too small.'],
+  });
+  for (const part of ['', '&part=checks']) {
+    assert.equal((await page(RUN, PAGE, 3, undefined, part)).status, 404);
+    assert.equal((await page(RUN, PAGE, 3, TOKEN_B, part)).status, 404);
+  }
+  assert.equal((await page('run', `demo_1:${QUIZ.split(':').pop()}:q1`, 2, TOKEN_B)).status, 404);
+});
+
+test('SEEIT: the engine\'s records are asked for by company, and a row of another company is not used', async () => {
+  const asked: unknown[][] = [];
+  const row = (owner: string) => ({
+    client_id: COMPANY_A,
+    text: JSON.stringify({ client_id: owner, run_id: 'run_1', body: { html_file: 'kept' } }),
+  });
+  let rows = [row(COMPANY_A)];
+  const query: Record<string, unknown> = {};
+  for (const step of ['schema', 'from', 'select', 'eq', 'like', 'order']) {
+    query[step] = (...args: unknown[]) => {
+      asked.push([step, ...args]);
+      return query;
+    };
+  }
+  query.limit = async () => ({ data: rows, error: null });
+  const engine = new SupabaseEngineFiles(query as never, new MemoryStorage());
+  assert.deepEqual(await engine.record(COMPANY_A, 'page_revision', 'run_1:solo:A', 3), { run_id: 'run_1', body: { html_file: 'kept' } });
+  assert.deepEqual(asked.filter(([step]) => step === 'eq'), [
+    ['eq', 'client_id', COMPANY_A],
+    ['eq', 'kind', 'page_revision'],
+    ['eq', 'record_id', 'run_1:solo:A'],
+    ['eq', 'revision', 3],
+  ]);
+  rows = [row(COMPANY_B)];
+  assert.equal(await engine.record(COMPANY_A, 'page_revision', 'run_1:solo:A', 3), null);
+  asked.length = 0;
+  assert.equal(await engine.media(COMPANY_A, 'media_1'), null, 'a row of another company is not used');
+  rows = [row(COMPANY_A)];
+  assert.ok(await engine.media(COMPANY_A, 'media_1'));
+  assert.deepEqual(asked.filter(([step]) => step === 'eq' || step === 'like').slice(0, 3), [
+    ['eq', 'client_id', COMPANY_A],
+    ['eq', 'kind', 'media_upload'],
+    ['like', 'text', '%"media_id":"media\\_1"%'],
+  ]);
+});
+
+test('SEEIT: the real files and preview routes are given the engine reader, on the company-files bucket and the engine schema', async () => {
+  const saved = { fetch: globalThis.fetch, url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  const asked: string[] = [];
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://supabase.example.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'standin-server-value';
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input as RequestInfo, init);
+    const path = new URL(request.url).pathname;
+    asked.push(`${request.method} ${path} ${request.headers.get('accept-profile') ?? ''}`.trim());
+    if (path.startsWith('/rest/')) return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const picture = `companies/${COMPANY_A}/runs/run_1/solo/A/r3-390.png`;
+    for (const deps of [getFilesDeps(), getPreviewDeps()]) {
+      assert.deepEqual(await deps?.engine?.file(picture), new Uint8Array([1, 2, 3]));
+      assert.equal(await deps?.engine?.record(COMPANY_A, 'page_revision', 'run_1:solo:A', 3), null);
+    }
+    const wanted = [`GET /storage/v1/object/company-files/${picture}`, 'GET /rest/v1/records ufa'];
+    assert.deepEqual(asked, [...wanted, ...wanted]);
+  } finally {
+    globalThis.fetch = saved.fetch;
+    for (const [name, value] of [['NEXT_PUBLIC_SUPABASE_URL', saved.url], ['SUPABASE_SERVICE_ROLE_KEY', saved.key]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
