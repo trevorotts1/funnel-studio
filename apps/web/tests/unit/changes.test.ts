@@ -1811,6 +1811,22 @@ test('the accept/discard mark only moves forward and keeps cleared lines as need
   assert.equal(changeMarkerSchema.safeParse({ ...undo, cleared_change_ids: ['c3', 'c3'] }).success, false);
 });
 
+test('Supabase changes store: a yes to an approval that ran out is refused and saves nothing', async () => {
+  const pub = publishApproval();
+  const db = new FakeSupabase();
+  seedApproval(db, pub);
+  const store = makeSupabaseChangesStore(
+    db as unknown as SupabaseClient,
+    { userId: USER_A, companyId: COMPANY_A, role: 'owner' },
+    new FakeFeed(),
+  );
+  await assert.rejects(
+    () => store.decideApproval({ approval_id: pub.approval_id, decision: 'approved', decided_by: USER_A, decided_at: pub.request.expires_at }),
+    (error: unknown) => error instanceof ChangesError && error.status === 409 && error.message === 'This approval has run out.',
+  );
+  assert.equal(approvalWrites(db).length, 0);
+});
+
 test('Supabase changes store: approvals stay inside the company and only the owner decides', async () => {
   const pub = publishApproval();
   const db = new FakeSupabase();
