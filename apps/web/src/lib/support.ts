@@ -53,6 +53,7 @@ export type SupportRefusalCode =
   | 'screen_required'
   | 'company_not_found'
   | 'company_frozen'
+  | 'campaigns_not_moved'
   | 'window_not_found'
   | 'window_ended'
   | 'not_found'
@@ -220,6 +221,8 @@ export type CompanyRow = {
   company_name: string;
   app_on: boolean;
   frozen_at: string | null;
+  // When the box's campaigns were moved into the app; null until that is done (0016).
+  campaigns_moved_at: string | null;
   daily_jobs_cap: number | null;
   daily_sandbox_seconds_cap: number | null;
   daily_pictures_cap: number | null;
@@ -295,6 +298,7 @@ function toCompanyRow(raw: Record<string, unknown>): CompanyRow {
     company_name: String(raw.company_name),
     app_on: booleanOrFalse(raw.app_on),
     frozen_at: raw.frozen_at === null || raw.frozen_at === undefined ? null : String(raw.frozen_at),
+    campaigns_moved_at: raw.campaigns_moved_at ? String(raw.campaigns_moved_at) : null,
     daily_jobs_cap: numericOrNull(raw.daily_jobs_cap),
     daily_sandbox_seconds_cap: numericOrNull(raw.daily_sandbox_seconds_cap),
     daily_pictures_cap: numericOrNull(raw.daily_pictures_cap),
@@ -480,6 +484,7 @@ export class MemoryOversightStore implements OversightStore {
       company_name: input.company_name,
       app_on: input.app_on === true,
       frozen_at: null,
+      campaigns_moved_at: null,
       daily_jobs_cap: null,
       daily_sandbox_seconds_cap: null,
       daily_pictures_cap: null,
@@ -504,6 +509,7 @@ export class MemoryOversightStore implements OversightStore {
       company_name: input.company_name,
       app_on: false,
       frozen_at: null,
+      campaigns_moved_at: null,
       daily_jobs_cap: null,
       daily_sandbox_seconds_cap: null,
       daily_pictures_cap: null,
@@ -890,6 +896,10 @@ export async function createCompany(
   return company;
 }
 
+const CAMPAIGNS_NOT_MOVED =
+  "This company's campaigns are not moved into the app yet, so it was not switched on. On the company's own box run: " +
+  'python3 -m ufa.campaign.commands.run move --client <the company id Command Center uses>. A box with no campaign needs it too.';
+
 export async function switchCompanyApp(
   deps: Pick<SupportDeps, 'store' | 'namedAccounts'>,
   input: { actor: AdminActor; company_id: unknown; app_on: unknown },
@@ -903,6 +913,9 @@ export async function switchCompanyApp(
   const company = await requireCompany(deps.store, companyId);
   if (company.frozen_at !== null && input.app_on) {
     throw new SupportRefusal('company_frozen', 'This company is frozen. A frozen company cannot be switched on.', 409);
+  }
+  if (company.campaigns_moved_at === null && input.app_on) {
+    throw new SupportRefusal('campaigns_not_moved', CAMPAIGNS_NOT_MOVED, 409);
   }
   const updated = await deps.store.updateCompany(companyId, { app_on: input.app_on });
   if (!updated) throw new SupportRefusal('company_not_found', 'That company was not found.', 404);
