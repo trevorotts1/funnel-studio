@@ -38,6 +38,7 @@ CONNECTION_FIELDS = ("connection_id", "company_id", "connection_name", "kind", "
 CHAT_REF = re.compile(r"^studio:([0-9a-fA-F-]{36})$")
 OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
 JOB_LINE = "This takes a while, so it is being worked on now."
+SIGN_IN_OVER = 77  # the job's exit when the sign-in is dead; lib/sandbox.ts reads it (3 is the engine's own "refused")
 
 
 class NeedsSandbox(BaseException):
@@ -444,6 +445,14 @@ def build_turn_deps(request: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 # ---- the sandbox's entry ----------------------------------------------------------------------------------------
+def sign_in_is_over(host: Any) -> bool:
+    """Skill 6's own sign-in step, asked alone: it ends with 3 only when the stored token is revoked or expired."""
+    folder = host.skill_folder(6)
+    return bool(folder) and host.run_child(
+        [sys.executable, str(Path(folder) / "tools/seed-ghl-auth.py")],
+        optional_settings=("GOHIGHLEVEL_FIREBASE_REFRESH_TOKEN",), timeout_seconds=90)["exit_code"] == 3
+
+
 def main(argv: Sequence[str]) -> int:
     from engine.api.command import engine_imports, make_dispatcher, pack_root
 
@@ -469,7 +478,8 @@ def main(argv: Sequence[str]) -> int:
             send = (lambda command: made.submit({**command, "origin": origin})) if origin else made.submit
             return SimpleNamespace(store=made.store, dispatcher=SimpleNamespace(submit=send, refuse=made.refuse))
 
-        return run.main(argv, compose=compose)
+        ended = run.main(argv, compose=compose)
+        return SIGN_IN_OVER if ended and sign_in_is_over(host) else ended
 
 
 if __name__ == "__main__":
