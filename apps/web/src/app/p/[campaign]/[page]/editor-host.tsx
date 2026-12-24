@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorFrame } from '../../../../components/editor/EditorFrame';
 import {
   commandAnswerAccepted,
@@ -16,6 +16,10 @@ import type { BlockMap } from '../../../../lib/contract';
 import { makeEditorSlots } from '../../editor-slots';
 import { usePublishApproval, useStoredPage } from '../../../../components/editor/use-stored-page';
 import { publishRequestForPage } from '../../../../lib/preview';
+
+// These change a block where it stands, so its place in the map, and with it
+// its id, is the same on the new revision and it can stay selected.
+const KEEPS_PLACES = new Set(['page.set_style', 'page.swap_picture', 'page.hide_section', 'page.show_section']);
 
 // S6 — the page editor with its inner parts filled (F81, F82, F83).
 // ICC-3: the host supplies the one F95 command runner (edits, history, versions
@@ -36,7 +40,11 @@ export function EditorHost({
   const [selectedBlock, setSelectedBlock] = useState<string | null>(null);
   const [checks, setChecks] = useState<StoredChecks | null>(null);
 
+  const [savedOutcome, setSavedOutcome] = useState<unknown>(undefined);
+  const keepSelection = useRef(false);
+
   useEffect(() => {
+    keepSelection.current = false;
     setShownRevision(revision);
   }, [revision]);
 
@@ -53,11 +61,19 @@ export function EditorHost({
   const baseRunner = useMemo<EditorCommandRunner>(() => makeEditorCommandRunner(), []);
   const runCommand = useCallback<EditorCommandRunner>(
     async (command: unknown) => {
+      if (!commandChangesBlockMap(command)) {
+        const answer = await baseRunner(command);
+        if ((command as { action?: unknown } | null)?.action === 'approval.ask') readApprovalAgain();
+        return answer;
+      }
+      setSavedOutcome({ state: 'running' });
       const answer = await baseRunner(command);
-      if (commandChangesBlockMap(command) && commandAnswerAccepted(answer)) {
+      setSavedOutcome(answer);
+      if (commandAnswerAccepted(answer)) {
+        const sent = command as { name?: string; action?: string };
+        keepSelection.current = KEEPS_PLACES.has(sent.action ?? sent.name ?? '');
         setBlockMapRefresh((count) => count + 1);
       }
-      if ((command as { action?: unknown } | null)?.action === 'approval.ask') readApprovalAgain();
       return answer;
     },
     [baseRunner, readApprovalAgain],
@@ -70,7 +86,7 @@ export function EditorHost({
     }
     let cancelled = false;
     setBlockMap(null);
-    setSelectedBlock(null); // block ids count places on one revision, so a selection never outlives its map
+    if (!keepSelection.current) setSelectedBlock(null); // block ids count places on one revision, so a selection never outlives its map
     void loadEditorBlockMap(runCommand, pageRef, shownRevision).then((map) => {
       if (!cancelled) setBlockMap(map);
     });
@@ -110,6 +126,7 @@ export function EditorHost({
       selected_block_id={selectedBlock}
       on_select_block={setSelectedBlock}
       run_command={runCommand}
+      saved_outcome={savedOutcome}
       on_revision={handleRevision}
       page_info={stored?.page_info}
       brand_colours={stored?.brand_colours}

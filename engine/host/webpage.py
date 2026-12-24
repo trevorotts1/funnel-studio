@@ -1,7 +1,8 @@
 """The one way the engine reads a web page for the agent (F100-A7).
 
 The agent reaches no address of its own choosing. A page is read only when its https address stands in
-the owner's own words, only from the public internet, and only from the network address that was checked.
+the owner's own words or on the company's own page domain, only from the public internet, and only from the
+network address that was checked.
 """
 from __future__ import annotations
 
@@ -11,15 +12,18 @@ import re
 import socket
 import ssl
 import threading
-from typing import Any, Callable, Iterable, List, Optional, Tuple
+import time
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
 TIME_LIMIT = 10  # seconds for one page, its name lookup and its redirects together
 MAX_REDIRECTS = 3
+OWN_PAGE_BYTES = 10_000_000  # the company's own page is compared with its whole stored code
 PAGE_TYPES = ("text/html", "application/xhtml+xml")
 WRITTEN = re.compile(r'https://[^\s<>"]+', re.I)
 NOT_TYPED = "I only read a web page whose address you typed yourself. Send me its full address, starting with https://."
 NOT_PLAIN = "I only read a plain https web address, with no sign-in name and no port number in it."
+NOT_OWN = "That address is not on this company's own page domain, so I did not read it."
 NOT_PUBLIC = "That address is not on the public internet, so I did not read it."
 OTHER_SITE = "That page sends its visitors to another site, so I did not read it. Send me the address of the page itself."
 
@@ -76,13 +80,13 @@ class CheckedConnection(http.client.HTTPSConnection):
         self.sock = ssl.create_default_context().wrap_socket(plain, server_hostname=self.host)
 
 
-def read(host: str, path: str) -> Any:
+def read(host: str, path: str, seconds: float, most: int) -> Any:
     from ufa.campaign.intake import website  # type: ignore
     from ufa.core.contracts.interfaces import Refusal  # type: ignore
 
     site, any_type = host.removeprefix("www."), path == "/robots.txt"
     for _ in range(MAX_REDIRECTS + 1):
-        connection = CheckedConnection(host, public_addresses(host), website.REQUEST_TIMEOUT)
+        connection = CheckedConnection(host, public_addresses(host), seconds)
         try:
             connection.request("GET", path, headers={
                 "User-Agent": f"{website.AGENT}/1.0 (plain HTTPS request; no browser)", "Accept": "text/html"})
@@ -96,18 +100,42 @@ def read(host: str, path: str) -> Any:
                 continue
             if answer.status != 200 or not (any_type or kind in PAGE_TYPES):
                 return website.Answer(answer.status, kind, "")
-            body = answer.read(website.MAX_BYTES)
+            body = answer.read(most)
             return website.Answer(200, kind, body.decode(answer.headers.get_content_charset() or "utf-8", "replace"))
         finally:
             connection.close()
     raise website.FetchFailed("the page sends its visitors on too many times")
 
 
+def read_in_time(asked: Tuple[str, str], seconds: float, most: int) -> Any:
+    from ufa.campaign.intake.website import FetchFailed  # type: ignore
+
+    done: List[Any] = []
+
+    def work() -> None:
+        try:
+            done.append(read(*asked, seconds, most))
+        except Exception as why:
+            done.append(why)
+
+    # shortcut: a page still dripping at the limit keeps this thread until its site stops; close its socket if that ever costs memory
+    reading = threading.Thread(target=work, daemon=True)
+    reading.start()
+    reading.join(TIME_LIMIT)
+    if not done:
+        raise FetchFailed("the page took too long")
+    if isinstance(done[0], (OSError, http.client.HTTPException, ValueError, LookupError)):
+        raise FetchFailed(str(done[0])) from None
+    if isinstance(done[0], Exception):
+        raise done[0]
+    return done[0]
+
+
 def page_reader(owner_words: Callable[[str], Iterable[str]]) -> Callable[..., Any]:
     """The engine's `page_fetch`. `owner_words(host)` gives the owner's own messages that name this host."""
 
     def fetch(url: str, *given: Any) -> Any:
-        from ufa.campaign.intake.website import FetchFailed  # type: ignore
+        from ufa.campaign.intake import website  # type: ignore
         from ufa.core.contracts.interfaces import Refusal  # type: ignore
 
         asked = request_of(url)
@@ -117,24 +145,27 @@ def page_reader(owner_words: Callable[[str], Iterable[str]]) -> Callable[..., An
         # The engine asks a site's robots file before its page.
         if asked not in typed and asked not in {(host, "/robots.txt") for host, _ in typed}:
             raise Refusal(NOT_TYPED)
-        done: List[Any] = []
-
-        def work() -> None:
-            try:
-                done.append(read(*asked))
-            except Exception as why:
-                done.append(why)
-
-        # shortcut: a page still dripping at the limit keeps this thread until its site stops; close its socket if that ever costs memory
-        reading = threading.Thread(target=work, daemon=True)
-        reading.start()
-        reading.join(TIME_LIMIT)
-        if not done:
-            raise FetchFailed("the page took too long")
-        if isinstance(done[0], (OSError, http.client.HTTPException, ValueError, LookupError)):
-            raise FetchFailed(str(done[0])) from None
-        if isinstance(done[0], Exception):
-            raise done[0]
-        return done[0]
+        return read_in_time(asked, website.REQUEST_TIMEOUT, website.MAX_BYTES)
 
     return fetch
+
+
+def own_page_reader(own_domains: Callable[[], Iterable[str]]) -> Callable[[str], Dict[str, Any]]:
+    """The engine's `page_read`: a published page read back live. The agent writes a page's address itself, so only
+    `own_domains()`, the page domain Convert & Flow named for this company, is asked, with or without www."""
+
+    def read_back(url: str) -> Dict[str, Any]:
+        from ufa.core.contracts.interfaces import Refusal  # type: ignore
+
+        asked = request_of(url)
+        if asked is None:
+            raise Refusal(NOT_PLAIN)
+        if asked[0].removeprefix("www.") not in {domain.removeprefix("www.") for domain in own_domains()}:
+            raise Refusal(NOT_OWN)
+        started = time.monotonic()
+        answer = read_in_time(asked, TIME_LIMIT, OWN_PAGE_BYTES)
+        ok = 200 <= answer.status < 300
+        return {"ok": ok, "status": answer.status, "seconds": time.monotonic() - started, "body": answer.text,
+                "error": None if ok else f"HTTP {answer.status}", "address": url}
+
+    return read_back

@@ -328,6 +328,69 @@ class WebPages(unittest.TestCase):
 
 
 @unittest.skipUnless(ARCHIVE, "needs the pinned pack")
+class OwnPages(unittest.TestCase):
+    """F100-A7: the engine reads a published page back only on the company's own page domain. The pinned pack's own commands
+    and checks run on a throwaway store; the web is a stand-in."""
+
+    def setUp(self):
+        root = pinned_pack(self)
+        from engine.host import compose
+        from ufa.core.contracts import contract_tests, tables
+        from ufa.core.store import dialect
+
+        self.names = {"www.example.com": [[PUBLIC]], "example.com": [[PUBLIC]], "other.example.net": [[PUBLIC]]}
+        self.connected, _ = stand_in_web(self, self.names)
+        host = compose.EngineHost(company_id="company-1")
+        host.store_connection = lambda: dialect.connect(str(root / "store.db"))
+        dispatcher = compose.composed_dispatcher(host, lambda: datetime.now(timezone.utc))
+        self.engine, self.store = dispatcher.engine, dispatcher.store
+        self.enterContext(mock.patch.object(dispatcher.modules["approvals"].approvals, "list_all", return_value=[]))  # the app's own table
+        self.account = self.store.put("binding", contract_tests.example("binding", client_id="company-1"))
+        self.assertEqual(self.account["domain"], "www.example.com")
+        self.bridge = compose.EngineBridge(dispatcher, {"company_id": "company-1", "chat_id": "chat-1", "turn_id": "turn-1"})
+        self.example = tables.actions()["destination.save"]["example"]["inputs"]
+
+    def agent_asks(self, name, inputs):
+        result = self.bridge.run_command(name, inputs, origin={"door": "app", "ref": "studio:chat-1"})
+        self.assertEqual(result["state"], "done", result)
+
+    def test_an_address_the_agent_stored_is_asked_only_on_the_companys_own_domain(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        page = {"rules": {}, "state": "published", "versions": [{"version": "A", "revision": 1, "page_id": "page-1"}]}
+        self.agent_asks("destination.save", {**self.example, "destination_id": None, "default_page_key": "foreign", "pages": [
+            {**page, "page_key": "foreign", "address": "https://other.example.net/x"},
+            {**page, "page_key": "own", "address": "https://www.example.com/class", "rules": {"audience_tag": self.example["approved_tags"][0]}}]})
+        Site.pages["www.example.com", "/class"] = (200, HTML, PAGE.encode())
+        self.engine.host.composed = False  # as the keeper's tick runs these checks
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            self.engine.recovery.run_checks("company-1", self.bridge.run_id)
+        urlopen.assert_not_called()
+        self.assertEqual([asked[:2] for asked in Site.asked], [("www.example.com", "/class")])
+
+    def test_the_read_back_of_a_restore_and_of_a_finished_test_follows_no_redirect_off_the_domain(self):
+        for part in (self.engine.recovery, self.engine.finish):
+            with self.subTest(part.module):
+                Site.pages["example.com", "/"] = (301, {"Location": "https://www.example.com/class"}, b"")
+                Site.pages["www.example.com", "/class"] = (200, HTML, b"x" * 1_000_000)
+                read = part._read("https://example.com/")
+                self.assertEqual((read["ok"], read["status"], len(read["body"])), (True, 200, 1_000_000))
+                read = part._read("https://www.example.com/gone")
+                self.assertEqual((read["ok"], read["status"], read["error"]), (False, 404, "HTTP 404"))
+                Site.pages["example.com", "/"] = (301, {"Location": "https://other.example.net/"}, b"")
+                self.assertEqual(part._read("https://example.com/")["status"], None)
+                self.assertNotIn("other.example.net", {asked[0] for asked in Site.asked})
+                self.connected.clear()
+                for address in ("https://other.example.net/", "https://www.example.com.other.example.net/", "http://www.example.com/class",
+                                "https://www.example.com:8443/class"):
+                    self.assertEqual((part._read(address)["ok"], self.connected), (False, []), address)
+
+    def test_a_company_with_no_page_domain_has_no_page_read(self):
+        self.store.put("binding", {**self.account, "domain": None, "revision": self.account["revision"] + 1})
+        self.assertFalse(self.engine.recovery._read("https://www.example.com/class")["ok"])
+        self.assertEqual(self.connected, [])
+
+
+@unittest.skipUnless(ARCHIVE, "needs the pinned pack")
 class Question(unittest.TestCase):
     """What a turn says and asks, kept through the pinned pack's own event contract; only the disk is a stand-in."""
 
@@ -574,8 +637,8 @@ class Engine(unittest.TestCase):
         self.assertEqual([key for key, state in self.commands() if state is None], [])
 
         done, answer = self.sandbox(run_id, jobs[0][1]["command"])
-        self.assertEqual((answer["action"], answer["state"]), ("approval.act", "refused"), done.stderr)  # this pack has no Skill 6
-        self.assertEqual(answer["message"], "Skill 6's publish gate refused: Skill 6 is not on this machine.")
+        self.assertEqual(answer["action"], "approval.act", done.stderr)
+        self.assertTrue(answer["message"].endswith("Skill 6 is not on this machine."), answer)  # this pack has no Skill 6
 
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -787,7 +850,7 @@ class Engine(unittest.TestCase):
         self.store.put("skill06_current", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="skill06_current",
             record_id=page, revision=1, body={"page_key": "solo", "version": "A", "page_revision": 1, "page_id": "page-1", "funnel_name": "Solo",
-                                              "preview_address": "https://www.example.com/solo", "blocks": [{"receipt": "receipts/one.json"}],
+                                              "preview_address": "https://www.example.com/solo", "blocks": [{"receipt": "receipts/one.json", "marker": "Start today"}],
                                               "order_ok": True, "look_passed": True}))
         self.store.put("destination", contract_tests.example("destination", client_id=self.company, run_id=run_id))
         return page

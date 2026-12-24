@@ -506,7 +506,7 @@ export function EditorBlocks({
 
   async function toggleVisible(): Promise<void> {
     if (busyRef.current || state.busy !== null || selectedId === null) return;
-    await runStyle('visible', !hiddenPicture, selectedId);
+    await runStyle('visible', hiddenPicture, selectedId); // hidden now, so visible next
   }
 
   function openSwap(): void {

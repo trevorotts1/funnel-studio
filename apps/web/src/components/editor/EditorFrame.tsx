@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
   Cog,
@@ -54,8 +54,9 @@ import {
   type StoredChecks,
 } from '../../lib/preview';
 import { blockMapSchema } from '../../lib/contract';
-import { annotateHtml, selectionChannel, selectionScriptBody } from '../../lib/select';
+import { annotateHtml, hiddenBlockIds, selectionChannel, selectionScriptBody } from '../../lib/select';
 import { slotElementId } from '../frame/AppFrame';
+import { OlderVersionMark } from '../history';
 import { Button, LoadingCard, cx } from '../ui/primitives';
 import { EDITOR_CSS } from './editor-css';
 
@@ -79,6 +80,7 @@ export type EditorSelectionSlotProps = {
 
 export type EditorBlocksSlotProps = EditorSelectionSlotProps & {
   selected_block_id: string | null;
+  hidden_block_ids?: readonly string[];
 };
 
 export type EditorRevisionSlotProps = {
@@ -86,11 +88,14 @@ export type EditorRevisionSlotProps = {
   revision: number;
   run_command?: EditorFrameRunCommand;
   on_revision?: (revision: number) => void;
+  // Shows an older revision in the frame; null goes back to the current one.
+  on_view_revision?: (revision: number | null) => void;
 };
 
 export type EditorSavedMarkSlotProps = {
   page_ref: string;
   revision: number;
+  outcome?: unknown;
 };
 
 export type EditorSlots = {
@@ -121,6 +126,8 @@ export type EditorFrameProps = {
   brand_colours?: readonly string[];
   run_command?: EditorFrameRunCommand;
   on_revision?: (revision: number) => void;
+  // The last change's answer from the engine, for the saved mark.
+  saved_outcome?: unknown;
   session_token?: string | null;
   fetchImpl?: typeof fetch;
   selection_script?: string | null;
@@ -317,6 +324,7 @@ export function EditorFrame({
   brand_colours,
   run_command,
   on_revision,
+  saved_outcome,
   session_token,
   fetchImpl,
   selection_script,
@@ -338,6 +346,8 @@ export function EditorFrame({
     addressError = error instanceof Error && error.message ? error.message : 'No page was named.';
   }
 
+  // The older revision history is showing. The current one stays loaded beneath it.
+  const [older, setOlder] = useState<{ revision: number; html?: string; reason?: string } | null>(null);
   const [state, dispatch] = useReducer(
     editorReducer,
     { ...initial_state, revision: initial_state?.revision ?? propRevision ?? address?.revision ?? 1 },
@@ -356,8 +366,9 @@ export function EditorFrame({
   // one shown; the reducer holds the same revision once its preview arrives.
   const shownRevision = propRevision ?? state.revision;
   const revisionPending = shownRevision !== state.revision;
-  const displayStatus = revisionPending ? 'loading' : state.status;
-  const displayHtml = revisionPending ? null : state.html;
+  const currentStatus = revisionPending ? 'loading' : state.status;
+  const currentHtml = revisionPending ? null : state.html;
+  const displayStatus = !older ? currentStatus : older.html !== undefined ? 'ready' : older.reason ? 'failed' : 'loading';
   const loadedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -387,6 +398,23 @@ export function EditorFrame({
     };
   }, [hasSource, addressCampaign, addressPage, shownRevision, reload]);
 
+  useEffect(() => setOlder(null), [addressCampaign, addressPage, shownRevision]);
+
+  const olderRevision = older?.revision ?? null;
+  useEffect(() => {
+    if (olderRevision === null || !addressCampaign || !addressPage) return;
+    void loadPreviewHtml(
+      { campaign: addressCampaign, page: addressPage, revision: olderRevision },
+      { fetchImpl: fetchRef.current ?? (tokenRef.current ? undefined : apiFetch), sessionToken: tokenRef.current },
+    ).then((result) =>
+      setOlder((now) =>
+        now?.revision !== olderRevision
+          ? now
+          : { revision: olderRevision, ...(result.ok ? { html: result.html } : { reason: result.reason }) },
+      ),
+    );
+  }, [addressCampaign, addressPage, olderRevision]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onMessage = (event: MessageEvent) => {
@@ -405,16 +433,22 @@ export function EditorFrame({
   }, [block_map]);
 
   const previewDoc = useMemo(() => {
-    if (displayStatus !== 'ready' || typeof displayHtml !== 'string') return '';
-    if (state.mode !== 'edit') return buildPreviewDocument(displayHtml, { mode: state.mode });
+    if (older) return older.html === undefined ? '' : buildPreviewDocument(older.html, { mode: 'preview' });
+    if (currentStatus !== 'ready' || typeof currentHtml !== 'string') return '';
+    if (state.mode !== 'edit') return buildPreviewDocument(currentHtml, { mode: state.mode });
     // F81's marks are placed by the block map's offsets into the stored HTML, so they go in first.
-    return buildPreviewDocument(blockMap ? annotateHtml(displayHtml, blockMap) : displayHtml, {
+    return buildPreviewDocument(blockMap ? annotateHtml(currentHtml, blockMap) : currentHtml, {
       mode: state.mode,
       selection_script:
         selection_script ??
         (blockMap ? selectionScriptBody({ channel: selectionChannel(blockMap.page, blockMap.revision) }) : null),
     });
-  }, [displayStatus, displayHtml, state.mode, selection_script, blockMap]);
+  }, [older, currentStatus, currentHtml, state.mode, selection_script, blockMap]);
+
+  const hiddenBlocks = useMemo(
+    () => (blockMap && typeof currentHtml === 'string' ? hiddenBlockIds(currentHtml, blockMap) : []),
+    [blockMap, currentHtml],
+  );
 
   if (addressError || !address) {
     return (
@@ -445,12 +479,22 @@ export function EditorFrame({
     asked_revision: state.asked_revision,
     asked_status: state.asked_status,
   });
-  const savedMarkProps: EditorSavedMarkSlotProps = { page_ref: pageRef, revision: shownRevision };
+  const savedMarkProps: EditorSavedMarkSlotProps = {
+    page_ref: pageRef,
+    revision: shownRevision,
+    ...(saved_outcome !== undefined ? { outcome: saved_outcome } : {}),
+  };
   const slotExtras = run_command !== undefined || on_revision !== undefined;
   function showSlotRevision(revision: number) {
     if (!Number.isInteger(revision) || revision < 1) return;
     dispatch({ type: 'show_revision', revision });
     on_revision?.(revision);
+  }
+  function viewRevision(viewed: number | null) {
+    setOlder((now) => {
+      if (viewed === null || viewed === shownRevision) return null;
+      return now?.revision === viewed ? now : { revision: viewed };
+    });
   }
   const revisionSlotProps: EditorRevisionSlotProps = {
     page_ref: pageRef,
@@ -464,7 +508,7 @@ export function EditorFrame({
   };
 
   async function askToPublish() {
-    if (state.asking || banner.ask_disabled) return;
+    if (state.asking || banner.ask_disabled || older) return;
     dispatch({ type: 'ask_started' });
     const outcome = await queueAskToPublish({
       page_ref: pageRef,
@@ -490,7 +534,7 @@ export function EditorFrame({
       referrerPolicy="no-referrer"
       srcDoc={previewDoc}
       data-preview-frame="true"
-      data-revision={shownRevision}
+      data-revision={older?.revision ?? shownRevision}
       data-mode={state.mode}
       data-device={state.device}
       onLoad={() => dispatch({ type: 'frame_loaded' })}
@@ -498,7 +542,7 @@ export function EditorFrame({
   );
 
   const overlays =
-    displayStatus === 'ready' && state.mode === 'edit' ? (
+    !older && displayStatus === 'ready' && state.mode === 'edit' ? (
       <>
         <EditorSlot name="editor-selection" className="fs-editor-overlay">
           {blockMap && slots?.['editor-selection']
@@ -506,7 +550,7 @@ export function EditorFrame({
                 page_ref: pageRef,
                 revision: shownRevision,
                 block_map: blockMap,
-                html: displayHtml ?? '',
+                html: currentHtml ?? '',
                 brand_colours,
                 ...(slotExtras
                   ? {
@@ -525,6 +569,7 @@ export function EditorFrame({
                 revision: shownRevision,
                 block_map: blockMap,
                 selected_block_id: selected_block_id ?? null,
+                hidden_block_ids: hiddenBlocks,
                 ...(slotExtras
                   ? {
                       ...(run_command !== undefined ? { run_command } : {}),
@@ -597,14 +642,14 @@ export function EditorFrame({
 
         <div className="fs-editor-topbar-group">
           <EditorSlot name="editor-history">
-            {slots?.['editor-history']?.(revisionSlotProps) ?? null}
+            {slots?.['editor-history']?.({ ...revisionSlotProps, on_view_revision: viewRevision }) ?? null}
           </EditorSlot>
           {banner.ask_visible ? (
             <Button
               variant="primary"
               className="fs-editor-ask"
               data-ask-to-publish="true"
-              disabled={state.asking || banner.ask_disabled}
+              disabled={state.asking || banner.ask_disabled || older !== null}
               onClick={() => void askToPublish()}
             >
               {state.asking ? ASKING_LABEL : ASK_TO_PUBLISH_LABEL}
@@ -629,6 +674,8 @@ export function EditorFrame({
         </p>
       ) : null}
 
+      <OlderVersionMark viewing_revision={olderRevision} current_revision={shownRevision} />
+
       {displayStatus === 'loading' ? (
         <div className="fs-editor-loading" data-editor-loading="true">
           <LoadingCard label={OPENING_PAGE_LABEL} lines={3} />
@@ -636,7 +683,9 @@ export function EditorFrame({
       ) : displayStatus === 'failed' ? (
         <div className="fs-editor-failed" role="alert" data-editor-failed="true">
           <h2 className="fs-editor-failed-title">{PAGE_LOAD_FAILED_TITLE}</h2>
-          <p className="fs-editor-failed-reason">{state.reason ?? 'The page could not be loaded right now.'}</p>
+          <p className="fs-editor-failed-reason">
+            {(older ? older.reason : state.reason) ?? 'The page could not be loaded right now.'}
+          </p>
           <a className="fs-btn" href={editorBackHref(chat_id)}>
             {BACK_TEXT}
           </a>

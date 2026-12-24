@@ -11,6 +11,7 @@ import type { MoreSource } from '../../../components/more/server';
 import { jsonResponse, requireSession } from '../../../lib/auth/http';
 import type { SessionVerifier } from '../../../lib/auth/issuer';
 import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
+import { VERSION_RECORD_KINDS, editorPictures, pageVersionParts, pageVersionRecords } from '../../../lib/editor-records';
 import { readEngineRecords } from '../../../lib/engine-records';
 import { isListKind, type ListKind } from '../../../lib/lists';
 import { STORED_PAGE_KINDS, storedPage } from '../../../lib/stored-page';
@@ -56,9 +57,16 @@ export function makeRecordsHandler(getVerifier: () => SessionVerifier | null, ge
       if (isListKind(kind)) {
         return jsonResponse({ ok: true, records: await readEngineRecords(session, LIST_RECORDS[kind]) });
       }
+      if (kind === 'media') {
+        return jsonResponse({ ok: true, pictures: editorPictures(await readEngineRecords(session, ['media_upload'])) });
+      }
+      const page = query.get('page') ?? '';
       if (kind === 'page') {
-        const records = await readEngineRecords(session, STORED_PAGE_KINDS);
-        return jsonResponse({ ok: true, page: storedPage(records, query.get('page') ?? '') });
+        return jsonResponse({ ok: true, page: storedPage(await readEngineRecords(session, STORED_PAGE_KINDS), page) });
+      }
+      if (kind === 'versions' && pageVersionParts(page)) {
+        const stored = await readEngineRecords(session, VERSION_RECORD_KINDS);
+        return jsonResponse({ ok: true, ...pageVersionRecords(stored, page) });
       }
       if (kind === 'alerts') {
         const alerts = normalizeAlertRecords(await getMoreSource().listCompanyAlerts(companyId), companyId);
