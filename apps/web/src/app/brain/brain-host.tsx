@@ -11,6 +11,7 @@ import {
   type ConnectionReport,
 } from '../../lib/connect';
 import { getMemorySession } from '../../lib/auth/client';
+import { uploadKnowledgeFile } from '../../lib/library';
 import { SESSION_HEADER } from '../../lib/auth/session-constants';
 
 // The framed path keeps its session in page memory only; the sign-in window
@@ -61,7 +62,7 @@ export function BrainHost({ initialTab }: { initialTab: string }) {
   return (
     <BrainScreen
       initial_tab={initialTab}
-      skills_knowledge={({ active_tab }) => <BrainSkillsKnowledge active_tab={active_tab} />}
+      skills_knowledge={({ active_tab }) => <BrainSkillsKnowledge active_tab={active_tab} on_add_file={uploadKnowledgeFile} />}
       connect_window={({ open, focus, on_close }) => (
         <>
           <ConnectionsWindow

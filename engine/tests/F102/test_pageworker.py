@@ -15,6 +15,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -32,12 +33,15 @@ from engine.host.pageworker import (  # noqa: E402
     PathRefused,
     ReadGuard,
     WriteGuard,
+    load_route,
+    runner_env,
 )
 
 WORKER_CMD = (
     f"{shlex.quote(sys.executable)} -m engine.host.pageworker --run {{run_dir}} --stage {{stage}} "
     "--item {item} --kind {kind} --brief {brief} --note {note}"
 )
+ARCHIVE = os.environ.get("UFA_PACK_ARCHIVE")
 LONG_NOTE = "Checked the artifact on disk against the stage rubric line by line."
 
 
@@ -480,6 +484,7 @@ class Reviews(PageWorkerTestBase):
 
         # One model only: no checker route, so the review uses the writer's model.
         self.env["UFA_PAGE_WORKER_AUTHOR_SESSION"] = author_session
+        self.env["SKILL71_REVIEWER_MODEL"] = "stand-in-writer"
         review_note = note_for(self.run_dir, "copy", "stage", "review")
         review_brief_text = review_brief(self.run_dir, review_note, "Stage copy, item stage: review.", "copy/public-copy.md")
         review = run.start("copy", "stage", "review", review_brief_text)
@@ -539,6 +544,63 @@ class Reviews(PageWorkerTestBase):
         self.assertTrue(scores["independent_review"])
         self.assertEqual(scores["reviewer_model"], "stand-in-checker")
         self.assertEqual(scores["author_model"], "stand-in-writer")
+
+    def test_a5_one_model_is_refused_when_skill_71_would_call_the_review_independent(self):
+        writer = self.serve(openai_answer(json.dumps(self._scores())))
+        self.route_file(writer)
+        self.env.pop("SKILL71_REVIEWER_MODEL", None)
+        note = note_for(self.run_dir, "copy", "stage", "review")
+        (self.run_dir / "copy").mkdir()
+        (self.run_dir / "copy" / "public-copy.md").write_text("# Copy\n")
+        review = self.runner.start(
+            "copy", "stage", "review",
+            review_brief(self.run_dir, note, "Stage copy, item stage: review.", "copy/public-copy.md"))
+        self.assertEqual(review["exit"], EXIT_ITEM_FAILED)
+        self.assertIn("SKILL71_REVIEWER_MODEL", review["stderr"])
+        self.assertEqual(writer.request_count(), 0, "refused before the model is called")
+        self.assertFalse(Path(str(note) + ".scores.json").exists(), "no scores, so Skill 71 writes no receipt")
+
+    @unittest.skipUnless(ARCHIVE, "needs the pinned pack")
+    def test_a5_skill_71s_own_receipt_says_whether_a_second_model_reviewed(self):
+        with tarfile.open(ARCHIVE) as pack:
+            pack.extractall(self.root / "pack", filter="data")
+        skill = self.root / "pack" / "71-blackceo-signature-page"
+        model = self.serve(openai_answer(json.dumps(self._scores())))
+        writer = load_route(self.route_file(model), "page_writer")
+        checker_path = write_route(self.root / "checker-route.json", model.address, "openai_chat", "stand-in-checker")
+        checker = load_route(checker_path, "page_checker")
+        # Skill 71's own runner, from its spawn of the review worker to the receipt it stamps.
+        # Only the admission of a whole run is stood in for: this run has one review and no intake.
+        drive = (
+            "import sys; from unittest import mock; sys.path.insert(0, sys.argv[1])\n"
+            "import stage_gate, swarm_runner as s\n"
+            "from pathlib import Path\n"
+            "run = Path(sys.argv[2])\n"
+            "with mock.patch.object(s.governed_runner, 'admit'):\n"
+            "    r = s.Runner(run, s.DEFAULT_CONTRACT, {}, {}, 'generic-shell', sys.argv[3], stages=['copy'])\n"
+            "    r.execute_review('copy:review:stage', {'stage': 'copy', 'kind': 'review', 'item': 'stage'})\n"
+            "print(r.node_state('copy:review:stage'))\n"
+            "print(stage_gate.compute_review_mode(run))\n"
+        )
+        for second, independent, mode in ((None, False, "SELF-REVIEWED"), (checker, True, "INDEPENDENT")):
+            with self.subTest(mode=mode):
+                run = self.root / f"run-{mode}"
+                (run / "copy").mkdir(parents=True)
+                (run / "copy" / "public-copy.md").write_text("# Copy\n")
+                (run / "private" / "receipts").mkdir(parents=True)
+                (run / "private" / "receipts" / "copy.json").write_text('{"author_session": "author-1"}')
+                env = runner_env({**self.env, "UFA_SKILL71_ROOT": str(skill)}, writer, second)
+                if second:
+                    env["UFA_PAGE_WORKER_CHECKER_ROUTE"] = str(checker_path)
+                done = subprocess.run([sys.executable, "-c", drive, str(skill / "scripts"), str(run), WORKER_CMD],
+                                      cwd=run, env=env, text=True, capture_output=True, timeout=120)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                receipt = run / "private" / "reviews" / "copy" / "stage.review.json"
+                self.assertTrue(receipt.is_file(), done.stdout + done.stderr)
+                stamped = json.loads(receipt.read_text(encoding="utf-8"))
+                self.assertIs(stamped["independent_review"], independent)
+                self.assertNotEqual(stamped["reviewer_session"], stamped["author_session"])
+                self.assertIn(f"Review mode: {mode}", done.stdout)
 
 
 if __name__ == "__main__":

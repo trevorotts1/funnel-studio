@@ -13,7 +13,10 @@ import type { SessionVerifier } from '../../../lib/auth/issuer';
 import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/session';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from '../../../lib/auth/supabase';
 import { SupabaseSessionVerifier } from '../../../lib/auth/supabase-store';
+import { createSupabaseCafLinkStore } from '../../../lib/caf-link';
 import { ID_PATTERN } from '../../../lib/contract/common';
+import { EngineRefusal } from '../../../lib/engine';
+import { readEngineAbilities, readEngineRecords, type EngineRecord } from '../../../lib/engine-records';
 import {
   BRAIN_TABS,
   NOTE_TEXT_MAX,
@@ -73,8 +76,49 @@ export function getBrainDeps(): BrainDeps | null {
   return {
     verifier: new SupabaseSessionVerifier(client),
     storeFor: (session) => makeSupabaseBrainStore(client, session),
-    // shortcut: F02's capability report and the integrations list arrive through F95; until then every tool reads Not linked. Add the engine lookup here when F95 is folded in.
-    connectionsFor: () => ({}),
+    connectionsFor: (session) => readConnections(client, session),
+  };
+}
+
+// A booking or checkout address the engine has on file: a campaign's stored target, or a confirmed offer fact.
+function knowsAddress(records: readonly EngineRecord[], words: readonly string[]): boolean {
+  return records.some((record) => {
+    const { target, approved_default, body } = record as {
+      target?: { kind?: unknown };
+      approved_default?: { target?: { kind?: unknown } };
+      body?: { facts?: Array<{ name: string; value: string; state: string }> };
+    };
+    return (
+      [target?.kind, approved_default?.target?.kind].some((kind) => words.includes(String(kind))) ||
+      (record.kind === 'offer' &&
+        (body?.facts ?? []).some(
+          (fact) =>
+            fact.state === 'confirmed' &&
+            fact.value.startsWith('https://') &&
+            words.some((word) => fact.name.toLowerCase().includes(word)),
+        ))
+    );
+  });
+}
+
+async function readConnections(
+  client: ReturnType<typeof createSupabaseAdminClient>,
+  session: StoreSession,
+): Promise<BrainConnectionsInput> {
+  const [abilities, records, caf] = await Promise.all([
+    readEngineAbilities(session),
+    readEngineRecords(session, ['binding', 'destination', 'offer']),
+    createSupabaseCafLinkStore(client).getRecord(session.companyId),
+  ]);
+  return {
+    capability_report: abilities.capability_report,
+    design_link_state: abilities.design_linked,
+    integrations_list: [
+      { kind: 'convert_and_flow', state: caf?.state },
+      { kind: 'ad_accounts', linked: records.some((record) => typeof record.ad_account_id === 'string') },
+      { kind: 'calendar_links', linked: knowsAddress(records, ['booking', 'calendar']) },
+      { kind: 'payment_links', linked: knowsAddress(records, ['checkout', 'payment']) },
+    ],
   };
 }
 
@@ -230,8 +274,12 @@ export function makeBrainHandlers(getDeps: () => BrainDeps | null): BrainHandler
           throw new StoreRefusal('note belongs to another company', 'note');
         }
       }
-      const connections = (await auth.deps.connectionsFor(auth.session)) ?? {};
-      const tools = deriveBrainTools(connections);
+      // An engine that does not answer must not take the Memory notes with it, and says nothing about a link.
+      const connections = await Promise.resolve(auth.deps.connectionsFor(auth.session)).catch((error: unknown) => {
+        if (error instanceof EngineRefusal) return null;
+        throw error;
+      });
+      const tools = connections ? deriveBrainTools(connections) : [];
       const notes = rows.map(safeView);
       return jsonResponse({
         ok: true,
@@ -239,6 +287,7 @@ export function makeBrainHandlers(getDeps: () => BrainDeps | null): BrainHandler
         tools,
         notes,
         can_edit_notes: auth.session.role === 'owner',
+        ...(connections ? {} : { tools_message: 'The engine did not answer, so the state of your tools is not known right now.' }),
       });
     } catch (error) {
       if (error instanceof StoreRefusal && /company_id comes from the session/.test(error.message)) {

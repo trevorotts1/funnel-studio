@@ -914,6 +914,34 @@ test('the database store clears only finished timed jobs of the one company, and
   assert.deepEqual(JSON.parse(sent[1].body), { payload: { engine_refusals: 1 } });
 });
 
+test('F98-A1: the database claim takes a job only while it is still queued, unstopped and on the same attempt', async () => {
+  const sent: Array<{ method: string; query: URLSearchParams; body: string }> = [];
+  const client = createClient('https://project.supabase.example.test', 'planted-server-key', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    realtime: { transport: class {} as never }, // Node 20 has no WebSocket of its own
+    global: {
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        sent.push({ method: String(init?.method), query: new URL(String(input)).searchParams, body: String(init?.body ?? '') });
+        return Response.json([]); // another keeper was first: the filters match no row
+      }) as typeof fetch,
+    },
+  });
+  const claimed = await createSupabaseJobStore({ client }).claimQueued('job_1', A, 2, utcSeconds(at(0)), utcSeconds(at(60)), null);
+  assert.equal(claimed, null, 'the keeper that came second starts nothing');
+  assert.equal(sent.length, 1, 'one statement: nothing is read first and written after');
+  assert.equal(sent[0].method, 'PATCH');
+  assert.deepEqual(Object.fromEntries(sent[0].query), {
+    id: 'eq.job_1',
+    company_id: `eq.${A}`,
+    state: 'eq.queued',
+    attempts: 'eq.2',
+    stop_requested: 'eq.false',
+    select: '*',
+  });
+  const body = JSON.parse(sent[0].body);
+  assert.deepEqual([body.state, body.attempts], ['running', 3]);
+});
+
 // ---------------------------------------------------------------------------
 // Stop, daily limits, payload guard and the tables.
 // ---------------------------------------------------------------------------
