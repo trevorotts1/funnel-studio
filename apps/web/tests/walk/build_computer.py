@@ -46,7 +46,7 @@ DIR, NAMES = Path(os.environ["WALK_DIR"]), json.loads(os.environ["WALK_NAMES"])
 OUTSIDE = int(os.environ["WALK_OUTSIDE_PORT"])
 SHELL, AGENT_BROWSER = os.environ["UFA_HEADLESS_SHELL"], os.environ["UFA_AGENT_BROWSER"]
 PICTURES, HOME = "storage.googleapis.com", "/vercel/sandbox"
-real.PREVIEW = "preview.lead" + "connectorhq.com"  # a name on the job's own list
+real.PREVIEW = "link.convertandflow.com"  # where Convert & Flow's own Preview link led in the cloud proof of December 22, 2026
 real.Played.test = SimpleNamespace(asked=[], tags=[], state={
     "location_id": os.environ["WALK_LOCATION"], "location_name": "Walk Bakery", "preview_host": real.PREVIEW, "funnels": {}, "pages": {}})
 IMAGE, COMPUTERS, FIREWALL = DIR / "image", {}, {}
