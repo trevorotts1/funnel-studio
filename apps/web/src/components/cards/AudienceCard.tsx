@@ -29,7 +29,8 @@ export function AudienceBody({ event_id, payload, on_send_message, confirmed = f
   const initial: AudienceDecisions = {};
   for (const row of payload.rows) initial[row.row_key] = { choice: null, replacement: '' };
   const [decisions, setDecisions] = useState<AudienceDecisions>(initial);
-  const [sent, setSent] = useState(confirmed);
+  const [sentHere, setSentHere] = useState(false);
+  const sent = sentHere || confirmed || payload.confirmed === true;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -65,7 +66,7 @@ export function AudienceBody({ event_id, payload, on_send_message, confirmed = f
     setError('');
     try {
       const result = await sendAudienceConfirmation({ event_id }, payload, decisions, on_send_message);
-      if (result.sent) setSent(true);
+      if (result.sent) setSentHere(true);
     } catch (failure) {
       setError(failure instanceof Error && failure.message ? failure.message : 'The set could not be confirmed.');
     } finally {
@@ -91,6 +92,7 @@ export function AudienceBody({ event_id, payload, on_send_message, confirmed = f
               data-audience-row={row.row_key}
             >
               <span className="text-[13px] font-semibold text-[color:var(--fs-ink)]">{row.audience_name}</span>
+              {row.reason ? <span className="text-[13px] text-[color:var(--fs-ink-muted)]">{row.reason}</span> : null}
               <div className="flex flex-wrap gap-1" role="group" aria-label={`Answer for ${row.audience_name}`}>
                 {CHOICES.map((choice) => (
                   <button

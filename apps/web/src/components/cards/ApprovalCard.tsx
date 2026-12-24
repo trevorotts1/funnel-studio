@@ -141,7 +141,7 @@ export function ApprovalCardView({ approval, viewer, decide, fileHref }: Approva
               className="flex flex-col gap-1 rounded-[8px] border border-[color:var(--fs-line)] bg-[color:var(--fs-panel-raised)] p-2"
             >
               <p className="m-0 text-[13px] font-semibold text-[color:var(--fs-ink)]">{page.page_name}</p>
-              <p className="m-0 break-all text-[11px] text-[color:var(--fs-ink-muted)]">{page.address}</p>
+              <p className="m-0 break-all text-[11px] text-[color:var(--fs-ink-muted)]">{page.address ?? 'The live address is not known yet.'}</p>
               <p className="m-0 text-[11px] text-[color:var(--fs-ink-muted)]">
                 Split: {page.split ?? 'No split stored.'}
               </p>

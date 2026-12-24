@@ -154,8 +154,8 @@ def check_publish_page(raw) -> dict:
     page = _require(raw, PAGE_KEYS, "publish_detail.pages[]")
     if not _is_id(page["page_id"]) or not _is_line(page["page_name"]):
         raise ApprovalError("publish_records_missing", 409, "a stored page record has no valid id or name")
-    if not isinstance(page["address"], str) or not HTTPS_RE.match(page["address"]):
-        raise ApprovalError("publish_records_missing", 409, "a stored page record has no https address")
+    if page["address"] is not None and (not isinstance(page["address"], str) or not HTTPS_RE.match(page["address"])):
+        raise ApprovalError("publish_records_missing", 409, "a stored page record has no valid https address")
     if page["split"] is not None and not _is_line(page["split"]):
         raise ApprovalError("publish_records_missing", 409, "a stored page record has no valid split")
     versions = page["versions"]
@@ -282,7 +282,7 @@ def approval_display(record: dict) -> dict:
     goes_live: list[str] = []
     for page in pages:
         goes_live.append(
-            f"Goes live: {page['page_name']} ({page['page_id']}) at {page['address']}. "
+            f"Goes live: {page['page_name']} ({page['page_id']}) at {page['address'] or 'a live address that is not known yet'}. "
             f"Split: {page['split'] or 'none'}."
         )
         for version in page["versions"]:

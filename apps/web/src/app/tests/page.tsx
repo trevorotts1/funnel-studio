@@ -12,5 +12,7 @@ export default async function TestsPage({
 }) {
   const params = (await searchParams) ?? {};
   const campaign = typeof params.campaign === 'string' && params.campaign.length > 0 ? params.campaign : undefined;
-  return <StoredList kind="tests" initial_filter={campaign ? { campaign } : undefined} />;
+  // A test line of the changes bar names its own test (experimentHref).
+  const test = typeof params.experiment === 'string' && params.experiment.length > 0 ? params.experiment : undefined;
+  return <StoredList kind="tests" initial_filter={campaign || test ? { campaign, test } : undefined} />;
 }

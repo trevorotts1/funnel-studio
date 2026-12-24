@@ -1356,6 +1356,7 @@ test('INTEG-D1: every folded part in PARTS has a live route and page, and the sl
   assert.match(layout, /'chat-list':\s*<ChatListSlot\s*\/>/);
   assert.match(layout, /'setup-pill':\s*<SetupPill\s*\/>/);
   assert.match(layout, /'docked-agent':\s*<DockedAgentSlot\s*\/>/);
+  assert.match(layout, /'board-strip':\s*<BoardStripSlot\s*\/>/);
   const frameSlots = readSource('app/c/frame-slots.tsx');
   for (const name of [
     'ChatList',
@@ -1499,9 +1500,10 @@ test('JOINS1-S1 join: the real EmbedPage inside the real AppFrame mounts the rea
 test('JOINS1-S1 routes: the framed entry resolves every app route and forwards its params', async () => {
   assert.equal(embedFrameChild({}).type, HomePage);
 
-  const conversation = embedFrameChild({ params: { path: ['c', 'chat_demo_1'] } });
+  const conversation = embedFrameChild({ params: { path: ['c', 'chat_demo_1'] }, searchParams: { picture: 'media_1' } });
   assert.equal(conversation.type, ConversationPage);
   assert.deepEqual(await (conversation.props as { params: Promise<unknown> }).params, { chatId: 'chat_demo_1' });
+  assert.deepEqual(await (conversation.props as { searchParams: Promise<unknown> }).searchParams, { picture: 'media_1' });
 
   const editor = embedFrameChild({
     params: { path: ['p', 'run_demo_1', 'parents'] },

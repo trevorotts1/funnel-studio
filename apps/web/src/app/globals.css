@@ -167,6 +167,10 @@ h3 {
   min-width: 0;
 }
 
+.fs-board-strip:empty {
+  display: none;
+}
+
 .fs-screen-placeholder {
   padding: var(--fs-space-xl) 0;
 }

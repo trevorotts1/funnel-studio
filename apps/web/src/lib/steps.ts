@@ -26,8 +26,8 @@ export const eventOriginSchema = z.looseObject({
   ref: z.string().regex(/^\S{1,200}$/).optional(),
 });
 
-// Phase one's step event shape (step_event.json), plus the app's optional
-// turn_id when the stored row carries one and any fields the pack adds later.
+// Phase one's step event shape (step_event.json), plus the app's turn_id (the
+// events route adds it: the engine names none) and any fields the pack adds later.
 export const stepEventSchema = z.looseObject({
   event_id: idSchema,
   run_id: idSchema,
@@ -130,8 +130,6 @@ export type SelectedSteps = {
 // Keep stored order. Events with another chat's origin are not this chat's and
 // are left out. If events carry turn_id, the shown turn is filtered to it; when
 // they do not, every event of this chat is the turn shown.
-// shortcut: without a stored turn_id, scope a turn with initial_after; add a
-// stored turn_id to every event when F100's turn writer names one.
 export function selectSteps(
   events: readonly ChatEvent[],
   originTag: string,

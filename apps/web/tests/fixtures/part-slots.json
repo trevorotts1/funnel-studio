@@ -490,6 +490,11 @@
         "prop": "focus",
         "type": "\"model\" | \"convert_and_flow\" | \"browser\"",
         "description": "which connection to open on"
+      },
+      {
+        "prop": "on_close",
+        "type": "function",
+        "description": "tells the screen the window was closed, so it can be opened again"
       }
     ]
   },

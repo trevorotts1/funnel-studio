@@ -259,6 +259,8 @@ export type ConnectionsWindowProps = {
   open: boolean;
   focus?: ConnectFocus;
   onClose?: () => void;
+  // Another window is open on top: this one takes no keys, clicks or focus.
+  suspended?: boolean;
   // Stand-in report for rendering without a network call; when omitted the
   // window loads GET /api/connect for the signed-in company.
   report?: ConnectionReport;
@@ -269,7 +271,7 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export function ConnectionsWindow({ open, focus, onClose, report, actions }: ConnectionsWindowProps) {
+export function ConnectionsWindow({ open, focus, onClose, suspended = false, report, actions }: ConnectionsWindowProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [closedLocally, setClosedLocally] = useState(false);
@@ -320,23 +322,18 @@ export function ConnectionsWindow({ open, focus, onClose, report, actions }: Con
 
   useEffect(() => {
     if (!visible || report !== undefined || loadState !== 'idle') return;
-    let cancelled = false;
+    // No cancel on cleanup: this very state change re-runs the effect, and would drop the answer.
     setLoadState('loading');
     act
       .fetchConnectionReport()
       .then((next) => {
-        if (cancelled) return;
         setLoadedReport(next);
         setLoadState('ready');
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
         setLoadError(errorMessage(error, 'The connections could not be loaded right now.'));
         setLoadState('failed');
       });
-    return () => {
-      cancelled = true;
-    };
   }, [visible, report, loadState, act]);
 
   // Open on the section named by `focus` (or the first control); give focus
@@ -359,7 +356,7 @@ export function ConnectionsWindow({ open, focus, onClose, report, actions }: Con
 
   // Escape closes the window; Tab and Shift+Tab wrap at its edges and stay inside.
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || suspended) return;
     function onKeyDown(event: KeyboardEvent) {
       const dialog = dialogRef.current;
       if (!dialog) return;
@@ -380,7 +377,7 @@ export function ConnectionsWindow({ open, focus, onClose, report, actions }: Con
     }
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [visible, closeWindow]);
+  }, [visible, suspended, closeWindow]);
 
   function clearFeedback() {
     setActionError('');
@@ -500,7 +497,7 @@ export function ConnectionsWindow({ open, focus, onClose, report, actions }: Con
   const addFormId = `${titleId}-add-form`;
 
   return (
-    <div className="fs-connect-overlay" data-connect-window="true">
+    <div className="fs-connect-overlay" data-connect-window="true" inert={suspended}>
       <style>{CONNECT_CSS}</style>
       <div
         ref={dialogRef}

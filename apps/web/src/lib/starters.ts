@@ -670,6 +670,13 @@ function clearSelection(state: HomeState): HomeState {
   };
 }
 
+// Words the owner typed are never replaced by a ready sentence.
+function withReady(state: HomeState, sentence: string): Pick<HomeState, 'text' | 'ready_applied'> {
+  return state.ready_applied || state.text.trim() === ''
+    ? { text: sentence, ready_applied: true }
+    : { text: state.text, ready_applied: false };
+}
+
 function adSentence(way: WayToStart | null, name: string): string {
   const template = way?.ad_ready_sentence ?? 'Make a page from my ad "{ad}".';
   return template.replace('{ad}', name);
@@ -682,8 +689,7 @@ export function homeReducer(state: HomeState, action: HomeAction): HomeState {
       if (!starter) return state;
       return {
         ...state,
-        text: starter.ready_sentence,
-        ready_applied: true,
+        ...withReady(state, starter.ready_sentence),
         selected_starter_id: starter.id,
         selected_way_id: null,
         ad_name: null,
@@ -697,8 +703,7 @@ export function homeReducer(state: HomeState, action: HomeAction): HomeState {
       if (!way) return state;
       return {
         ...state,
-        text: way.ready_sentence,
-        ready_applied: true,
+        ...withReady(state, way.ready_sentence),
         selected_way_id: way.id,
         ad_name: null,
         ad_id: null,
@@ -724,8 +729,7 @@ export function homeReducer(state: HomeState, action: HomeAction): HomeState {
       const way = findWay(findStarter(state.selected_starter_id), state.selected_way_id);
       return {
         ...state,
-        text: adSentence(way, name),
-        ready_applied: true,
+        ...withReady(state, adSentence(way, name)),
         ad_name: name,
         ad_id: action.ad_id ?? null,
         ad_picker_open: false,
