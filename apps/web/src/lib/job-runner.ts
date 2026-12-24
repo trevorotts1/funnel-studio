@@ -20,7 +20,7 @@ import {
 } from './approvals';
 import { SupabaseAuthStore } from './auth/supabase-store';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
-import { CafLinkService, createSupabaseCafLinkStore } from './caf-link';
+import { CafLinkService, createSupabaseCafLinkStore, SKILL6_REVOKED_EXIT_CODE } from './caf-link';
 import type { ModelConnectionRecord } from './connect';
 import { parseHeaderLine } from './contract';
 import { callEngine, EngineRefusal } from './engine';
@@ -481,6 +481,10 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   await rt.jobs
     .bumpDailyUsage(job.company_id, easternDay(rt.now()), { sandbox_seconds: seconds })
     .catch(() => undefined);
+  // The link must say so before the job waits on it, or the next keeper would start the job again.
+  if (outcome.state === 'waiting' && outcome.waiting_on === 'sign-in') {
+    await caf.handleSkill6Exit(job.company_id, SKILL6_REVOKED_EXIT_CODE);
+  }
   return outcome;
 }
 
