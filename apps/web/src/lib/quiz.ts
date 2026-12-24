@@ -380,6 +380,16 @@ export function placeholderLines(words: readonly unknown[]): string[] {
   });
 }
 
+// The quiz revision an accepted change made.
+export function revisionAfterChange(answer: unknown, before: number): number {
+  return (
+    extractQuizSteps(answer)?.revision ??
+    numberField(detailsOf(answer)?.revision) ??
+    (isRecord(answer) ? numberField(answer.observed_version) : null) ??
+    before + 1
+  );
+}
+
 function draftAfterAnswer(answer: unknown, previous: QuizDraftInfo, addedStep: boolean): QuizDraftInfo {
   const next: { offered?: boolean; placeholder_words?: string[] } = {};
   if (previous.offered !== undefined) next.offered = previous.offered;
@@ -499,11 +509,7 @@ export async function sendStepCommand(
 
   const details = detailsOf(answer);
   const extracted = extractQuizSteps(answer);
-  const revision =
-    extracted?.revision ??
-    numberField(details?.revision) ??
-    (isRecord(answer) ? numberField(answer.observed_version) : null) ??
-    steps.revision + 1;
+  const revision = revisionAfterChange(answer, steps.revision);
   const newSteps = extracted ?? applyStepChangeLocally(steps, kind, command.input.block_id, revision);
   const draftNext = draftAfterAnswer(answer, draft, kind === 'add');
   const description = oneLine(
@@ -707,11 +713,7 @@ async function sendWordCommand(
 
   const details = detailsOf(answer);
   const extracted = extractQuizSteps(answer);
-  const revision =
-    extracted?.revision ??
-    numberField(details?.revision) ??
-    (isRecord(answer) ? numberField(answer.observed_version) : null) ??
-    steps.revision + 1;
+  const revision = revisionAfterChange(answer, steps.revision);
   const newSteps = extracted ?? { ...steps, revision };
   const description = oneLine(
     typeof details?.description === 'string' ? details.description : '',
@@ -1064,6 +1066,7 @@ export type QuizStateInit = Partial<QuizState> & {
 export type QuizAction =
   | { type: 'load'; steps: QuizSteps | null; map?: QuizMap | null; draft?: QuizDraftInfo; history?: QuizHistoryEntry[] }
   | { type: 'set_map'; map: QuizMap | null }
+  | { type: 'refresh'; steps: QuizSteps | null; map: QuizMap | null }
   | { type: 'select'; item: QuizOpenItem }
   | { type: 'set_mode'; mode: QuizMode }
   | { type: 'set_device'; device: QuizDevice }
@@ -1139,6 +1142,20 @@ export function quizReducer(state: QuizState, action: QuizAction): QuizState {
           ? initialPreviewWalk(state.steps, action.map)
           : state.preview,
       };
+    // The engine's own steps and map after a change: the open step, the mode and the history stay.
+    case 'refresh': {
+      const steps = action.steps ?? state.steps;
+      const map = action.map ?? state.map;
+      let open = state.open;
+      if (steps && open.kind === 'step' && !openItemExists(steps, open)) {
+        // A new step carries a guessed id until the engine names it, so its place is what stays.
+        const { step_id } = open;
+        const here = steps.steps[state.steps?.steps.findIndex((step) => step.step_id === step_id) ?? -1];
+        if (here) open = { kind: 'step', step_id: here.step_id };
+      }
+      const next = { ...state, steps, map, open: normalizeOpenItem(steps, open) };
+      return { ...next, preview: initialPreviewWalk(steps, previewMap(next)) };
+    }
     case 'select':
       if (!openItemExists(state.steps, action.item)) return state;
       return { ...state, open: action.item, mode: state.mode === 'map' ? 'edit' : state.mode };

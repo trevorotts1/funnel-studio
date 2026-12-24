@@ -796,6 +796,28 @@ begin
 end
 $$;
 
+-- 1b. LIVETEST: a real Supabase project hands anon and authenticated rights no
+-- migration names. 0021 takes them back.
+savepoint supabase_defaults;
+do $$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; end $$;
+grant all on all tables in schema public to anon;
+grant truncate, references, trigger on all tables in schema public to authenticated;
+grant delete on public.approvals to authenticated;
+\ir ../migrations/0021_only_named_grants.sql
+select wall_test.audit();
+do $$
+declare t record;
+begin
+  for t in select oid, relname from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'v') loop
+    perform wall_test.require(not has_table_privilege('anon'::name, t.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'), format('anon has no right on %s', t.relname));
+    perform wall_test.require(not has_table_privilege('authenticated'::name, t.oid, 'TRUNCATE, REFERENCES, TRIGGER'), format('authenticated cannot truncate %s', t.relname));
+  end loop;
+  perform wall_test.require(has_table_privilege('authenticated'::name, 'public.chats', 'SELECT, INSERT'), 'authenticated keeps the rights its row rules name');
+  perform wall_test.ok('rights Supabase adds by itself are taken back');
+end
+$$;
+rollback to savepoint supabase_defaults;
+
 -- 2. F94-A1: each company's signed-in session tries every table and view.
 select set_config('request.jwt.claims', wall_test.claims_json('11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'a0000000-0000-4000-8000-000000000001'::uuid), true);
 set local role authenticated;
@@ -944,6 +966,54 @@ begin
 end
 $$;
 rollback to savepoint oversight_append_only;
+
+-- 3d. DBREAL: a running job with a live lease is handed its Convert & Flow
+--     value and one secret_reads row says so; without a lease it gets neither.
+savepoint hand_over;
+grant usage on schema wall_test to service_role;
+create schema if not exists vault;
+do $vault_setup$
+begin
+  -- The throwaway database has no Supabase Vault; stand in for what is read.
+  if to_regclass('vault.decrypted_secrets') is null then
+    execute 'create table vault.secrets (name text unique, secret text)';
+    execute 'create view vault.decrypted_secrets as select name, secret as decrypted_secret from vault.secrets';
+    execute $q$insert into vault.secrets values ('caf:11111111-1111-4111-8111-111111111111:caf_location_id', 'fixture-location')$q$;
+  else
+    execute $q$select vault.create_secret('fixture-location', 'caf:11111111-1111-4111-8111-111111111111:caf_location_id', '')$q$;
+  end if;
+end
+$vault_setup$;
+insert into public.jobs (id, company_id, kind, state, attempts, lease_expires_at, request_key) values
+  ('10000019-1111-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'heavy', 'running', 1, now() + interval '5 minutes', 'dbreal-live'),
+  ('10000019-1111-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', 'light', 'running', 1, now() - interval '5 minutes', 'dbreal-late');
+set local role service_role;
+do $$
+declare
+  v_value text;
+  v_late boolean := false;
+begin
+  v_value := public.caf_hand_over_secret('11111111-1111-4111-8111-111111111111', 'caf_location_id', '10000019-1111-4000-8000-000000000001', 'job_runner');
+  perform wall_test.require(v_value = 'fixture-location', 'DBREAL a running job gets the value');
+  begin
+    perform public.caf_hand_over_secret('11111111-1111-4111-8111-111111111111', 'caf_location_id', '10000019-1111-4000-8000-000000000002', 'job_runner');
+  exception when raise_exception then
+    v_late := true;
+  end;
+  perform wall_test.require(v_late, 'DBREAL a job whose lease ran out gets nothing');
+end
+$$;
+reset role;
+do $$
+begin
+  perform wall_test.require(
+    (select count(*) from public.secret_reads where job_id in ('10000019-1111-4000-8000-000000000001', '10000019-1111-4000-8000-000000000002')
+      and secret_name = 'caf_location_id' and reader = 'job_runner') = 1,
+    'DBREAL one secret_reads row for the hand-over');
+  perform wall_test.ok('DBREAL a running job is handed its value and the read is logged');
+end
+$$;
+rollback to savepoint hand_over;
 
 -- 4. F94-A3: probes fail the audit and name themselves; safe views pass.
 select wall_test.expect_audit_names(

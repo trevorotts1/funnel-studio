@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { httpsUrlSchema, idSchema, lineSchema, mediaRefSchema, timeSchema } from './contract/common';
 import type { StoreSession } from './store';
 
@@ -246,7 +247,7 @@ export function messageWithAdReferences(text: string, ads: readonly Pick<AdView,
   return base.length > 0 ? `${base} ${references.join(' ')}` : references.join(' ');
 }
 
-export async function defaultLoadAds(fetchImpl: typeof fetch = fetch): Promise<AdListResult> {
+export async function defaultLoadAds(fetchImpl: typeof fetch = apiFetch): Promise<AdListResult> {
   const response = await fetchImpl(ADS_ROUTE, {
     method: 'GET',
     headers: { accept: 'application/json' },

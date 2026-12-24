@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useEffect, useState } from 'react';
+import { apiFetch } from '../../lib/auth/client';
 import { LoadingCard } from '../ui/primitives';
 
 // F111 — the "Today's limits" part that F91's Settings screen hosts through
@@ -78,7 +79,7 @@ export function TodayLimits({ data = null, load, route = LIMITS_ROUTE }: TodayLi
     const run =
       load ??
       (async () => {
-        const response = await fetch(route, {
+        const response = await apiFetch(route, {
           method: 'GET',
           cache: 'no-store',
           credentials: 'same-origin',
