@@ -22,6 +22,7 @@ import {
   decodeSessionCookie,
   readSessionCookieToken,
   readSessionHeader,
+  SESSION_HEADER,
   type SessionClaims,
 } from './auth/session';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
@@ -1045,6 +1046,16 @@ export function sessionTokenFromCookieValue(value: string | undefined | null): s
   return decoded?.access_token ?? null;
 }
 
+// The admin console is a top page only. A framed session travels in the session
+// header, so here the header is never a way in: any sign of a frame is refused.
+export function adminToken(headers: Pick<Headers, 'get'>, cookieToken: string | null): string | null {
+  const framed =
+    headers.get(SESSION_HEADER) !== null ||
+    headers.get('x-fs-frame') === '1' ||
+    headers.get('sec-fetch-dest') === 'iframe';
+  return framed ? null : cookieToken;
+}
+
 type AuthorisedAdmin =
   | { ok: true; deps: SupportDeps; actor: AdminActor }
   | { ok: false; response: Response };
@@ -1053,7 +1064,7 @@ async function authoriseAdminRequest(
   request: Request,
   getDeps: () => SupportDeps | null,
 ): Promise<AuthorisedAdmin> {
-  const token = tokenFromRequest(request);
+  const token = adminToken(request.headers, readSessionCookieToken(request));
   if (!token) {
     return {
       ok: false,

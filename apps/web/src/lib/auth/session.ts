@@ -148,7 +148,7 @@ export function decodeSessionCookie(value: string): { access_token: string; refr
 
 // One first-party cookie for the top page: path only, never a Domain, never
 // readable by scripts, never sent cross-site.
-export function serializeSessionCookie(session: Session, nowMs: number): string {
+export function serializeSessionCookie(session: Pick<Session, 'token' | 'expires_at'>, nowMs: number): string {
   const maxAge = Math.max(0, Math.floor((Date.parse(session.expires_at) - nowMs) / 1000));
   return `${SESSION_COOKIE}=${encodeSessionCookie(session)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 }

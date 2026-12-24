@@ -7,9 +7,10 @@
 
 import * as React from 'react';
 import { cookies, headers } from 'next/headers';
-import { SESSION_COOKIE, SESSION_HEADER } from '../../lib/auth/session-constants';
+import { SESSION_COOKIE } from '../../lib/auth/session-constants';
 import {
   ADMIN_CONSOLE_PATH,
+  adminToken,
   authoriseAdminToken,
   getSupportDeps,
   sessionTokenFromCookieValue,
@@ -20,8 +21,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function AdminPage() {
   const jar = await cookies();
-  const headerToken = (await headers()).get(SESSION_HEADER);
-  const token = headerToken ?? sessionTokenFromCookieValue(jar.get(SESSION_COOKIE)?.value);
+  const token = adminToken(await headers(), sessionTokenFromCookieValue(jar.get(SESSION_COOKIE)?.value));
   const deps = getSupportDeps();
   const auth = deps ? await authoriseAdminToken(token, deps) : null;
   if (!auth || !auth.ok) {
