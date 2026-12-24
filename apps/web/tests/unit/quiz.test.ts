@@ -1423,6 +1423,33 @@ test('ICC-4: readStoredQuiz reads the latest quiz record and its events for the 
   assert.equal(await readStoredQuiz(client, 'company-c', 'quiz_demo_1'), null);
   assert.equal(await readStoredQuiz(client, 'company-a', 'bad/id'), null);
 
+  assert.deepEqual([data?.convert_and_flow_url, data?.quiz_installed], [null, false]);
+
+  // Installed, the menu opens the quiz page's own place in Convert & Flow, from the ids the engine stored.
+  const draft = quizRecordRow();
+  const stored = JSON.parse(String(draft.text));
+  stored.body.page_revision = { record_id: 'run_demo_1:quiz:A', page_key: 'quiz', version: 'A' };
+  const installed = (company: string) => ({
+    client_id: company,
+    kind: 'skill06_current',
+    record_id: 'run_demo_1:quiz:A',
+    revision: 1,
+    text: JSON.stringify({ client_id: company, location_id: 'loc 1', body: { page_id: 'pg_1' } }),
+  });
+  const opened = async (company: string) =>
+    readStoredQuiz(
+      fakeQuizDb({ records: [{ ...draft, kind: 'quiz', text: JSON.stringify(stored) }, installed(company)] }),
+      'company-a',
+      'quiz_demo_1',
+    );
+  const own = await opened('company-a');
+  assert.deepEqual(
+    [own?.convert_and_flow_url, own?.quiz_installed],
+    ['https://app.convertandflow.com/v2/location/loc%201/page-builder/pg_1', true],
+  );
+  const other = await opened('company-b');
+  assert.deepEqual([other?.convert_and_flow_url, other?.quiz_installed], [null, false], 'another company\'s page is never named');
+
   const failing = {
     schema() {
       return failing;

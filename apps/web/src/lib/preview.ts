@@ -525,6 +525,7 @@ export type EditorPageInfo = {
   address: string;
   has_source: boolean;
   picture_src?: string | null;
+  picture_taken_at?: string | null;
   convert_and_flow_url?: string | null;
 };
 
@@ -546,7 +547,7 @@ export function safePictureSrc(value: unknown): string | null {
   const src = value.trim();
   if (src.length === 0 || src.length > 2048 || /\s/.test(src)) return null;
   if (httpsUrlSchema.safeParse(src).success) return src;
-  if (/^\/api\/files\/[A-Za-z0-9._-]{1,200}(?:\?[A-Za-z0-9_.~%&=-]{1,1000})?$/.test(src)) return src;
+  if (/^\/api\/files\/(?:[A-Za-z0-9._-]|%3A){1,200}(?:\?[A-Za-z0-9_.~%&=-]{1,1000})?$/.test(src)) return src;
   return null;
 }
 

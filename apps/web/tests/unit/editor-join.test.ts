@@ -350,6 +350,29 @@ test('F80-A5: a page the engine placed but never made opens on Convert & Flow, w
     assert.equal(button?.textContent, "Open the page's web address");
     assert.ok(!container.textContent.includes('Open in Convert & Flow'));
   });
+  // The picture taken of that address is asked for with the session, and the screen says when it was taken.
+  const picture = {
+    kind: 'placed_picture',
+    record_id: `${RUN}:solo`,
+    revision: 2,
+    run_id: RUN,
+    body: {
+      page_key: 'solo',
+      address: 'https://pages.example.test/solo',
+      taken_at: '2026-12-24T09:10:00Z',
+      pictures: [{ view: 'desktop', file: `runs/${COMPANY}/${RUN}/placed/solo-r2-1440.png` }],
+    },
+  };
+  await open([placed, picture], async ({ container, requests }) => {
+    assert.ok(requests.includes(`GET /api/files/${encodeURIComponent(`${RUN}:solo:r2:placed_desktop`)}`), requests.join(' '));
+    assert.ok(container.textContent.includes('Picture taken December 24, 2026 at 4:10 AM Eastern.'));
+    assert.ok(!container.textContent.includes('No picture is stored'));
+  });
+  // The page has moved to another address since: that picture shows another page.
+  const moved = { ...placed, pages: [{ ...placed.pages[0], address: 'https://pages.example.test/new' }] };
+  await open([moved, picture], async ({ container }) => {
+    assert.ok(container.textContent.includes('No picture is stored for this page.'));
+  });
   await open([placed, made], async ({ find }) => {
     assert.ok(find((entry) => entry.localName === 'iframe'), 'a page made here opens in the editor');
     assert.equal(find((entry) => attr(entry, 'data-page-address') === 'true')?.textContent, 'https://pages.example.test/solo');

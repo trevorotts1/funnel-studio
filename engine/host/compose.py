@@ -198,6 +198,20 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
             host.composed = before
 
     dispatcher._handlers["ads.match_page"] = match_page_here
+    save = dispatcher._handlers["destination.save"]
+
+    def save_then_picture(command: Mapping[str, Any]) -> Any:
+        """A page placed here and never made has no picture (F80-A5): a page job takes it, and the page is placed either way."""
+        result = save(command)
+        if result["state"] == "done" and "page.picture" in dispatcher._handlers:
+            try:
+                queue_placed_pictures(host, engine.store, command, result["object_refs"][0])
+            except Exception:  # noqa: BLE001  the page is placed; without a picture its screen says so
+                pass
+        return result
+
+    if not host.sandbox:
+        dispatcher._handlers["destination.save"] = save_then_picture
     return dispatcher
 
 
@@ -267,6 +281,15 @@ def queue_heavy(host: Any, company_id: str, run_id: str, name: str, inputs: Mapp
          (company_id, key, chat.group(1) if chat else None, run_id,
           json.dumps({"company_id": company_id, "command": command})))
     return str(rows(host, "SELECT id FROM public.jobs WHERE company_id = %s::uuid AND request_key = %s", (company_id, key))[0][0])
+
+
+def queue_placed_pictures(host: Any, store: Any, command: Mapping[str, Any], saved: Mapping[str, Any]) -> None:
+    """One page job for the pages with an address that nobody made here. It carries no address: the engine reads the stored one."""
+    client_id, run_id = command["client_id"], command["run_id"]
+    if any(page["address"] and not any(store.get(client_id, "page_revision", f"{run_id}:{page['page_key']}:{version['version']}")
+                                       for version in page["versions"]) for page in command["inputs"]["pages"]):
+        queue_heavy(host, client_id, run_id, "page.picture", {"destination_id": saved["id"]}, {},
+                    request_key=f"placed-picture:{saved['id']}:{saved['revision']}")
 
 
 def take_back_inner(dispatcher: Any, command: Mapping[str, Any]) -> None:

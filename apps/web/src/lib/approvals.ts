@@ -453,7 +453,7 @@ export function publishPagesFromStoredRecords(
               storedIdOrNull(entry.file);
             if (ref) return ref;
           }
-          const kept = pagePictureRef(state.recordId, installed, entries, view, live);
+          const kept = pagePictureRef(state.recordId, installed, entries, view, live ? 'live_' : '');
           if (kept) return kept;
         }
         return null;
