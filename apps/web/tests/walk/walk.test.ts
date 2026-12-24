@@ -23,13 +23,12 @@ const CALLS = 'a job nobody has: every call in the frame carries the session';
 const ACCOUNT = 'a job nobody has: the engine\'s account record';
 const TILES = 'a job nobody has: the same numbers can be asked for twice';
 const AGAIN = 'a job nobody has: an open chat shows what is written next';
-const BUILD = 'a job nobody has: a yes to a plan starts its build';
 const RUN_A = 'run-walk-a';
 const RUN_B = 'run-walk-b';
 
 const inOneDay = () => new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-// The model's words. It asks for the owner's yes once, and goes on once a yes is in what the engine gives it back.
+// The model's words. It asks for the owner's yes once, and sends the build itself when the engine tells it to after the yes.
 function replyAsModel({ messages, tools }: ModelCall): ModelReply {
   const lastOwner = messages.map((message) => message.role).lastIndexOf('user');
   const asked = JSON.stringify(messages[lastOwner]?.content ?? '');
@@ -52,7 +51,19 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
       },
     };
   }
-  return { text: WENT_ON };
+  if (results.length === 2 && String(results[1].content).includes('Send page.build now')) {
+    return {
+      text: WENT_ON,
+      tool: {
+        name: tool('page.build'),
+        arguments: {
+          page_key: 'bread-class', page_kind: 'opt_in', promise_id: 'promise-1', offer_revision: 1, design_system: 2, visitor_temperature: 'cold',
+          ad_match_brief: null, form_id: null, picture_limit: 0, picture_approval_id: null,
+        },
+      },
+    };
+  }
+  return { text: 'There is nothing to build.' };
 }
 
 // What the support person's authenticator app shows for this key (RFC 6238).
@@ -110,6 +121,8 @@ test('WALK: one client from start to finish', async (t) => {
         and kind = 'turn' order by created_at desc limit 1`) as Array<{ state: string; waiting_on: string | null; reason: string | null }>;
       return !['queued', 'running'].includes(job.state) && job;
     });
+  const heavyJobs = (client: Client) =>
+    stack.rows(`select payload from public.jobs where company_id = '${client.company}' and kind = 'heavy'`) as Array<{ payload: { command: string[] } }>;
   const openFromCommandCenter = async (client: Client) => {
     browser ??= await chromium.launch();
     const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
@@ -261,6 +274,7 @@ test('WALK: one client from start to finish', async (t) => {
       await a.frame.locator('summary', { hasText: 'Waiting at step' }).last().click({ timeout: 10_000 });
       await shows(a, 'Your campaign has started.');
       await shows(a, PLAN_LINE);
+      assert.deepEqual(heavyJobs(a), [], 'nothing is built before the yes');
     });
 
     await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}`, async () => {
@@ -276,16 +290,17 @@ test('WALK: one client from start to finish', async (t) => {
       await shows(a, WENT_ON);
     });
 
-    await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}, ${BUILD}`, async () => {
-      const yes = stack.rows(`select 1 from public.approvals where company_id = '${a.company}' and status = 'approved'`);
-      assert.equal(yes.length, 1, 'there is no yes to act on yet');
-      const jobs = await until('what the yes started', 90_000, async () => {
-        await stack.runKeeper();
-        const rows = stack.rows(`select kind, state, reason from public.jobs where company_id = '${a.company}' and kind <> 'turn'
-          and coalesce(payload ->> 'engine_tick', '') <> 'true'`) as Array<{ kind: string; state: string; reason: string | null }>;
-        return rows.some((job) => job.kind === 'heavy' || job.state === 'failed') && rows;
-      });
-      assert.ok(jobs.some((job) => job.kind === 'heavy'), JSON.stringify(jobs));
+    await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}, ${AGAIN}`, async () => {
+      const [yes, ...others] = stack.rows(`select approval_id from public.approvals where company_id = '${a.company}' and status = 'approved'`);
+      assert.ok(yes && others.length === 0, 'there is no one yes to act on yet');
+      await stack.runKeeper();
+      const [build, ...more] = heavyJobs(a);
+      assert.ok(build, 'the yes built nothing');
+      assert.equal(more.length, 0, 'one yes, one build');
+      const { command } = build.payload;
+      assert.deepEqual([command[command.indexOf('--action') + 1], command[command.indexOf('--approval') + 1]], ['page.build', yes.approval_id]);
+      const failed = stack.rows(`select reason from public.jobs where company_id = '${a.company}' and kind = 'light' and state = 'failed'`);
+      assert.deepEqual(failed, []);
     });
 
     await step("the lists and results show the company's own rows", `JOINS1, ${TILES}`, async () => {
