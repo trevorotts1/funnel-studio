@@ -148,7 +148,7 @@ export interface RateLimiter {
 }
 
 export type DoorsDeps = {
-  boxes: Pick<AuthStore, 'getPairedBox'>;
+  boxes: Pick<AuthStore, 'getPairedBox' | 'getCompanyRecord'>;
   store: DoorStore;
   jobs: JobStore;
   appAddress: string;
@@ -1551,7 +1551,18 @@ async function authoriseDoorRequest(
       response: refuse('door_call_malformed', 'The call is not one of the six version 1 calls.', 400),
     };
   }
-  return { ok: true, box, call: parsed.data, nowMs };
+  const call = parsed.data;
+  // Campaigns move in before the app is turned on and out after it is turned off (Design 7), and
+  // Command Center's own event pull (the schedule door) only reads what is already stored.
+  const worksWhileOff =
+    call.call === 'transfer_campaign' || (call.call === 'read_events' && call.door === 'schedule');
+  if (!worksWhileOff && (await deps.boxes.getCompanyRecord(box.company_id))?.app_on !== true) {
+    return {
+      ok: false,
+      response: refuse('app_not_on', 'Funnel Studio is not turned on for your company yet.', 403),
+    };
+  }
+  return { ok: true, box, call, nowMs };
 }
 
 export type DoorHandler = (request: Request) => Promise<Response>;
