@@ -779,6 +779,8 @@ test('F122-A4: with the company app off its paired box is refused and nothing is
   assert.equal((await h.jobs.listJobs({ company_id: COMPANY_A })).length, 0);
 
   // Moving campaigns in comes before the switch, and Command Center's event pull keeps reading.
+  const mayMove = await callA(h, { ...read, request_key: 'req_off_may_move', door: 'chat', run_id: 'move-check' });
+  assert.equal(mayMove.res.status, 200, 'Command Center asks this before the box locks its campaigns');
   const file = buildMove('box', 'app', COMPANY_A, []);
   const moved = await callA(h, {
     version: 1, call: 'transfer_campaign', request_key: 'req_off_move', door: 'chat', direction: 'import', run_id: 'none', move_file: file,
