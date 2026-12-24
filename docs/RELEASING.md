@@ -161,12 +161,13 @@ adds `engine-pin.yml`, the same test covers it automatically.
 
 ## Putting a build on Test
 
-Vercel refuses a deployment that starts by itself from a push when the author of
-the commit has no GitHub account that Vercel knows, and it may count the first
-one as Production. So "create deployments from pushes" is off in the project
-`funnel-studio`. A named person sends the files of one commit as a **Preview**
-deployment instead, with "include files outside the root directory" on, and
-points the Test address at it.
+The project `funnel-studio` deploys the branch `ufa-app/build` to the Test
+address by itself, as a Preview. Its "Ignored Build Step" skips every other
+branch and every Production deployment; change that rule when Live is set up.
+Vercel blocks a push whose last commit has an author with no GitHub account it
+knows. Then a named person sends the files of that commit as a **Preview**
+deployment, with "include files outside the root directory" on, and points the
+Test address at it.
 
 ## The secret search
 
