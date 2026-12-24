@@ -1,7 +1,7 @@
 """The engine's one address in the cloud app: POST /api/engine, for this app's own server only.
 
 scripts/prepare-engine.mjs puts the engine's code and the pinned pack in api/_engine at build time.
-The body is { op, company_id, ... }; every answer is JSON, and nothing is logged.
+The body is { op, company_id, ... }; every answer is JSON, and only a crash is logged: its kind and place, never its words.
 """
 from __future__ import annotations
 
@@ -132,11 +132,14 @@ def answer(raw):
     except BadRequest as why:
         return 400, {"ok": False, "error": str(why)}
     except Exception as why:  # the kind of fault only: its words may hold a company's facts
+        from engine.host.crash import log_crash
+
+        log_crash(f"the engine address, {body['op']}", why)
         return 500, {"ok": False, "error": f"the engine could not answer: {type(why).__name__}"}
 
 
 class handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):  # nothing is logged
+    def log_message(self, *args):  # no request is logged
         return
 
     def _say(self, status, value):
