@@ -55,6 +55,7 @@ function world() {
         state.modelSaves += 1;
         state.models = records;
       },
+      removeModelConnection: async () => {},
       loadConvertAndFlow: async () => caf,
       saveConvertAndFlow: async () => {},
     },

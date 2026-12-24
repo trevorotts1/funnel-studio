@@ -502,6 +502,7 @@ export function ThreadPanel({
       <div className="fs-thread-scroll">
         <ThreadApprovals
           events={view.events}
+          runIds={view.chat?.campaign_run_ids ?? []}
           approvals={approvals}
           viewer={approval_viewer}
           decide={on_decide_approval}

@@ -5,7 +5,9 @@ The signed-in rows need nothing.  The engine rows need the throwaway PostgreSQL 
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -394,6 +396,79 @@ class OwnPages(unittest.TestCase):
                 for address in ("https://other.example.net/", "https://www.example.com.other.example.net/", "http://www.example.com/class",
                                 "https://www.example.com:8443/class"):
                     self.assertEqual((part._read(address)["ok"], self.connected), (False, []), address)
+
+    def stored_page(self, revision=1):
+        from ufa.core.contracts import records, tables
+        run_id = self.bridge.run_id
+        body = {**tables.examples()["shapes"]["page_revision"], "page_key": "solo", "version": "A"}
+        self.store.put("page_revision", records.new("stored_record", **self.bridge.scope(run_id), kind="page_revision",
+                                                    record_id=f"{run_id}:solo:A", revision=revision, body=body))
+
+    def test_a_wrong_page_name_is_refused_with_the_right_ones_before_a_cloud_computer_starts(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id, look = self.bridge.run_id, {"version": "A", "with_look": True, "look_only": False}
+
+        def check(page_key, revision=1):
+            return self.bridge.run_command("page.check", {**look, "page_key": page_key, "revision": revision}, origin={"door": "app", "ref": "studio:chat-1"})
+        with mock.patch("engine.host.compose.queue_for_sandbox", return_value={"state": "running", "details": {}}) as queued:
+            self.assertIn("build one first", check("solo")["recovery_action"])
+            self.stored_page()
+            for page_key, revision, code in ((f"{run_id}:solo:A", 1, "invalid_input"), ("main", 1, "missing_prerequisite"), ("solo", 9, "missing_prerequisite")):
+                refused = check(page_key, revision)
+                self.assertEqual((refused["state"], refused["failure_code"]), ("refused", code), refused)
+                self.assertIn("solo (version A, revision 1)", refused["recovery_action"])
+            queued.assert_not_called()
+            self.assertEqual(check("solo")["state"], "running")  # the control: the right name goes on
+            queued.assert_called_once()
+
+        tools = {tool["name"]: tool["input_schema"].get("properties") for tool in self.bridge.registry()}
+        self.assertIn("short name only", tools["page.check"]["page_key"]["description"])
+        self.assertIn("full id", tools["page.versions"]["page"]["description"])
+
+    def test_the_owners_words_for_the_groups_reach_the_engine(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        for inputs in ({"request": "Solo owners"}, {}):  # the first one crashed: the engine takes every request for an ask for a yes
+            answer = self.bridge.run_command("audiences.propose", inputs, origin={"door": "app", "ref": "studio:chat-1"})
+            self.assertIn("no confirmed offer", answer["message"])
+        for request in ("yes", None):
+            answer = self.bridge.run_command("approval.ask", {"request": request}, origin={"door": "app", "ref": "studio:chat-1"})
+            self.assertEqual((answer["state"], answer["failure_code"]), ("refused", "invalid_input"), answer)
+
+    def test_a_crash_inside_a_command_leaves_its_kind_and_place_in_the_server_log(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        log = io.StringIO()
+        with mock.patch.object(self.engine.personas, "propose", side_effect=RuntimeError("password=not-for-the-log")), contextlib.redirect_stderr(log):
+            answer = self.bridge.run_command("audiences.propose", {}, origin={"door": "app", "ref": "studio:chat-1"})
+        self.assertEqual(answer["state"], "unknown")
+        self.assertRegex(log.getvalue(), r"engine crash: the engine's audiences\.propose: RuntimeError at .*own_actions\.py:\d+ _audiences_propose")
+        self.assertNotIn("not-for-the-log", log.getvalue())
+
+    def test_a_yes_that_is_work_for_the_agent_is_not_a_failure_on_the_owners_screen(self):
+        from ufa.core.contracts import records
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id, campaign = self.bridge.run_id, {"kind": "campaign", "id": self.bridge.run_id}
+        yes = {"approval_id": "apr_1", "status": "approved", "run_id": run_id, "request": {
+            "kind": "plan_build", "action": "page.build", "object": campaign, "plan": "One page.", "audience": "Solo owners", "amount": None,
+            "expires_at": "2099-01-01T00:00:00Z", "undo": "Nothing is live yet."}}
+        dispatcher = self.bridge.dispatcher
+        with mock.patch.object(dispatcher.modules["approvals"], "read", return_value=yes, create=True):
+            result = dispatcher.submit(records.new(
+                "command", **self.bridge.scope(run_id), command_id="command-act", request_key="act", source_channel="command_line",
+                principal={"kind": "owner", "id": "owner-1"}, binding_id="binding-a", action="approval.act", target=campaign,
+                expected_revision=self.store.get("company-1", "campaign", run_id)["revision"], inputs={"approval_id": "apr_1"}, approval_refs=[]))
+        self.assertEqual((result["state"], result["recovery_action"]), ("refused", "Ask the agent to do it with this yes."), result)
+        self.assertIn("promise_id", result["details"]["why"])
+        step = [event for event in self.store.events("company-1", run_id) if event["event_type"] == "step"][-1]
+        self.assertEqual((step["state"], step["line"]), ("waiting", "You said yes, and the agent does this next."))
+
+    def test_the_agent_is_told_which_pages_are_live(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        self.assertIn("Live in this campaign now: nothing.", self.bridge.page_state())
+        page = {"rules": {}, "address": "https://www.example.com/class", "versions": [{"version": "A", "revision": 1, "page_id": "page-1"}]}
+        self.agent_asks("destination.save", {**self.example, "destination_id": None, "default_page_key": "solo", "pages": [
+            {**page, "page_key": "solo", "state": "published"}, {**page, "page_key": "other", "state": "draft",
+                                                               "rules": {"audience_tag": self.example["approved_tags"][0]}}]})
+        self.assertIn("Live in this campaign now: solo version A.", self.bridge.page_state())
 
     def test_a_company_with_no_page_domain_has_no_page_read(self):
         self.store.put("binding", {**self.account, "domain": None, "revision": self.account["revision"] + 1})

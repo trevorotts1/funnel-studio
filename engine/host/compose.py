@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from engine.host.approvals import cloud_approvals_module
 from engine.host.conductor import ConductorError
+from engine.host.crash import log_crash
 from engine.host.models import ModelConnections
 from engine.host.models.records import MemoryStore, new_state
 from engine.host.pageworker import load_route, look, runner_env
@@ -45,6 +46,11 @@ WIRE_FORMATS = {"9router_style": "openai_chat", "provider_style": "anthropic_mes
 OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
 PLAN_BUILDS = ("page.build", "pages.plan", "page_set.build")  # these make pages of a plan, so the agent needs the owner's yes to it
 JOB_LINE = "This takes a while, so it is being worked on now."
+WORK_FOR_THE_AGENT = "Ask the agent to do it with this yes."  # the engine's own words (own_actions.py), known to lib/job-runner.ts too
+YES_IS_KEPT = "You said yes, and the agent does this next."
+PAGE_KEY = ("The page's short name only, such as solo. Never the full id run-...:solo:A: the campaign and the version are added to it "
+            "by themselves.")
+PAGE_ID = "The page's full id with its campaign and version, such as run-...:solo:A. Never the short name alone."
 SIGN_IN_OVER = 77  # the job's exit when the sign-in is dead; lib/sandbox.ts reads it (3 is the engine's own "refused")
 
 
@@ -254,6 +260,17 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
             host.composed = before
 
     dispatcher._handlers["ads.match_page"] = match_page_here
+    act = dispatcher._handlers["approval.act"]
+
+    def act_or_leave_it_to_the_agent(command: Mapping[str, Any]) -> Any:
+        """A yes that leaves inputs open is work for the agent. Nothing failed, so the owner's step does not say so."""
+        result = act(command)
+        if result["recovery_action"] != WORK_FOR_THE_AGENT:
+            return result
+        # `by_hand` is the engine's own word for a refusal after which the next move is only somebody else's: its step waits.
+        return {**result, "message": YES_IS_KEPT, "details": {**result["details"], "by_hand": True, "why": result["message"]}}
+
+    dispatcher._handlers["approval.act"] = act_or_leave_it_to_the_agent
     save = dispatcher._handlers["destination.save"]
 
     def save_then_picture(command: Mapping[str, Any]) -> Any:
@@ -268,7 +285,23 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
 
     if not host.sandbox:
         dispatcher._handlers["destination.save"] = save_then_picture
+    dispatcher._handlers.update({name: crash_logged(name, handler) for name, handler in dispatcher._handlers.items()})
     return dispatcher
+
+
+def crash_logged(name: str, handler: Any) -> Any:
+    """The engine answers a handler's crash with 'It stopped half way' and drops the reason: it goes to the server log first."""
+    from ufa.core.contracts.interfaces import Refusal  # type: ignore
+
+    def run(command: Mapping[str, Any]) -> Any:
+        try:
+            return handler(command)
+        except Refusal:
+            raise
+        except Exception as why:
+            log_crash(f"the engine's {name}", why)
+            raise
+    return run
 
 
 def cloud_yes(bridge: Any, client_id: str, approval_id: str) -> Any:
@@ -429,9 +462,42 @@ class EngineBridge:
         tools = [{"name": name, "description": d.words(name), "input_schema": _plain_schema(d._inputs[name], "actions.json")}
                  for name in d._handlers if name not in OWNER_ONLY]
         for tool in tools:
+            named = tool["input_schema"].get("properties", {})
             if tool["name"] == "offer.answer":
-                tool["input_schema"]["properties"]["answers"]["description"] = _page_answers()
+                named["answers"]["description"] = _page_answers()
+            for name, words in (("page_key", PAGE_KEY), ("page", PAGE_ID)):
+                if name in named:
+                    named[name]["description"] = words
         return tools
+
+    def page_state(self) -> str:
+        """Which pages of this campaign are live, from the records a publish leaves, so the agent does not guess."""
+        live = {(record["body"].get("page_key"), record["body"].get("version"))
+                for record in self.store.find(self.company_id, "skill06_publish", run_id=self.run_id) if record["body"].get("published") is True}
+        live |= {(page["page_key"], version["version"]) for record in self.store.find(self.company_id, "destination", run_id=self.run_id)
+                 for page in record["pages"] if page["state"] == "published" for version in page["versions"] if version["page_id"]}
+        said = ", ".join(f"{key} version {version}" for key, version in sorted(live, key=str))
+        return (f"Live in this campaign now: {said or 'nothing'}. Call no other page or version live, and do not write that one stays live, "
+                "unless a command's result says it was published.")
+
+    def wrong_page(self, name: str, inputs: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """A page that is not stored is refused here, before a cloud computer starts only to say so."""
+        key, revision = inputs.get("page_key"), inputs.get("revision", inputs.get("from_revision"))
+        if not isinstance(key, str):
+            return None
+        version = inputs.get("version", "A")
+        full_id = ":" in key
+        if not full_id and (type(revision) is not int or self.store.get(
+                self.company_id, "page_revision", f"{self.run_id}:{key}:{version}", revision=revision)):
+            return None
+        stored = sorted(f"{one['body']['page_key']} (version {one['body']['version']}, revision {one['revision']})"
+                        for one in self.store.find(self.company_id, "page_revision", run_id=self.run_id))
+        what = (f"page_key {key} is a full id, and {name} takes the short name." if full_id
+                else f"This campaign has no page {key}, version {version}, at revision {revision}.")
+        return {"state": "refused", "failure_code": "invalid_input" if full_id else "missing_prerequisite", "details": {},
+                "message": f"{what} Nothing was started.",
+                "recovery_action": f"The pages of this campaign are: {', '.join(stored)}. Send the short name, the version and the revision."
+                if stored else "No page of this campaign is stored yet: build one first, under a short name such as solo."}
 
     def scope(self, run_id: str) -> Dict[str, str]:
         found = self.store.get(self.company_id, "campaign", run_id) or self.binding() or {}
@@ -527,7 +593,12 @@ class EngineBridge:
         if earlier and earlier["state"] not in ("refused", "waiting_on_owner"):  # these may have the owner's yes by now
             return earlier
         try:
-            target = {"kind": "page", "id": inputs["page"]} if "page" in inputs else target_of(name, self.run_id, inputs)
+            wrong = self.wrong_page(name, inputs)
+            if wrong:
+                return wrong
+            # The engine reads every `request` as an ask for a yes; the one of audiences.propose is the owner's words.
+            named = inputs if isinstance(inputs.get("request"), Mapping) else {key: value for key, value in inputs.items() if key != "request"}
+            target = {"kind": "page", "id": inputs["page"]} if "page" in inputs else target_of(name, self.run_id, named)
             binding = self.binding()
             command = records.new(
                 "command", **self.scope(self.run_id), command_id="command:" + digest(request_key), request_key=request_key,
@@ -560,10 +631,11 @@ class EngineBridge:
 
     def page_questions(self, command: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """What the owner is asked before the yes to a page, so that no yes is given to a page that cannot be written yet."""
-        request = command["inputs"].get("request") or {}
+        if command["action"] != "approval.ask":
+            return None
+        request = command["inputs"]["request"]
         page_part = self.dispatcher.modules.get("skill71")
-        if (command["action"], request.get("kind"), request.get("action")) != ("approval.ask", "plan_build", "page.build") or not hasattr(
-                page_part, "page_questions"):
+        if (request.get("kind"), request.get("action")) != ("plan_build", "page.build") or not hasattr(page_part, "page_questions"):
             return None
         asked = page_part.page_questions(command["client_id"], command["run_id"])
         return asked and {"state": "refused", "failure_code": asked["code"], "details": asked["details"], "message": asked["message"],

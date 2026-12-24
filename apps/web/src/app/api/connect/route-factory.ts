@@ -227,6 +227,13 @@ export function makeConnectHandlers(getDeps: () => ConnectDeps | null): ConnectH
           return jsonResponse({ ok: true, passed: result.passed, reason: result.reason, report: result.report });
         }
 
+        case 'remove_model': {
+          const checked = readConnectionId(body);
+          if (!checked.ok) return checked.response;
+          const report = await auth.service.removeModelConnection(auth.session.companyId, checked.id);
+          return jsonResponse({ ok: true, report });
+        }
+
         case 'link_caf': {
           const read = readLinkCafInput(body);
           if (!read.ok) return read.response;

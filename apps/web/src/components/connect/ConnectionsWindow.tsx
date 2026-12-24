@@ -18,6 +18,8 @@ import {
   UNLINK_WARNING,
   addModelConnection as addModelConnectionCall,
   chooseModelConnection as chooseModelConnectionCall,
+  removeModelConnection as removeModelConnectionCall,
+  removeQuestion,
   connectKeyPlan,
   connectionsWindowTools,
   fetchConnectionReport as fetchConnectionReportCall,
@@ -251,6 +253,7 @@ export type ConnectWindowActions = {
   addModelConnection: (input: AddModelConnectionInput) => Promise<{ connection_id: string; report: ConnectionReport }>;
   chooseModelConnection: (connectionId: string) => Promise<ConnectionReport>;
   testModelConnection: (connectionId: string) => Promise<TestOutcome & { report: ConnectionReport }>;
+  removeModelConnection: (connectionId: string) => Promise<ConnectionReport>;
   linkConvertAndFlow: () => Promise<ConnectionReport>;
   unlinkConvertAndFlow: () => Promise<ConnectionReport>;
 };
@@ -294,6 +297,7 @@ export function ConnectionsWindow({ open, focus, onClose, suspended = false, rep
     null,
   );
   const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   const visible = open && !closedLocally;
   const currentReport = loadedReport ?? report ?? null;
@@ -305,6 +309,7 @@ export function ConnectionsWindow({ open, focus, onClose, suspended = false, rep
       addModelConnection: actions?.addModelConnection ?? addModelConnectionCall,
       chooseModelConnection: actions?.chooseModelConnection ?? chooseModelConnectionCall,
       testModelConnection: actions?.testModelConnection ?? testModelConnectionCall,
+      removeModelConnection: actions?.removeModelConnection ?? removeModelConnectionCall,
       linkConvertAndFlow: actions?.linkConvertAndFlow ?? linkConvertAndFlowCall,
       unlinkConvertAndFlow: actions?.unlinkConvertAndFlow ?? unlinkConvertAndFlowCall,
     }),
@@ -411,6 +416,22 @@ export function ConnectionsWindow({ open, focus, onClose, suspended = false, rep
       setTestResult({ connection_id: connectionId, passed: result.passed, reason: result.reason });
     } catch (error) {
       setActionError(errorMessage(error, 'The connection test could not run.'));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove(connectionId: string) {
+    if (busy) return;
+    clearFeedback();
+    setTestResult(null);
+    setBusy(`remove:${connectionId}`);
+    try {
+      setLoadedReport(await act.removeModelConnection(connectionId));
+      setConfirmRemove(null);
+      setNotice('Removed. Its key is deleted.');
+    } catch (error) {
+      setActionError(errorMessage(error, 'The connection could not be removed.'));
     } finally {
       setBusy(null);
     }
@@ -596,6 +617,11 @@ export function ConnectionsWindow({ open, focus, onClose, suspended = false, rep
                             {testResult && testResult.connection_id === connection.connection_id ? (
                               <TestOutcomeLine result={{ passed: testResult.passed, reason: testResult.reason }} />
                             ) : null}
+                            {confirmRemove === connection.connection_id ? (
+                              <p className="fs-connect-note" role="alert">
+                                {removeQuestion(connection)}
+                              </p>
+                            ) : null}
                           </div>
                           <div className="fs-connect-row-actions">
                             {connection.chosen ? null : (
@@ -614,6 +640,32 @@ export function ConnectionsWindow({ open, focus, onClose, suspended = false, rep
                             >
                               {testing ? 'Testing…' : 'Test'}
                             </Button>
+                            {confirmRemove === connection.connection_id ? (
+                              <>
+                                <Button
+                                  variant="primary"
+                                  onClick={() => void remove(connection.connection_id)}
+                                  disabled={busy !== null}
+                                  aria-label={`Yes, remove ${connection.connection_name}`}
+                                >
+                                  {busy === `remove:${connection.connection_id}` ? 'Removing…' : 'Yes, remove'}
+                                </Button>
+                                <Button variant="ghost" onClick={() => setConfirmRemove(null)} disabled={busy !== null}>
+                                  Cancel
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                onClick={() => {
+                                  clearFeedback();
+                                  setConfirmRemove(connection.connection_id);
+                                }}
+                                disabled={busy !== null}
+                                aria-label={`Remove ${connection.connection_name}`}
+                              >
+                                Remove
+                              </Button>
+                            )}
                           </div>
                         </li>
                       );

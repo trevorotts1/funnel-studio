@@ -105,12 +105,14 @@ export async function decideApprovalThroughRoute(
 
 export type ThreadApprovalsProps = {
   events?: readonly ThreadEvent[];
+  // The campaigns of this chat: the waiting list holds the whole company's.
+  runIds?: readonly string[];
   approvals?: readonly ApprovalRecord[];
   viewer?: ApprovalViewer | null;
   decide?: ApprovalDecider;
 };
 
-export function ThreadApprovals({ events = [], approvals, viewer, decide }: ThreadApprovalsProps) {
+export function ThreadApprovals({ events = [], runIds, approvals, viewer, decide }: ThreadApprovalsProps) {
   const fromEvents = React.useMemo(() => approvalRecordsFromEvents(events), [events]);
   const [loaded, setLoaded] = useState<ApprovalRecord[] | null>(null);
   const [sessionViewer, setSessionViewer] = useState<ApprovalViewer | null>(null);
@@ -142,7 +144,7 @@ export function ThreadApprovals({ events = [], approvals, viewer, decide }: Thre
   }, [approvals, viewer]);
 
   const effectiveViewer = viewer !== undefined ? viewer : sessionViewer;
-  const source = approvals ?? loaded ?? [];
+  const source = (approvals ?? loaded ?? []).filter((record) => !runIds || runIds.includes(record.run_id));
   const records = mergeApprovalRecords(source, fromEvents, Object.values(decided));
   const decider: ApprovalDecider = async (request) => {
     const updated = await (decide ?? decideApprovalThroughRoute)(request);

@@ -6,9 +6,11 @@ No real model call, key, browser, sandbox or live service is used.
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import hashlib
 import inspect
+import io
 import json
 import os
 import sys
@@ -1170,6 +1172,39 @@ class TestHeaderHelpers(unittest.TestCase):
             render_header_line(parsed["origin_tag"], parsed["campaign_run_id"], parsed["working_mode"]),
             no_campaign,
         )
+
+
+class TestWhatTheAgentAndTheLogAreTold(ConductorTestCase):
+    def run_one(self, engine, script):
+        model = FakeModel(script)
+        outcome = Conductor(model=model, engine=engine, emit=[].append, state_store=MemoryTurnStateStore(), clock=FixedClock()).run_turn(
+            self.request(turn_id="turn_told"))
+        return outcome, model
+
+    def test_the_agent_knows_the_day_and_what_is_live(self):
+        engine = FakeEngine([cmd("page.create", "Create a page", ("page_key",))], None)
+        engine.page_state = lambda: "Live in this campaign now: nothing."
+        _, model = self.run_one(engine, [{"state": "done", "text": "Hello.", "tool_calls": []}])
+        told = model.calls[0]["messages"][0]["content"]
+        self.assertIn(f"Now it is {FixedClock()():%A, %Y-%m-%d}T", told)
+        self.assertIn("Live in this campaign now: nothing.", told)
+
+    def test_a_command_that_crashes_leaves_its_reason_in_the_log_and_true_words_for_the_owner(self):
+        def crash(*_):
+            try:
+                raise ValueError("thinking: not-for-the-log")
+            except ValueError as why:
+                raise TypeError("key=not-for-the-log") from why
+        engine = FakeEngine([cmd("audiences.propose", "Propose", ("request",))], crash)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            outcome, _ = self.run_one(engine, [{"state": "done", "text": "", "tool_calls": [
+                {"id": "c1", "name": "audiences.propose", "arguments": {"request": "not-for-the-log"}}]}])
+        self.assertEqual(outcome["state"], "failed")
+        self.assertIn("broke on our side", outcome["reason"])
+        self.assertNotIn("audiences.propose", outcome["reason"])
+        self.assertRegex(log.getvalue(), r"engine crash: the turn's command audiences\.propose: TypeError at .*:\d+ crash.*; after ValueError at ")
+        self.assertNotIn("not-for-the-log", log.getvalue())
 
 
 class TestTurnEntry(ConductorTestCase):
