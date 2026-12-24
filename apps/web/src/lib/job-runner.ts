@@ -71,6 +71,8 @@ const CAF_HOSTS = [
   `*.${'lead' + 'connector'}hq.com`,
   'storage.googleapis.com',
   'firebasestorage.googleapis.com',
+  'fonts.googleapis.com', // the page checks measure and look at the page in its own typefaces
+  'fonts.gstatic.com',
 ];
 // Convert & Flow's own servers behind preview links. An agency's link address must be an alias (CNAME) of
 // the first, says Convert & Flow's guide "Branding System-Generated Links (API Domain)"; its default link

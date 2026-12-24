@@ -235,6 +235,14 @@ test('WALK: one client from start to finish', async (t) => {
     await client.frame.locator('.fs-app[data-gate="ok"]').waitFor({ timeout: 60_000 });
   };
 
+  // An installed page carries this owner's own answers, and its price stays on the checkout page (Skill 71's rule).
+  const holdsTheOwnersAnswers = (html: string, headline: string) => {
+    const { business_name, offer_name, checkout_url, page_pictures, price } = stack.ownersAnswers;
+    const library = page_pictures.slice(0, page_pictures.indexOf('/media/')).replace('https://', '');
+    for (const words of [headline, business_name, offer_name, checkout_url, library]) assert.ok(html.includes(words), `the page does not hold: ${words}`);
+    assert.ok(!html.includes(price), 'the page shows the price');
+  };
+
   // The rule a browser follows: which Command Centers may show the app.
   const mayFrame = async (client: Client) =>
     String((await stack.call(`${stack.app}/embed`)).headers['content-security-policy']).includes(client.box.address);
@@ -483,7 +491,7 @@ test('WALK: one client from start to finish', async (t) => {
       assert.deepEqual([job.state, job.reason], ['done', null]);
       const [page, ...others] = await stack.cafPages();
       assert.deepEqual([page?.name, others.length], ['Bread class A', 0]);
-      assert.ok(page.html.includes(PAGE_WORDS));
+      holdsTheOwnersAnswers(page.html, PAGE_WORDS);
       campaign.funnel = kept(a, 'skill06_install', `${campaign.run}:solo:A:r1`).funnel_id;
     });
 
@@ -519,7 +527,7 @@ test('WALK: one client from start to finish', async (t) => {
       assert.deepEqual([job.state, job.reason], ['done', null], 'the waiting work went on');
       const pages = await stack.cafPages();
       assert.deepEqual(pages.map((page) => page.name), ['Bread class A', 'Bread class B']);
-      assert.ok(pages[1].html.includes(B_WORDS));
+      holdsTheOwnersAnswers(pages[1].html, B_WORDS);
     });
 
     await step('the owner says yes to publish, the yes reaches the publish step, and the app says the page waits as a draft', null, async () => {

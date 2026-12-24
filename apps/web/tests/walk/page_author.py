@@ -1,8 +1,8 @@
 """What the stand-in model writes and sees for a page job of the walk's bakery, and the pictures of its media library.
 
 It answers the page worker's and the look's own requests, as the company's model would, and nothing else: every answer goes
-back through the worker, Skill 71's runner, its checks and its reviewer's receipt. The words keep the real limits of the
-standard sales page, so what passes here has passed the real checks.
+back through the worker, Skill 71's runner, its checks and its reviewer's receipt. Skill 71's own checks judge the page made
+from these words; nothing here answers for them. The owner's names are not known here: each is read from the brief.
 """
 import base64
 import io
@@ -29,10 +29,10 @@ ANSWERS = {
     "checkout_price": "$97", "page_pictures": "\n".join(
         f"https://storage.googleapis.com/msgsndr/{{location}}/media/bread{n}.png Bread on the table, picture {n}" for n in range(1, 13))}
 
-TITLE, CLOSING = "Evening Bread Class by Walk Bakery", "Your own bread can be on the table this week."
+TITLE, CLOSING = "{offer_name} by {business_name}", "Your own bread can be on the table this week."
 # section: headline, body, button, short line under it
 WORDS = {
-    "1": ("Bake a good loaf at home every week", "Evening Bread Class is a calm two hour evening for busy parents who want fresh bread, an easy plan "
+    "1": ("Bake a good loaf at home every week", "{offer_name} is a calm two hour evening for busy parents who want fresh bread, an easy plan "
           "and a kitchen that feels like theirs again.", "Save my place in class", "One evening. One price."),
     "2": ("Your evenings are already full", "You want to bake, but everyday responsibilities stretch past supper, and every recipe demands "
           "something impossible: an entire uninterrupted weekend.", "Give me one evening", "Two hours is enough."),
@@ -59,9 +59,9 @@ LETTER = {
     "struggle": "You tell us there is no time. You tell us that the loaf failed and that you felt foolish for trying. We hear it often, and it is never foolish.",
     "decision": "So we decided to stop only selling bread and to start teaching it.",
     "reason": "A good loaf at home should not depend on a free weekend.",
-    "invite": "Come to the Evening Bread Class and save your place today.",
+    "invite": "Come to the {offer_name} and save your place today.",
     "close": "Picture the smell in your kitchen next week, and the people who will come to find it. That loaf can be yours.",
-    "signature": "Walk Bakery"}
+    "signature": "{business_name}"}
 
 
 def section(brief, title):
@@ -69,6 +69,15 @@ def section(brief, title):
     return brief.split(f"\n## {title}", 1)[1].split("\n", 1)[1].split("\n## ", 1)[0].strip()
 
 
+def with_the_owners_names(write):
+    """The writer's words with the names the owner gave, as the brief tells them."""
+    def written(brief):
+        said = json.loads(section(brief, "What the owner said").split("\n\n", 1)[0])
+        return re.sub(r"\{(business_name|offer_name)\}", lambda name: said[name[1]], write(brief))
+    return written
+
+
+@with_the_owners_names
 def manuscript(brief):
     names = {one["section"]: one["name"] for one in json.loads(section(brief, "The sections, their work and their limits"))}
     labels = re.findall(r"(?:part n>: <label>`: |; )(\d) ([A-Z][\w ]+)", section(brief, "copy/internal-manuscript.md").replace("Part <n>", "part n>"))
@@ -91,6 +100,7 @@ def manuscript(brief):
     return "\n\n".join(out) + "\n"
 
 
+@with_the_owners_names
 def public(brief):
     link = json.loads(section(brief, "copy/copy-manifest.json").split("\n\n", 1)[1])["cta_destination"]
     out = []
@@ -106,9 +116,10 @@ def public(brief):
             out += ["How it works", *(f"{n}. {one}" for n, one in enumerate(STEPS, 1))]
         else:
             out += LETTER.values()
-    return "\n\n".join([*out, CLOSING, "Walk Bakery"]) + "\n"
+    return "\n\n".join([*out, CLOSING, "{business_name}"]) + "\n"
 
 
+@with_the_owners_names
 def manifest(brief):
     made = json.loads(section(brief, "copy/copy-manifest.json").split("\n\n", 1)[1])
     made["title"], made["parts"]["closing"]["headline"], made["copy"] = TITLE, CLOSING, {}

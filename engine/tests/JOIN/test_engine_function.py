@@ -683,7 +683,8 @@ class Engine(unittest.TestCase):
         stopped = self.turn("turn-offer", "it is called Sourdough at Home")[1]
         self.assertEqual((stopped["state"], stopped["waiting_on"]), ("waiting", "approval"), stopped)
         self.assertEqual(offers(), [])
-        self.assertIn("name", self.owner_says_yes(stopped["approval_id"]))
+        # An engine whose command takes several answers names every part of both its shapes; one with a single shape names the one part.
+        self.assertIn(sorted(self.owner_says_yes(stopped["approval_id"])), (["name"], ["answers", "name", "value"]))
         StandInModel.script[:] = [words, "Kept."]
         self.assertEqual(self.turn("turn-offer", "it is called Sourdough at Home")[1]["final_text"], "Kept.")
         self.assertIn("Sourdough at Home", json.dumps(offers()))
