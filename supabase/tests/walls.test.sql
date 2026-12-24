@@ -1106,6 +1106,43 @@ begin
 end
 $$;
 
+-- F109: an open support window gives a company only with the second sign-in step
+-- (0016); a member's claims are the same with and without it.
+savepoint support_step;
+do $$
+declare
+  v_a constant uuid := '11111111-1111-4111-8111-111111111111';
+  v_owner_a constant uuid := 'a0000000-0000-4000-8000-000000000001';
+  v_support constant uuid := 'd0000000-0000-4000-8000-000000000001';
+  v_step jsonb;
+  v_out jsonb;
+begin
+  insert into public.support_windows (company_id, support_account, reason, started_at, expires_at)
+  values (v_a, v_support::text, 'Second step', now(), now() + interval '60 minutes');
+
+  foreach v_step in array array['{}', '{"aal": null}', '{"aal": "aal1"}']::jsonb[] loop
+    v_out := public.custom_access_token_hook(jsonb_build_object(
+      'user_id', v_support, 'claims', v_step || jsonb_build_object('app_metadata', jsonb_build_object('company_id', v_a, 'company_role', 'support'))
+    )) -> 'claims';
+    perform wall_test.require(v_out = v_step || '{"app_metadata": {}}', format('F109 support without the second step gets no company: %s', v_out));
+  end loop;
+
+  v_out := public.custom_access_token_hook(jsonb_build_object('user_id', v_support, 'claims', '{"aal": "aal2"}'::jsonb)) -> 'claims';
+  perform wall_test.require(
+    v_out = jsonb_build_object('aal', 'aal2', 'app_metadata', jsonb_build_object('company_id', v_a, 'company_role', 'support')),
+    format('F109 support with the second step gets the company of its window: %s', v_out));
+
+  foreach v_step in array array['{}', '{"aal": "aal1"}', '{"aal": "aal2"}']::jsonb[] loop
+    v_out := public.custom_access_token_hook(jsonb_build_object('user_id', v_owner_a, 'claims', v_step)) -> 'claims';
+    perform wall_test.require(
+      v_out = v_step || jsonb_build_object('app_metadata', jsonb_build_object('company_id', v_a, 'company_role', 'owner')),
+      format('F109 an owner''s claims do not depend on the second step: %s', v_out));
+  end loop;
+  perform wall_test.ok('F109 a support window gives a company only with the second sign-in step; an owner is unchanged');
+end
+$$;
+rollback to savepoint support_step;
+
 grant usage on schema wall_test to supabase_auth_admin;
 do $$
 begin
