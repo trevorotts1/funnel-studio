@@ -592,6 +592,7 @@ export function buildJobEnv(
     ...clean,
     UFA_JOB_ID: job.job_id,
     UFA_COMPANY_ID: job.company_id,
+    COMPANY_SLUG: job.company_id, // whose yes Skill 44's plan check asks for
     UFA_RUN_ID: job.run_id,
     UFA_ATTEMPT: String(job.attempts),
   };
