@@ -644,7 +644,7 @@ class Engine(unittest.TestCase):
     def offer_answered(self, run_id):
         """The offer with everything a page asks its owner first (an engine that writes pages asks before any yes)."""
         from ufa.core.contracts import records
-        names = ("business_name offer_name offer_description audience offer_transformation pains deliverables funnel_shape design_style price "
+        names = ("business_name offer_name offer_description audience offer_transformation pains deliverables funnel_shape logo_colors design_style price "
                  "checkout_url checkout_price page_pictures").split()
         self.store.put("offer", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",

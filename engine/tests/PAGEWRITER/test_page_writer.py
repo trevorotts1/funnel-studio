@@ -1,12 +1,13 @@
 """PAGEWRITER: after the owner's yes, the page's words are written here, by Skill 71's own runner with the real page worker.
 
 The pack, Skill 71's scripts and the page worker are the real ones. Played on this machine: the model's answers
-(apps/web/tests/walk/page_author.py, over the worker's own HTTP request), the company's picture library, and the engine's
-store. There is no browser here, so every page.build ends at the page checks; test_client_page.py goes on from there.
+(apps/web/tests/walk/page_author.py, over the worker's own HTTP request), the company's picture library, Google Fonts, and the
+engine's store. There is no browser here, so every page.build ends at the page checks; test_client_page.py goes on from there.
 Needs UFA_PACK_ARCHIVE, a pack with Skill 71 and the engine's page writer in it.
 """
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import os
@@ -28,8 +29,15 @@ ARCHIVE = os.environ.get("UFA_PACK_ARCHIVE")
 DESK = "86-ultimate-funnel-ai/ufa/adapters/skill71/desk.py"
 FILES = ["copy/internal-manuscript.md", "copy/public-copy.md", "copy/copy-manifest.json", "font-action-plan/font-map.json",
          "font-action-plan/action-plan.md"]
-PICTURE_LIBRARY = '''import io, urllib.request
+PICTURE_LIBRARY = f'''import io, sys, urllib.request
 def urlopen(url, *more, **given):
+    host, _, path = str(url).removeprefix("https://").partition("/")
+    if host in {page_author.FONTS!r}:
+        if "Nobody" in path:
+            raise OSError("Google Fonts has no such family")
+        sys.path[:0] = {[str(REPO), str(REPO / "apps/web/tests/walk")]!r}
+        import page_author
+        return io.BytesIO(page_author.typeface(host, "/" + path)[0])
     from PIL import Image
     kept = io.BytesIO()
     Image.new("RGB", (1600, 1000), "#b08d57").save(kept, "PNG")
@@ -140,7 +148,9 @@ class PageWriter(unittest.TestCase):
         self.assertIn("Bake a good loaf at home every week", (self.folder / "responsive-html/index.html").read_text())
         self.assertNotIn("CLIENT_MUST_SUPPLY", (self.folder / "responsive-html/index.html").read_text())
         brand = json.loads(next((self.folder / "brand").glob("*.json")).read_text())
-        self.assertEqual(brand["composition_cues"]["forbidden"], ["band-light-field"], "no layout asks for a pattern nobody can draw")
+        self.assertEqual(brand["logo_only_colors"], {"black": "#3B2A1E", "white": "#FFFFFF"}, "the logo's colors are the client's answer")
+        self.assertNotIn("composition_cues", brand, "no approved layout is shut out")
+        self.assertIn('sl-field-drawn" data-treatment="band-light-field"', (self.folder / "responsive-html/index.html").read_text())
         self.assertEqual(self.build()[1], [], "the same page asked again writes nothing again")
         self.answers(offer_name="Evening Bread Class", audience="Grandparents who bake with children")
         self.assertEqual(self.build()[1], FILES, "other answers are another page")
@@ -189,13 +199,28 @@ class PageWriter(unittest.TestCase):
         self.assertIn("promise scored 6", repairs[1])
         self.assertEqual(len(self.reviews()), 2)
 
-    def test_a_typeface_with_lines_too_long_goes_back_to_the_writer(self):
+    def test_a_logo_without_a_colour_stops_the_page_with_the_question(self):
+        self.answers(logo_colors="the usual ones")
+        self.assertIn("I need the colors of your logo before this page can be made", self.build()[0])
+        self.assertEqual(self.asked, [])
+
+    def test_the_chosen_typeface_is_measured_and_one_nobody_has_goes_back_to_the_writer(self):
+        from ufa.adapters.skill71 import desk
         self.answers()
-        self.play = lambda messages: json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]).replace("Source Sans 3", "Lora")
+        self.play = lambda messages: json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]).replace("Source Sans 3", "Nobodys Face")
+                                                           .replace("Source+Sans+3", "Nobodys+Face")
                                                            for name in FILES[3:4]}}) if len(self.wanted()) == 4 else None
         self.assertTrue(self.build()[0].startswith("Skill 71's page checks refused"))
-        self.assertIn("the body family Lora makes lines too long", self.wanted_with("What is wrong with the files now")[0])
-        self.assertIn("Source Sans 3", (self.folder / "font-action-plan/font-map.json").read_text())
+        self.assertIn("css2_request brings no typeface from Google Fonts", self.wanted_with("What is wrong with the files now")[0])
+        body = json.loads((self.folder / "font-action-plan/font-map.json").read_text())["families"]["body"]
+        self.assertEqual((body["family"], 0.35 < body["average_em"] < body["zero_em"] < 0.55), ("Source Sans 3", True), body)
+        self.assertRegex((self.folder / "responsive-html/index.html").read_text(), r"--sl-measure-desktop: 5\d(\.\d)?ch;")
+        played = lambda url, **_: io.BytesIO(page_author.typeface(*re.match("https://([^/]+)(.*)", url).groups())[0])  # noqa: E731
+        with mock.patch.object(desk.urllib.request, "urlopen", played):
+            at_work = desk.Desk(self.host.skill_folder(71), self.folder)
+            self.assertEqual(at_work.face(), [])
+            with mock.patch.object(desk, "PHONE_WIDTH", 200), mock.patch.object(desk, "PHONE_WIDTHS", {}):
+                self.assertRegex(at_work.face()[0], r"the letters of the body family Source Sans 3 are too wide for section \d+ on a phone")
 
     def test_version_b_gets_its_own_reviewed_words(self):
         self.answers()

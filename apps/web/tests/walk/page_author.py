@@ -25,7 +25,7 @@ ANSWERS = {
     "audience": "Busy parents near the bakery who want calm evenings",
     "offer_transformation": "They bake a good loaf at home every week without stress",
     "pains": "No time; Bread that fails; Shop bread full of additives", "deliverables": "One live class; A starter jar; A recipe card",
-    "funnel_shape": "One offer", "design_style": "A", "price": "$97", "checkout_url": "https://pay.example.com/bread",
+    "funnel_shape": "One offer", "logo_colors": "#3B2A1E and #FFFFFF", "design_style": "A", "price": "$97", "checkout_url": "https://pay.example.com/bread",
     "checkout_price": "$97", "page_pictures": "\n".join(
         f"https://storage.googleapis.com/msgsndr/{{location}}/media/bread{n}.png Bread on the table, picture {n}" for n in range(1, 13))}
 
