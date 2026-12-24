@@ -14,6 +14,7 @@ import { makeAdsRoute } from '../../src/app/api/ads/route';
 import { makeTodayLimitsHandler } from '../../src/app/health/today/handler';
 import { ResultCard } from '../../src/components/cards';
 import { ComposerBox } from '../../src/components/composer/ComposerBox';
+import { HomeScreen } from '../../src/components/home/HomeScreen';
 import { IdeasScreen } from '../../src/components/more/IdeasScreen';
 import { SetupPill } from '../../src/components/more/SetupPill';
 import { loadAds } from '../../src/components/more/model';
@@ -138,7 +139,7 @@ test('NUMBERS: with the company\'s app off every one of these routes answers not
 // The box and the report card, on a mounted screen
 // ---------------------------------------------------------------------------
 
-async function onScreen(screen: ReactNode, run: (page: FakeElement, document: FakeDocument) => Promise<void>): Promise<void> {
+async function onScreen(screen: ReactNode, run: (page: FakeElement, document: FakeDocument, show: (next: ReactNode) => Promise<void>) => Promise<void>): Promise<void> {
   const globals = globalThis as unknown as Record<string, unknown>;
   const names = ['document', 'window', 'IS_REACT_ACT_ENVIRONMENT'];
   const saved = names.map((name) => [name, globals[name]] as const);
@@ -153,7 +154,7 @@ async function onScreen(screen: ReactNode, run: (page: FakeElement, document: Fa
   const root = createRoot(page as unknown as Element);
   try {
     await act(async () => root.render(screen));
-    await run(page, document);
+    await run(page, document, (next) => act(async () => root.render(next)));
     await act(async () => root.unmount());
   } finally {
     for (const [name, value] of saved) {
@@ -240,6 +241,71 @@ test('F91-A4: words for the box open an agent that is folded away, and a screen 
   await onScreen(createElement(IdeasScreen, { ideas: [IDEA] }), async (page) => {
     await press(page, 'Use this idea');
     assert.ok(page.textContent.includes('The box is not connected on this screen.'));
+  });
+});
+
+test('F91-A2: on Home a setup sentence goes to the box the person sees, never to the other one', async () => {
+  const SENTENCE = 'Read my offer and put it on file.';
+  // The two columns of AppFrame, with the setup pill of the menu beside them.
+  const frame = (screen: ReactNode, shown: 'both' | 'screen' | 'agent' = 'both') =>
+    createElement(
+      'div',
+      null,
+      createElement(SetupPill, { progress: setupProgress({ ...EMPTY_SETUP_SNAPSHOT }) }),
+      createElement('main', { id: 'fs-panel-screen', hidden: shown === 'agent' }, screen),
+      createElement(
+        'aside',
+        { id: 'fs-panel-agent', hidden: shown === 'screen' },
+        createElement(ThreadPanel, {
+          view: emptyThreadView(),
+          variant: 'docked',
+          slots: { composer: (props) => createElement(ComposerBox, { chat_id: props.chat_id }) },
+        }),
+      ),
+    );
+  const home = createElement(HomeScreen, { key: 'home', storage: null });
+  const panel = (page: FakeNode, id: string) => page.querySelector(`#${id}`)!;
+  const boxes = (page: FakeNode) => [boxWords(panel(page, 'fs-panel-screen')), boxWords(panel(page, 'fs-panel-agent'))];
+  const type = (page: FakeNode, id: string, value: string) =>
+    act(async () => propsOf(find(panel(page, id), 'textarea', 'Message')!).onChange({ target: { value } }));
+  const useSetup = async (page: FakeNode, document: FakeDocument) => {
+    await press(page, 'Setup 0 of 8');
+    await press(document.body, 'Put it in the box');
+  };
+
+  await onScreen(frame(home), async (page, document) => {
+    await type(page, 'fs-panel-screen', 'My words');
+    await useSetup(page, document);
+    assert.deepEqual(boxes(page), [`My words\n${SENTENCE}`, ''], 'after words already typed in Home');
+  });
+  await onScreen(frame(null), async (page, document, show) => {
+    await show(frame(home));
+    await useSetup(page, document);
+    assert.deepEqual(boxes(page), [SENTENCE, ''], 'Home opened after the agent');
+  });
+  await onScreen(frame(null), async (page, document, show) => {
+    await press(page, 'Fold away');
+    await show(frame(home));
+    await useSetup(page, document);
+    assert.deepEqual(boxes(page), [SENTENCE, null], 'a folded agent stays folded on Home');
+  });
+  await onScreen(frame(home, 'screen'), async (page, document) => {
+    await useSetup(page, document);
+    assert.deepEqual(boxes(page), [SENTENCE, ''], 'a phone on the Page tab');
+  });
+  await onScreen(frame(home, 'agent'), async (page, document) => {
+    await type(page, 'fs-panel-agent', 'To my agent');
+    await useSetup(page, document);
+    assert.deepEqual(boxes(page), ['', `To my agent\n${SENTENCE}`], 'a phone on the agent tab');
+  });
+  await onScreen(frame(home, 'agent'), async (page, document) => {
+    await press(page, 'Fold away');
+    await useSetup(page, document);
+    assert.deepEqual(boxes(page), ['', SENTENCE], 'a phone on the agent tab, folded');
+  });
+  await onScreen(frame(null), async (page, document) => {
+    await useSetup(page, document);
+    assert.deepEqual(boxes(page), [null, SENTENCE], 'a screen with no box of its own');
   });
 });
 

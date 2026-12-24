@@ -21,7 +21,7 @@ import {
   type UndoRevisionView,
 } from './view';
 import { ThreadApprovals } from '../approvals/ThreadApprovals';
-import { PUT_IN_BOX_EVENT, putInBox } from '../../lib/box';
+import { PUT_IN_BOX_EVENT, putInBox, screenBox } from '../../lib/box';
 import { openAppHref } from '../frame/open-app';
 import type { ApprovalDecider, ApprovalRecord, ApprovalViewer, MessageSender } from '../../lib/cards';
 
@@ -424,7 +424,7 @@ export function ThreadPanel({
   useEffect(() => {
     if (!hidesBox) return;
     function open(event: Event) {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || screenBox()) return;
       flushSync(() => setFolded(false));
       putInBox((event as CustomEvent).detail);
       event.preventDefault();
