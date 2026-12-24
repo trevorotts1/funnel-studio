@@ -1109,11 +1109,12 @@ test('F97-A6: with the keeper stopped each call says so in words and still queue
 // The remaining calls: read_chat, answer_question, owner_link, transfer_campaign
 // ---------------------------------------------------------------------------
 
-// As the engine stores them (engine/host/conductor/conductor.py): the agent has no turn of its own.
-function agentEvent(companyId: string, chatId: string, turnId: string, runId: string | null) {
+// As the engine stores them (EngineBridge.emit, engine/host/compose.py): the agent has no turn of its own.
+function agentEvent(companyId: string, chatId: string, turnId: string, runId: string | null, eventType: string, body: Record<string, unknown>) {
   return {
-    company_id: companyId, chat_id: chatId, turn_id: turnId, run_id: runId,
+    client_id: companyId, run_id: runId, event_type: eventType,
     origin: { door: 'app', ref: originTagForChat(chatId) }, occurred_at: iso(T0 - 20_000),
+    body: { chat_id: chatId, turn_id: turnId, created_at: iso(T0 - 20_000), ...body },
   };
 }
 function seedAgentWords(h: ReturnType<typeof makeHarness>, companyId: string, chatId: string, turnId: string, text: string, runId: string | null = null): void {
@@ -1121,8 +1122,8 @@ function seedAgentWords(h: ReturnType<typeof makeHarness>, companyId: string, ch
     company_id: companyId,
     run_id: runId,
     event: {
-      ...agentEvent(companyId, chatId, turnId, runId),
-      event_id: `message:${companyId}:${chatId}:${turnId}:${text}`, kind: 'message', event_type: 'message', role: 'agent', text,
+      ...agentEvent(companyId, chatId, turnId, runId, 'message', { role: 'agent', text }),
+      event_id: `message:${companyId}:${chatId}:${turnId}:${text}`,
     },
   });
 }
@@ -1131,10 +1132,11 @@ function seedQuestionCard(h: ReturnType<typeof makeHarness>, companyId: string, 
     company_id: companyId,
     run_id: null,
     event: {
-      ...agentEvent(companyId, chatId, turnId, null),
-      event_id: `card:question:${companyId}:${chatId}:${turnId}`, kind: 'card', event_type: 'card', card_kind: 'question',
-      state: 'waiting_on_owner', content: { text: prompt },
-      payload: { question_id: 'q_demo_1', questions: [{ question_id: 'q_demo_1', prompt, choices: [] }] },
+      ...agentEvent(companyId, chatId, turnId, null, 'question', {
+        kind: 'card', card_kind: 'question', state: 'waiting_on_owner', content: { text: prompt },
+        payload: { question_id: 'q_demo_1', questions: [{ question_id: 'q_demo_1', prompt, choices: [] }] },
+      }),
+      event_id: `card:question:${companyId}:${chatId}:${turnId}`,
     },
   });
 }

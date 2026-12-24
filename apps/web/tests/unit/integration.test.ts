@@ -1285,11 +1285,13 @@ test('F93-A3: a campaign through the door, then the app (words, moved section, r
     occurred_at: world.nowIso(),
     event_type: 'message',
     origin,
-    turn_id: thirdTurnId,
-    chat_id: chatId,
-    kind: 'message',
-    role: 'agent',
-    text: 'The page has one draft chain of five revisions and waits for your approval.',
+    body: {
+      chat_id: chatId,
+      turn_id: thirdTurnId,
+      role: 'agent',
+      text: 'The page has one draft chain of five revisions and waits for your approval.',
+      created_at: world.nowIso(),
+    },
   });
   await world.threads.updateChat(chatId, COMPANY, { state: 'idle', last_activity_at: world.nowIso(), updated_at: world.nowIso() });
 

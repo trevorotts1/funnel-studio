@@ -40,6 +40,7 @@ import {
 import { SESSION_COOKIE, SESSION_HEADER, encodeSessionCookie, type SessionClaims } from '../../src/lib/auth/session';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SupabaseDoorStore } from '../../src/lib/doors';
+import { findQuestionCardInEvents } from '../../src/components/ask/questions';
 import { StoreRefusal, validateSession } from '../../src/lib/store';
 import * as eventsRoute from '../../src/app/api/events/route';
 
@@ -1261,6 +1262,34 @@ test('F76 store and the door read every event of a company with more than 1,000'
     assert.deepEqual(steps.map((event) => event.seq), wanted);
     assert.deepEqual(door.map((event) => event.seq), wanted);
   }
+});
+
+test('ANSWERS: the question the engine stores as a named event reaches the question card, in its own chat only', async () => {
+  const db = new FakeSupabase();
+  const choices = [{ label: 'Morning', suggested: false }, { label: 'Evening', suggested: true }];
+  const question = (eventId: string, chatId: string, questionId: string) => ({
+    client_id: COMPANY_A, event_id: eventId, run_id: RUN_LINKED, occurred_at: T0, event_type: 'question', origin: origin(`studio:${chatId}`),
+    body: {
+      chat_id: chatId, turn_id: 'turn_1', created_at: T0, kind: 'card', card_kind: 'question', title: 'A question for you',
+      record: { kind: 'question', id: questionId }, state: 'waiting_on_owner', content: { text: 'Which class?', choices: ['Morning', 'Evening'] },
+      payload: { question_id: questionId, questions: [{ question_id: questionId, prompt: 'Which class?', why: null, choices, suggested_index: 1, allow_custom: true, custom_label: null }] },
+      pictures: [], next_actions: [],
+    },
+  });
+  db.seed('chats', { id: CHAT_ROW_A, company_id: COMPANY_A, title: 'Own chat' });
+  for (const [index, event] of [question('card:question:1', CHAT_ROW_A, 'q_1'), question('card:question:2', CHAT_ROW_B, 'q_2')].entries()) {
+    db.seed('events', { client_id: COMPANY_A, event_id: event.event_id, run_id: RUN_LINKED, kind: 'named_event', seq: index + 1, text: JSON.stringify(event) });
+  }
+  const verifier = new StandInVerifier();
+  verifier.register(TOKEN_A, COMPANY_A, USER_A);
+  const { get } = makeEventsHandlers(() => ({ verifier, storeFor: (session) => makeSupabaseEventsStore(db as unknown as SupabaseClient, session) }));
+  const answer = await get(new Request(`${APP}${EVENTS_ROUTE}?chat_id=${CHAT_ROW_A}`, { headers: { [SESSION_HEADER]: TOKEN_A } }));
+  assert.equal(answer.status, 200);
+  const events: unknown = await answer.json();
+  const card = findQuestionCardInEvents(events, 'q_1');
+  assert.equal(card?.questions[0].prompt, 'Which class?');
+  assert.deepEqual(card?.questions[0].choices.map((choice) => choice.label), ['Morning', 'Evening']);
+  assert.equal(findQuestionCardInEvents(events, 'q_2'), null, "another chat's question stays out");
 });
 
 test('F76 store: company from the verified session, filters on every query, rogue rows refused', async () => {

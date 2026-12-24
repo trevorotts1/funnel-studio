@@ -16,7 +16,7 @@ import { appBasePath } from './auth/session-route';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
-import { ENGINE_SCHEMA, readAllRows } from './engine-store';
+import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from './engine-store';
 
 // F97 — the secure interface (doors), Design 7, C05.
 //
@@ -1111,7 +1111,7 @@ async function handleReadChat(ctx: CallContext, call: ReadChatCall): Promise<Res
     const parsed = JSON.parse(event.text) as unknown;
     if (!isObject(parsed) || !isObject(parsed.origin) || parsed.origin.ref !== origin) continue;
     // What the agent says is stored even before the chat has a campaign.
-    const threadEvent = normalizeThreadEvent(parsed, chat.chat_id);
+    const threadEvent = normalizeThreadEvent(liftChatEvent(parsed), chat.chat_id);
     if (threadEvent) chatEvents.push(threadEvent);
     if (parsed.event_type === 'card' && event.run_id !== null && runIds.includes(event.run_id)) cards.push(parsed);
   }

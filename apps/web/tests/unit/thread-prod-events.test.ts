@@ -281,53 +281,56 @@ function seedStoredChat(db: FakeDb): void {
 
   const messageEvent = {
     event_id: 'message:evt_1',
-    kind: 'message',
     event_type: 'message',
-    company_id: COMPANY_A,
-    chat_id: CHAT_A,
-    turn_id: TURN_OWNER,
+    client_id: COMPANY_A,
     run_id: RUN_A,
     origin: origin(ORIGIN_A),
     occurred_at: T0,
-    created_at: T0,
-    role: 'agent',
-    text: 'Here is the first draft of the evening class page.',
+    body: {
+      chat_id: CHAT_A,
+      turn_id: TURN_OWNER,
+      created_at: T0,
+      role: 'agent',
+      text: 'Here is the first draft of the evening class page.',
+    },
   };
   const questionEvent = {
     event_id: 'card:question:evt_1',
-    kind: 'card',
-    event_type: 'card',
-    card_kind: 'question',
-    company_id: COMPANY_A,
-    chat_id: CHAT_A,
-    turn_id: TURN_OWNER,
+    event_type: 'question',
+    client_id: COMPANY_A,
     run_id: RUN_A,
     origin: origin(ORIGIN_A),
     occurred_at: T1,
-    created_at: T1,
-    record: { kind: 'question', id: 'q_evening' },
-    title: 'A question for you',
-    state: 'waiting_on_owner',
-    content: { text: 'Which class shall I build for?' },
-    payload: {
-      question_id: 'q_evening',
-      questions: [
-        {
-          question_id: 'q_evening',
-          prompt: 'Which class shall I build for?',
-          why: 'To pick the pictures',
-          choices: [
-            { label: 'Evening', suggested: false },
-            { label: 'Weekend', suggested: false },
-          ],
-          suggested_index: 0,
-          allow_custom: false,
-          custom_label: null,
-        },
-      ],
+    body: {
+      kind: 'card',
+      card_kind: 'question',
+      chat_id: CHAT_A,
+      turn_id: TURN_OWNER,
+      created_at: T1,
+      record: { kind: 'question', id: 'q_evening' },
+      title: 'A question for you',
+      state: 'waiting_on_owner',
+      content: { text: 'Which class shall I build for?' },
+      payload: {
+        question_id: 'q_evening',
+        questions: [
+          {
+            question_id: 'q_evening',
+            prompt: 'Which class shall I build for?',
+            why: 'To pick the pictures',
+            choices: [
+              { label: 'Evening', suggested: false },
+              { label: 'Weekend', suggested: false },
+            ],
+            suggested_index: 0,
+            allow_custom: false,
+            custom_label: null,
+          },
+        ],
+      },
+      pictures: [],
+      next_actions: [],
     },
-    pictures: [],
-    next_actions: [],
   };
   const pageEvent = {
     schema_version: '1.0',
@@ -434,8 +437,8 @@ function seedStoredChat(db: FakeDb): void {
   };
 
   const stored: Array<[number, Record<string, unknown>, string]> = [
-    [1, messageEvent, 'message'],
-    [2, questionEvent, 'card_event'],
+    [1, messageEvent, 'named_event'],
+    [2, questionEvent, 'named_event'],
     [3, pageEvent, 'card_event'],
     [4, stoppedEvent, 'card_event'],
     [5, outsideEvent, 'card_event'],

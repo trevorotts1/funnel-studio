@@ -134,7 +134,9 @@ Reads only the caller's company's chat. It answers with:
   said nothing in this chat;
 - `latest_turn_id`: the chat's last stored turn, or `null`;
 - `cards`: the stored card events of the campaigns linked to this chat whose
-  `origin.ref` is exactly `studio:<chat id>`, in stored order;
+  `origin.ref` is exactly `studio:<chat id>`, in stored order. A question the
+  agent asks is not among them: it is stored as a named event of `event_type`
+  `question`, and arrives in `latest_agent_words` and `waiting_question`;
 - `waiting_question`: `{ question_id, choices }` or `null`.
 
 A chat id of another company answers `door_chat_not_found` (404).

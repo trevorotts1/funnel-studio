@@ -27,7 +27,7 @@ import {
   type ChatEvent,
   type StepEvent,
 } from '../../lib/steps';
-import { ENGINE_SCHEMA, readAllRows } from '../../lib/engine-store';
+import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from '../../lib/engine-store';
 
 export type StoredEventRow = {
   seq: number;
@@ -174,7 +174,7 @@ export function makeSupabaseEventsStore(client: SupabaseClient, session: StoreSe
           if (row.kind === 'step_event') event.event_type = 'step';
           else if (row.kind === 'card_event') event.event_type = 'card';
         }
-        rows.push({ seq, company_id: bound.companyId, event });
+        rows.push({ seq, company_id: bound.companyId, event: liftChatEvent(event) });
       }
       return rows;
     },
