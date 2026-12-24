@@ -302,6 +302,48 @@ class TestTwoWireFormats(unittest.TestCase):
         self.assertNotIn("stand-in-provider-value", json.dumps(result, sort_keys=True))
 
 
+class TestThinkingGoesBack(unittest.TestCase):
+    """A provider refuses the next request of a tool turn when the model's own thinking is not in it."""
+
+    def ask_twice(self, kind, first):
+        servers = [StandIn(first, openai_text("Done.") if kind == "9router_style" else anthropic_text("Done.")),
+                   StandIn(openai_text("Done.") if kind == "9router_style" else anthropic_text("Done."))]
+        models = ModelConnections(secret_reader=stand_in_secret_reader, sleep=Sleeper(), clock=Clock())
+        for server, name in zip(servers, ("one", "two")):
+            self.addCleanup(server.close)
+            models.add_connection("company-a", connection_name=name, kind=kind, address=server.address, key_name="ROUTER_KEY", connection_id=name)
+        models.set_role_model("company-a", "agent", "setting-model")
+        models.choose_connection("company-a", "one")
+        ask = [{"role": "user", "content": "Make the solo page."}]
+        said = models.turn("company-a", "agent", ask, TOOLS)
+        self.assertNotIn("SECRET-THOUGHT", json.dumps([said["text"], said["tool_calls"], said["notice"]]))
+        kept = json.loads(json.dumps(said.get("thinking")))  # as the turn state keeps it
+        ask += [{"role": "assistant", "content": said["text"], "tool_calls": said["tool_calls"], "thinking": kept},
+                {"role": "tool", "tool_call_id": said["tool_calls"][0]["id"], "content": "page made"}]
+        models.turn("company-a", "agent", ask, TOOLS)
+        models.choose_connection("company-a", "two")
+        models.turn("company-a", "agent", ask, TOOLS)
+        return servers[0].request(1)["body"]["messages"][1], servers[1].request(0)["body"]["messages"][1]
+
+    def test_chat_format_thinking_goes_back_to_the_connection_that_gave_it_only(self):
+        status, body = openai_tool_call("make_page", {"page_key": "solo"})
+        thinking = {"reasoning_content": "SECRET-THOUGHT", "reasoning_details": [{"type": "reasoning.text", "text": "SECRET-THOUGHT", "signature": "s"}]}
+        body["choices"][0]["message"].update(thinking, reasoning=None)
+        back, other = self.ask_twice("9router_style", (status, body))
+        self.assertEqual({name: back.get(name) for name in thinking}, thinking)
+        self.assertNotIn("reasoning", back)
+        self.assertEqual(back["tool_calls"], other["tool_calls"])
+        self.assertNotIn("SECRET-THOUGHT", json.dumps(other))
+
+    def test_messages_format_thinking_goes_back_whole_and_in_its_place_to_the_connection_that_gave_it_only(self):
+        content = [{"type": "thinking", "thinking": "SECRET-THOUGHT", "signature": "s1"}, {"type": "text", "text": "Working "},
+                   {"type": "redacted_thinking", "data": "xyz"}, {"type": "text", "text": "on it."},
+                   {"type": "tool_use", "id": "toolu_1", "name": "make_page", "input": {"page_key": "solo"}}]
+        back, other = self.ask_twice("provider_style", (200, {"content": content, "stop_reason": "tool_use"}))
+        self.assertEqual(back, {"role": "assistant", "content": content})
+        self.assertEqual(other["content"], [{"type": "text", "text": "Working on it."}, content[-1]])
+
+
 class TestMaxTokens(unittest.TestCase):
     def test_turn_max_tokens_reaches_both_wire_formats_and_defaults_to_4096(self):
         cases = (
@@ -633,7 +675,7 @@ class TestFallbackAndWaiting(unittest.TestCase):
 
 class TestSightAndLookGate(unittest.TestCase):
     def test_sight_test_passes_and_gate_follows_the_current_route(self):
-        server = StandIn(anthropic_text("TIGER"))
+        server = StandIn(anthropic_text("METAL"))
         self.addCleanup(server.close)
         models = ModelConnections(secret_reader=stand_in_secret_reader, sleep=Sleeper(), clock=Clock())
         connection = models.add_connection(
@@ -642,11 +684,11 @@ class TestSightAndLookGate(unittest.TestCase):
         )
         models.choose_connection("company-a", connection["connection_id"])
         models.set_role_model("company-a", "look", "setting-look-model")
-        proof = models.sight_test("company-a", code_word="TIGER")
+        proof = models.sight_test("company-a", code_word="METAL")
         self.assertTrue(proof["passed"])
         self.assertEqual(proof["role"], "look")
-        self.assertEqual(proof["code_word"], "TIGER")
-        self.assertEqual(proof["answer"], "TIGER")
+        self.assertEqual(proof["code_word"], "METAL")
+        self.assertEqual(proof["answer"], "METAL")
         self.assertEqual(proof["model"], "setting-look-model")
         self.assertEqual(proof["connection_id"], connection["connection_id"])
         self.assertIsNone(proof["reason"])
@@ -655,6 +697,7 @@ class TestSightAndLookGate(unittest.TestCase):
         request = server.request(0)
         self.assertEqual(request["path"], "/v1/messages")
         self.assertEqual(request["body"]["model"], "setting-look-model")
+        self.assertGreaterEqual(request["body"]["max_tokens"], 8192, "room to think before the one word")
         content = request["body"]["messages"][0]["content"]
         text_parts = [part for part in content if part["type"] == "text"]
         image_parts = [part for part in content if part["type"] == "image"]
@@ -663,7 +706,7 @@ class TestSightAndLookGate(unittest.TestCase):
         self.assertEqual(image_parts[0]["source"]["type"], "base64")
         png = base64.b64decode(image_parts[0]["source"]["data"])
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
-        self.assertEqual(struct.unpack(">II", png[16:24]), (352, 128))
+        self.assertEqual(struct.unpack(">II", png[16:24]), (594, 198))
         self.assertEqual(png[24], 8)
         self.assertEqual(png[25], 0)
 
@@ -686,11 +729,11 @@ class TestSightAndLookGate(unittest.TestCase):
         models.set_role_model("company-a", "look", "setting-look-model")
 
         for expected_answer in ("I cannot see any picture.", "HORSE"):
-            proof = models.sight_test("company-a", code_word="TIGER")
+            proof = models.sight_test("company-a", code_word="METAL")
             self.assertFalse(proof["passed"])
             self.assertEqual(proof["answer"], expected_answer)
             self.assertEqual(proof["reason"], "The model did not read the code word back.")
-            self.assertEqual(proof["code_word"], "TIGER")
+            self.assertEqual(proof["code_word"], "METAL")
             with self.assertRaises(LookCheckStopped) as caught:
                 models.look_check_gate("company-a")
             self.assertEqual(str(caught.exception), "no model here can see pictures")
@@ -720,17 +763,18 @@ class TestSightAndLookGate(unittest.TestCase):
         with self.assertRaises(LookCheckStopped) as caught:
             models.look_check_gate("company-a")
         self.assertEqual(str(caught.exception), "no model here can see pictures")
-        proof = models.sight_test("company-b", code_word="TIGER")
+        proof = models.sight_test("company-b", code_word="METAL")
         self.assertFalse(proof["passed"])
         self.assertEqual(proof["reason"], "No model connection is chosen for this company.")
 
     def test_code_word_picture_is_a_real_png_and_answer_check_is_exact(self):
-        png = sight.make_code_picture_png("TIGER")
+        png = sight.make_code_picture_png("METAL")
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
-        self.assertEqual(struct.unpack(">II", png[16:24]), (352, 128))
-        self.assertTrue(sight.code_word_matches("  tiger. ", "TIGER"))
-        self.assertFalse(sight.code_word_matches("The word is TIGER", "TIGER"))
+        self.assertEqual(struct.unpack(">II", png[16:24]), (594, 198))
+        self.assertTrue(sight.code_word_matches("  metal. ", "METAL"))
+        self.assertFalse(sight.code_word_matches("The word is METAL", "METAL"))
         self.assertEqual(len(sight.make_code_word()), 6)
+        self.assertFalse(set(sight.CODE_ALPHABET) & set("BCDGIJNOQSUVW0123456789"), "no letter that is read as another")
 
 
 class TestRetries(unittest.TestCase):

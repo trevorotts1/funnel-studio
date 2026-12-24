@@ -528,6 +528,19 @@ def _replay_messages(messages: List[Dict[str, Any]], steps: Sequence[Mapping[str
         )
 
 
+def _saved_messages(messages: List[Dict[str, Any]], steps: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The turn word for word as the model had it, with each command's answer as it is kept now (the owner may have decided)."""
+    for step in steps:
+        if "at" in step:
+            messages[step["at"]]["content"] = canonical_json(step["result"])
+    last = max((at for at, message in enumerate(messages) if message["role"] == "assistant"), default=len(messages))
+    calls = messages[last].get("tool_calls") or [] if last < len(messages) else []
+    for call in calls[len(messages) - last - 1:]:  # the turn stopped before these, and every call needs an answer
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": canonical_json(
+            {"state": "refused", "message": f"{call['name']} was not run: the turn stopped first. Send it again if it is still needed."})})
+    return messages
+
+
 class Conductor:
     """Runs one turn: F99 model, F66 registry via F95, events out, state kept."""
 
@@ -677,10 +690,14 @@ class Conductor:
         # matched; a repeat made during this turn still runs (and the duplicate
         # rule below stops it after the second identical Result).
         stored_steps = list(state["steps"])
-        messages: List[Dict[str, Any]] = [{"role": "system", "content": build_system_message(req, instruction_text)}]
-        messages.extend(req["conversation"])
-        messages.append({"role": "user", "content": req["owner_message"]})
-        _replay_messages(messages, stored_steps)
+        if state.get("messages"):
+            messages = _saved_messages(state["messages"], stored_steps)
+        else:
+            messages = [{"role": "system", "content": build_system_message(req, instruction_text)}]
+            messages.extend(req["conversation"])
+            messages.append({"role": "user", "content": req["owner_message"]})
+            _replay_messages(messages, stored_steps)
+        state["messages"] = messages  # kept until the turn is over; it holds the model's thinking, so it is never shown or logged
 
         commands_run = sum(1 for step in stored_steps if step.get("executed", True))
         repeated: Dict[str, List[str]] = {}
@@ -716,9 +733,9 @@ class Conductor:
             calls: List[Dict[str, Any]] = []
             problems: List[Optional[str]] = []
             for index, raw in enumerate(raw_calls):
-                call, problem = _tool_call(raw, f"call_{model_calls}_{index}")
+                call, problem = _tool_call(raw, f"call_{len(messages)}_{index}")
                 if call is None:
-                    call = {"id": f"call_{model_calls}_{index}", "name": "(no name)", "arguments": {}}
+                    call = {"id": f"call_{len(messages)}_{index}", "name": "(no name)", "arguments": {}}
                     problem = problem or "a tool call has no name"
                 calls.append(call)
                 problems.append(problem)
@@ -729,7 +746,10 @@ class Conductor:
                 return self._finish_done(req, state_key, state, final_text)
             if isinstance(text, str) and text.strip():
                 self._emit_text(req, origin, text, step_count=len(state["steps"]), round_number=model_calls)
-            messages.append({"role": "assistant", "content": text if isinstance(text, str) else "", "tool_calls": calls})
+            said = {"role": "assistant", "content": text if isinstance(text, str) else "", "tool_calls": calls}
+            if answer.get("thinking"):
+                said["thinking"] = answer["thinking"]
+            messages.append(said)
 
             for index, call in enumerate(calls):
                 name, arguments, call_id = call["name"], call["arguments"], call["id"]
@@ -774,11 +794,12 @@ class Conductor:
                 if not isinstance(result, dict) or not isinstance(result.get("state"), str):
                     return self._finish_failed(req, state_key, state, f"The engine command {name} gave no usable Result.")
 
-                step = {"call_id": call_id, "name": name, "arguments": arguments, "result": result, "executed": True}
+                step = {"call_id": call_id, "name": name, "arguments": arguments, "result": result, "executed": True,
+                        "at": len(messages)}
                 state["steps"].append(step)
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": canonical_json(result)})
                 commands_run += 1
                 self._save_state(state_key, state)
-                messages.append({"role": "tool", "tool_call_id": call_id, "content": canonical_json(result)})
 
                 details = result.get("details") if isinstance(result.get("details"), Mapping) else {}
 
@@ -904,6 +925,7 @@ class Conductor:
         outcome["long_job_id"] = long_job_id
         state["done"] = True
         state["outcome"] = copy.deepcopy(outcome)
+        state.pop("messages", None)
         self._save_state(key, state)
         return outcome
 
@@ -929,6 +951,8 @@ class Conductor:
         if terminal:
             state["done"] = True
             state["outcome"] = copy.deepcopy(outcome)
+            if approval_id is None:  # only an owner's yes or no carries this same turn on
+                state.pop("messages", None)
         self._save_state(key, state)
         return outcome
 

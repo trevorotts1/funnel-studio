@@ -396,6 +396,20 @@ test('Convert & Flow: a running job is handed each value, and every read is on t
   assert.ok(data?.every((read) => read.job_id === job_id && read.reader === 'job_runner'));
 });
 
+test('Convert & Flow: a link brought with no sign-in keeps the one its account already has, and takes out one of another account', async () => {
+  const who = await company();
+  const store = new SupabaseCafLinkStore(server);
+  const { signin_token: _none, ...two } = VALUES;
+  const kept = () => sql(`select string_agg(split_part(name, ':', 3), ',' order by name) from vault.secrets where name like '%${who.companyId}%'`);
+  assert.equal((await store.storeValues(who.companyId, two)).state, 'linked');
+  assert.equal(kept(), 'caf_location_id,caf_private_token');
+  await store.storeSignInToken(who.companyId, 'signin-2');
+  await store.storeValues(who.companyId, two);
+  assert.equal(kept(), 'caf_location_id,caf_private_token,caf_signin_token');
+  await store.storeValues(who.companyId, { ...two, location_id: 'loc-other' });
+  assert.equal(kept(), 'caf_location_id,caf_private_token');
+});
+
 test('F104-A1 and A4: the three values are in the Vault alone, and an unlink takes out all of that company and nothing of another', async () => {
   const [who, other] = [await company(), await company()];
   const store = new SupabaseCafLinkStore(server);

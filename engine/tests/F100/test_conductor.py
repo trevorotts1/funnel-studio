@@ -913,6 +913,41 @@ class TestResumeAfterCutOff(ConductorTestCase):
             self.request(turn_id="turn_a6_refused", owner_message="Make the solo page."))
         self.assertEqual((outcome["state"], [sent["action"] for sent in engine.submitted]), ("done", ["page.create"]))
 
+    def test_a6_after_the_yes_the_model_gets_its_own_answers_back_unchanged_with_its_thinking(self):
+        """As the providers ask: every earlier message as it was, thinking included, and an answer to every call."""
+        waiting = make_result("page.create", "I need your yes.", state="waiting_on_owner", details={"approval_id": "apr_1", "status": "pending"})
+        done = make_result("page.install", "Installed.")
+        for wire_format in ("openai_chat", "anthropic_messages"):
+            with self.subTest(wire_format):
+                engine = FakeEngine(self._registry(), lambda name, args, origin, index: waiting if name == "page.create" else done)
+                store, events, key = MemoryTurnStateStore(), [], f"{COMPANY}:turn:turn_think"
+                calls = [{"id": "c1", "name": "page.install", "arguments": {"page_key": "solo"}},
+                         {"id": "c2", "name": "page.create", "arguments": {"page_key": "solo"}},
+                         {"id": "c3", "name": "page.install", "arguments": {"page_key": "two"}}]
+                thinking = {"said": "SECRET-THOUGHT", "route": ["conn", wire_format]}
+                model = FakeModel([{"state": "done", "text": "One moment.", "tool_calls": calls, "thinking": thinking}])
+                req = self.request(turn_id="turn_think")
+                run = lambda model: Conductor(model=model, engine=engine, emit=events.append, state_store=store, clock=FixedClock()).run_turn(req)  # noqa: E731
+                outcomes = [run(model)]
+                self.assertEqual(outcomes[0]["waiting_on"], "approval")
+
+                state = store.load(key)  # decidedTurnState() of apps/web/src/lib/approvals.ts
+                state["steps"][-1]["result"]["message"] = "The owner said yes."
+                state["steps"][-1]["result"]["details"]["status"] = "approved"
+                store.save(key, {**state, "done": False, "outcome": None})
+                resumed = FakeModel([{"state": "done", "text": "Done.", "tool_calls": []}])
+                outcomes.append(run(resumed))
+
+                before, after = model.calls[0]["messages"], resumed.calls[0]["messages"]
+                self.assertEqual(after[:len(before)], before)
+                self.assertEqual(after[len(before)], {"role": "assistant", "content": "One moment.", "tool_calls": calls, "thinking": thinking})
+                answers = after[len(before) + 1:]
+                self.assertEqual([m["tool_call_id"] for m in answers], ["c1", "c2", "c3"])
+                self.assertIn("The owner said yes.", answers[1]["content"])
+                self.assertIn("was not run", answers[2]["content"])
+                self.assertNotIn("SECRET-THOUGHT", json.dumps([events, outcomes]))
+                self.assertNotIn("SECRET-THOUGHT", json.dumps(store.load(key)), "a finished turn keeps no thinking")
+
     def test_a6_finished_turn_repeated_returns_stored_outcome_without_running_again(self):
         engine = self._engine()
         store = MemoryTurnStateStore()

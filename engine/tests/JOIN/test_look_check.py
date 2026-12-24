@@ -85,22 +85,28 @@ class Look(unittest.TestCase):
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
-            if pictures[0] == base64.b64encode(sight.make_code_picture_png("TIGER")).decode():
-                return "TIGER"
+            if pictures[0] == base64.b64encode(sight.make_code_picture_png("METAL")).decode():
+                return "METAL"
             if len(pictures) == 1:  # Skill 71's own sight test, drawn in 18 pixel squares
                 grey = Image.open(io.BytesIO(base64.b64decode(pictures[0]))).convert("L")
                 rows = [["".join("1" if grey.getpixel(((2 + 6 * i + x) * 18 + 9, (2 + y) * 18 + 9)) < 128 else "0" for x in range(5))
                          for y in range(7)] for i in range(6)]
                 return "".join(next(letter for letter, shape in letters.items() if shape == row) for row in rows)
+            if content[-1].get("text", "").startswith("You gave these scores: "):
+                return json.dumps({line: NOTE for line in json.loads(content[-1]["text"].split("\n\n")[1].split("refused: ", 1)[1])})
             shown.append(len(pictures))
             brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
-            return json.dumps({"scores": {line: {"score": 9, "note": NOTE} for line in brief["lines_to_score"]}, "automatic_failures": []})
+            scores = {line: {"score": 9, "note": NOTE} for line in brief["lines_to_score"]}
+            scores[brief["lines_to_score"][0]]["note"] = "The heading and the button line up and every word is easy to read."  # it names no place
+            return json.dumps({"scores": scores, "automatic_failures": []})
 
         self.model.see = see
-        self.enterContext(mock.patch.object(sight, "make_code_word", return_value="TIGER"))
+        self.enterContext(mock.patch.object(sight, "make_code_word", return_value="METAL"))
         host = self.host(skill.parent)
         for width in (390, 1440):
             Image.new("RGB", (width, 2600), "white").save(self.look / f"{width}.png")
+        writer, _ = host._page_worker()
+        self.assertGreaterEqual(int(writer[writer.index("--max-tokens") + 1]), 65536, "a model that thinks used up to 56,821 for one file")
         named = [f"--picture=full-{width}={width}.png" for width in (390, 1440)]
         script = str(skill / "scripts/visual_check.py")
         result = self.look / "private/visual-check/look-only/result.json"

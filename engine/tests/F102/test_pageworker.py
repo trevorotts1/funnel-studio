@@ -354,6 +354,19 @@ class ExitLanes(PageWorkerTestBase):
         result = self.runner.start("copy", "stage", "work", brief)
         self.assertEqual(result["exit"], EXIT_CONNECTION, result["stderr"])
 
+    def test_a_mark_too_many_after_the_json_is_read_over_and_an_answer_that_is_none_is_asked_for_once_more(self):
+        good = json.dumps({"files": {"copy/public-copy.md": "# Public copy\n"}})
+        for answers in ([good + "}"], ['<calls><invoke name="Bash">', good]):
+            with self.subTest(answers[0][:12]):
+                server = self.serve(*map(openai_answer, answers))
+                self.route_file(server)
+                note = note_for(self.run_dir, "copy", "stage", "work")
+                (self.run_dir / "copy" / "public-copy.md").unlink(missing_ok=True)
+                result = self.runner.start("copy", "stage", "work", work_brief(self.run_dir, note, "Stage copy, item stage.", ["copy/public-copy.md"]))
+                self.assertEqual(result["exit"], EXIT_OK, result["stderr"])
+                self.assertEqual((self.run_dir / "copy" / "public-copy.md").read_text(), "# Public copy\n")
+                self.assertEqual(len(server.requests), len(answers))
+
     def test_a2_model_cannot_make_the_item_exits_3(self):
         bad = self.serve(openai_answer("I cannot make this page or prompt."))
         self.route_file(bad)

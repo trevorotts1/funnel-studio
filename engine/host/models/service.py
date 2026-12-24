@@ -361,6 +361,7 @@ class ModelConnections:
                 result = wire.complete_turn(
                     connection, model, messages, (),
                     secret_reader=self.secret_reader, sleep=self.sleep, timeout=self.timeout,
+                    max_tokens=16384,  # one word, but a model that thinks first spends thousands on it
                 )
             except ModelRequestError as err:
                 proof["reason"] = f"The sight test failed: {err.reason}"

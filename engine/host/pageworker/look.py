@@ -12,6 +12,7 @@ comes in the environment, as Skill 71 sets it.  Exit 0: the looks are written; 1
 from __future__ import annotations
 
 import base64
+import importlib
 import io
 import json
 import os
@@ -24,7 +25,7 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 from engine.host.models import LOOK_ROLE, InvalidInput, LookCheckStopped, ModelConnections, ModelRequestError, wire
 from engine.host.models.service import SIGHT_QUESTION
 
-from .worker import ItemFailed, _json_object
+from .worker import ItemFailed, _json_answer
 
 # Set by lib/job-runner.ts: {"kind", "address", "model"} of the chosen connection. Its key is added at the sandbox's firewall.
 CONNECTION = "UFA_LOOK_CONNECTION"
@@ -75,7 +76,7 @@ def _picture(path: Path) -> dict:
 
 
 def _ask(connection: Mapping[str, Any], model: str, content: List[dict]) -> str:
-    return wire.complete_turn(connection, model, [{"role": "user", "content": content}], (), timeout=TIMEOUT, max_tokens=8192)["text"]
+    return wire.complete_turn(connection, model, [{"role": "user", "content": content}], (), timeout=TIMEOUT, max_tokens=16384)["text"]
 
 
 def review(run_dir: Path, stage: str, scripts: Path) -> None:
@@ -90,6 +91,9 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
         if done.returncode not in fine:
             raise ItemFailed(" ".join((done.stdout or done.stderr).split())[:400] or f"{script} exited {done.returncode}")
 
+    sys.path.insert(0, str(scripts))
+    rules = importlib.import_module("visual_check")  # Skill 71's own rule for a note
+
     word = _ask(connection, model, [{"type": "text", "text": SIGHT_QUESTION}, _picture(run_dir / packet["sight_test"]["path"])])
     skill71("visual_check.py", "sight-test", str(run_dir), *flags, f"--word={word.strip()}")
 
@@ -99,9 +103,19 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
         content += [{"type": "text", "text": f"Picture {shown['role']}:"}, _picture(run_dir / shown["path"])]
 
     def look(number: int) -> None:
-        said = _json_object(_ask(connection, model, content), "look")
+        said = _json_answer(lambda: _ask(connection, model, content), "look")
         scores, automatic = said.get("scores"), said.get("automatic_failures")
         try:
+            refused = {line: problem for line in packet["lines_to_score"]
+                       if (problem := rules.reason_problem(scores[line]["note"], standard["places"]))}
+            if refused:  # one more ask, for these notes alone: every score stays as it was given
+                again = _json_answer(lambda: _ask(connection, model, [*content, {"type": "text", "text": (
+                    f"You gave these scores: {json.dumps(scores, ensure_ascii=False)}\n\nThe notes of these lines are refused: "
+                    f"{json.dumps(refused, ensure_ascii=False)}\n\nLook again and answer with one JSON object only, a new note for each "
+                    'of these lines and no other: {"<line id>": "<note>"}')}]), "look")
+                for line in refused:
+                    if isinstance(again.get(line), str):
+                        scores[line]["note"] = again[line]
             low = [f"{line}: {scores[line]['note']}" for line in packet["lines_to_score"]
                    if scores[line]["score"] < standard["pass_rule"]["each"]]
             average = statistics.fmean(scores[line]["score"] for line in packet["lines_to_score"])

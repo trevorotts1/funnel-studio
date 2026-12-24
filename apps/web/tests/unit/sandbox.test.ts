@@ -118,13 +118,18 @@ class StandInSandbox implements JobSandbox {
   async runCommand(params: SandboxRunCommandParams & { detached?: boolean }): Promise<any> {
     this.commands.push(params);
     assert.equal(params.detached, true, 'no keeper call holds the command');
-    let said: RunResult = { exitCode: 0 };
+    let said: RunResult | null = null;
     const command: NonNullable<StandInSandbox['command']> = {
-      cmdId: `cmd_${this.name}`, exitCode: null, stdout: async () => said.stdout ?? '', stderr: async () => said.stderr ?? '',
+      cmdId: `cmd_${this.name}`, exitCode: null, stdout: async () => said?.stdout ?? '', stderr: async () => said?.stderr ?? '',
+      // As Vercel does: a plain question never tells that the command ended, only one that waits for it.
+      wait: async () => {
+        if (!said) throw new Error('aborted: it still works');
+        return { ...command, exitCode: said.exitCode };
+      },
     };
     this.command = command;
     void this.behaviour(params, this).then(
-      (result) => { said = result; command.exitCode = result.exitCode; },
+      (result) => { said = result; },
       (error) => { command.broke = error; },
     );
     return { ...command };

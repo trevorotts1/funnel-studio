@@ -97,10 +97,17 @@ class TestEngineWalls(unittest.TestCase):
         for sql in (
             f"INSERT INTO ufa.leases (client_id, name, holder, epoch, until) VALUES ('{A}', 'x', 'x', 1, 'x')",
             "UPDATE ufa.events SET text = 'x'", "DELETE FROM ufa.events", "SELECT public.app_engine_walls()",
-            "SELECT * FROM ufa.store_meta",
+            "SELECT * FROM ufa.store_meta", "SELECT state FROM public.turn_states",
         ):
             with self.assertRaises(self.refused, msg=sql):
                 self.as_session(A, sql)
+
+    def test_every_new_connection_of_the_engines_login_finds_the_engines_tables(self):
+        """The transaction pooler may give each transaction another connection, one no SET was ever sent on."""
+        import psycopg
+
+        with psycopg.connect(WORKER_DSN) as fresh:
+            self.assertEqual(fresh.execute("SELECT to_regclass('store_meta') = 'ufa.store_meta'::regclass").fetchone(), (True,))
 
     def test_every_engine_table_has_the_session_rule_and_the_live_trigger_is_on_events(self):
         rows = self.admin.execute(FINGERPRINT).fetchall()

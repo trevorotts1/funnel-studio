@@ -127,7 +127,7 @@ class EngineHost(CloudStoreHost):
         kept = self.base_host.workspace / "page-worker-route.json"  # beside the run folders: no page and no company file carries it
         kept.write_text(json.dumps(self._route()), encoding="utf-8")
         command = [sys.executable, "-m", "engine.host.pageworker", "--writer-route", str(kept), "--skill-root", str(self.base_host.skill_folder(71)),
-                   "--max-tokens", "16384", "--timeout", "300", *more]
+                   "--max-tokens", "65536", "--timeout", "300", *more]  # a model that thinks used up to 56,821 for one file
         return command, runner_env({}, load_route(kept, "page_writer"))
 
     def start_skill71_worker(self, client_id: str, run_id: str, role: str, instructions: str) -> Dict[str, Any]:
@@ -399,6 +399,17 @@ def _plain_schema(schema: Any, file: str, depth: int = 0) -> Any:
     return plain
 
 
+def _page_answers() -> str:
+    """The names the page writer reads the owner's answers under, from its own list, so the agent uses them the first time."""
+    from ufa.adapters.skill71 import writing  # type: ignore
+
+    asked = [(name, text, "") for name, text in (*writing.QUESTIONS, writing.picture_question("long-form"))]
+    asked += [(name, text, " (only when the page sells something)") for name, text in writing.SALES_QUESTIONS]
+    asked += [(name, text, " (optional)") for name, text in writing.OPTIONAL_QUESTIONS]
+    return ("What the owner said, each under its exact name. The page writer reads these names and no others:\n"
+            + "\n".join(f"{name}{when}: {text}" for name, text, when in asked))
+
+
 class EngineBridge:
     """`registry()` and `run_command()` over the engine's dispatcher, and `emit()` over its store, for one turn."""
 
@@ -415,8 +426,12 @@ class EngineBridge:
 
     def registry(self) -> List[Dict[str, Any]]:
         d = self.dispatcher
-        return [{"name": name, "description": d.words(name), "input_schema": _plain_schema(d._inputs[name], "actions.json")}
-                for name in d._handlers if name not in OWNER_ONLY]
+        tools = [{"name": name, "description": d.words(name), "input_schema": _plain_schema(d._inputs[name], "actions.json")}
+                 for name in d._handlers if name not in OWNER_ONLY]
+        for tool in tools:
+            if tool["name"] == "offer.answer":
+                tool["input_schema"]["properties"]["answers"]["description"] = _page_answers()
+        return tools
 
     def scope(self, run_id: str) -> Dict[str, str]:
         found = self.store.get(self.company_id, "campaign", run_id) or self.binding() or {}
@@ -520,7 +535,7 @@ class EngineBridge:
                 binding_id=binding["binding_id"] if binding else "not-found", action=name, target=target,
                 expected_revision=present_revision(self.store, self.company_id, target), inputs=inputs, approval_refs=[],
                 origin=dict(origin))
-            command = self.with_yes(command)
+            plain, command = command, self.with_yes(command)
             asked = self.page_questions(command)
             if asked:
                 return asked
@@ -529,7 +544,14 @@ class EngineBridge:
                         "message": f"Nothing is built: there is no unused yes from the owner to this page plan for {name}. A yes works once.",
                         "recovery_action": f"Ask with approval.ask: kind plan_build, action {name}, object this campaign, and the plan in plain "
                                            "words. After the owner's yes, send this command again."}
-            return self.store.result_of(self.company_id, command["request_key"]) or self.dispatcher.submit(command)
+            result = self.store.result_of(self.company_id, command["request_key"]) or self.dispatcher.submit(command)
+            if result["failure_code"] != "not_authorized" or command is plain or name in PLAN_BUILDS:
+                return result
+            # The yes was for other words, so it does not count here: the same command without it is a new question.
+            key = "turn:" + digest(request_key, command["approval_refs"])
+            command = {**plain, "command_id": "command:" + digest(key), "request_key": key}
+            asked = self.store.result_of(self.company_id, key) or self.dispatcher.submit(command)
+            return asked if asked["state"] == "waiting_on_owner" else result
         except NeedsSandbox:
             return queue_for_sandbox(self.dispatcher, command)
         except (KeyError, records.ContractError) as why:  # the model named the inputs wrongly; it is told and may ask again

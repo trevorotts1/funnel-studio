@@ -29,7 +29,7 @@ import {
 import { SupabaseAuthStore } from './auth/supabase-store';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { notesForBackground, type MemoryNote } from './brain';
-import { CafLinkService, createSupabaseCafLinkStore, SKILL6_REVOKED_EXIT_CODE } from './caf-link';
+import { CAF_SIGN_IN_FIRST_LINE, CAF_SKILL6_ENV_NAMES, CafLinkService, createSupabaseCafLinkStore, SKILL6_REVOKED_EXIT_CODE } from './caf-link';
 import type { ModelConnectionRecord } from './connect';
 import { parseHeaderLine } from './contract';
 import { callEngine, EngineRefusal } from './engine';
@@ -548,6 +548,13 @@ function notSetUp(setting: string): JobOutcome {
   return { state: 'failed', reason: `Pages cannot be built yet: the setting ${setting} is missing or not right.` };
 }
 
+// These write and look at a page or a picture, so they are given no sign-in and never fail for one; every other
+// heavy command opens Convert & Flow itself.
+const WORKS_WITHOUT_SIGN_IN = new Set([
+  'page.build', 'page.build_version_b', 'page.change_by_asking', 'page.change_text', 'page.check', 'page.picture',
+  'picture.make', 'picture.collect', 'picture.store',
+]);
+
 // Starts the job's own cloud computer, which works on with no keeper holding it, or looks in on the one at work.
 async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
   const caf = cafLinkService(rt.client, rt.now);
@@ -574,6 +581,8 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   let startedAt = atWork ? jobComputer(job)?.started_at : undefined;
   let login: string | null = null;
   let databaseBusy = false;
+  let signInFirst = false;
+  const opensConvertAndFlow = !(Array.isArray(command) && WORKS_WITHOUT_SIGN_IN.has(String(command[command.indexOf('--action') + 1])));
   const runInSandbox = createSandboxJobRunner({
     image: process.env.UFA_SANDBOX_IMAGE || undefined,
     // shortcut: a build over 30 minutes is carried on from its stored steps in a new computer; a longer limit
@@ -592,7 +601,11 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
         throw new Error(REASON_DATABASE_BUSY); // ends the start before a sign-in is read or a sandbox made
       }
       login = own.login;
-      const handed = await caf.handOverForJob(row, 'keeper');
+      const handed = await caf.handOverForJob(row, 'keeper', opensConvertAndFlow);
+      if (opensConvertAndFlow && !handed[CAF_SKILL6_ENV_NAMES.caf_signin_token]) {
+        signInFirst = true;
+        throw new Error(CAF_SIGN_IN_FIRST_LINE); // ends the start before a sandbox is made
+      }
       return {
         ...handed,
         // The look's reviewer (engine/host/pageworker/look.py): how to ask the chosen model, without its key.
@@ -610,7 +623,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       const key = await createSupabaseSecretVault(rt.client).read(job.company_id, connection.key_name);
       return key ? { host: hostOfAddress(connection.address), headers: modelHeaders(connection.kind, key) } : null;
     },
-    readHandedSecrets: async (row) => Object.values(await caf.handOverForJob(row, 'keeper')),
+    readHandedSecrets: async (row) => Object.values(await caf.handOverForJob(row, 'keeper', opensConvertAndFlow)),
     keepComputer: async (row, computer) => {
       startedAt = computer.started_at;
       const guard = { company_id: row.company_id, state: 'running' as const, attempts: row.attempts };
@@ -625,6 +638,10 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   if (outcome.state === 'running') return outcome; // the login ends with the job, or when its attempt is over
   if (login) await closeJobLogins(rt.client, login).catch(() => undefined);
   if (databaseBusy) return { state: 'queued', reason: REASON_DATABASE_BUSY };
+  if (signInFirst) {
+    await caf.markDeadToken(job.company_id, CAF_SIGN_IN_FIRST_LINE); // the link says so before the job waits on it
+    return { state: 'waiting', waiting_on: 'sign-in', reason: CAF_SIGN_IN_FIRST_LINE };
+  }
   const worked = startedAt ? Math.ceil((rt.now().getTime() - Date.parse(startedAt)) / 1000) : 0;
   const seconds = Math.min(worked, timeLimitSeconds);
   // A count that could not be written must not turn finished work into a failed job.

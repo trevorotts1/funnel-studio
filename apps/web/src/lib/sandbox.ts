@@ -34,6 +34,7 @@ export const PREVIEW_ASK_PATH = '/vercel/sandbox/ufa/preview-link';
 // have the job taken back.
 export const JOB_LEASE_SECONDS = 5 * 60;
 const CALL_LIMIT_MS = 20 * 1000;
+const END_WAIT_MS = 10 * 1000;
 // Past its time limit by this much, a sandbox Vercel still calls running is destroyed here.
 const OVERDUE_MS = 60 * 1000;
 
@@ -287,6 +288,7 @@ export type SandboxRunCommandParams = {
 export type SandboxCommand = {
   readonly cmdId: string;
   readonly exitCode: number | null;
+  wait(opts?: { signal?: AbortSignal }): Promise<SandboxCommand>;
   stdout(opts?: { signal?: AbortSignal }): Promise<string>;
   stderr(opts?: { signal?: AbortSignal }): Promise<string>;
 };
@@ -875,7 +877,11 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
     }
     const sandbox = await working(computer);
     if (!sandbox) return { state: 'queued', reason: REASON_PICKED_UP }; // it carries on from its stored steps
-    const command = await sandbox.getCommand(computer.command_id as string, soon());
+    const asked = await sandbox.getCommand(computer.command_id as string, soon());
+    // Vercel tells the exit code of a finished command only to a question that waits for its end.
+    const command = asked.exitCode === null
+      ? await asked.wait({ signal: AbortSignal.timeout(END_WAIT_MS) }).catch(() => asked)
+      : asked;
     if (command.exitCode === null) {
       if (options.confirmPreview) {
         await answerPreviewAsk(sandbox, () => readNetwork(job), (link) => options.confirmPreview!(job, link));

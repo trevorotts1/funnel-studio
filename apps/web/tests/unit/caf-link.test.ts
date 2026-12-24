@@ -118,7 +118,7 @@ let requestCounter = 0;
 function boxRequest(input: {
   box_id: string;
   company_id: string;
-  values: { location_id: string; private_token: string; signin_token: string };
+  values: { location_id: string; private_token: string; signin_token?: string };
   issued_at?: string;
   request_key?: string;
 }): Record<string, unknown> {
@@ -301,7 +301,7 @@ async function linkCompany(
   });
 }
 
-type CafLinkViewValues = { location_id: string; private_token: string; signin_token: string };
+type CafLinkViewValues = { location_id: string; private_token: string; signin_token?: string };
 
 async function linkA(h: Harness): Promise<CafLinkView> {
   return linkCompany(h, {
@@ -1462,4 +1462,26 @@ test('ACCOUNT a link is saved only when Convert & Flow and the engine both answe
     company_id: COMPANY_A,
     account: { location_id: PLANTED_LOCATION, location_name: 'Example Company', domain: 'www.example.com', timezone: 'US/Eastern', currency: null },
   });
+});
+
+test('a box with the account id and key alone is linked, and a job is handed those two', async () => {
+  const h = makeHarness();
+  const view = await linkCompany(h, {
+    company_id: COMPANY_A,
+    box_id: 'box_a',
+    privateKey: h.keyA.privateKey,
+    values: { location_id: PLANTED_LOCATION, private_token: PLANTED_PRIVATE },
+  });
+  assert.equal(view.state, 'linked');
+  seedJob(h.store, { id: JOB_A, company_id: COMPANY_A });
+  const env = await h.service.handOverForJob({ job_id: JOB_A, company_id: COMPANY_A });
+  assert.deepEqual(env, {
+    [CAF_SKILL6_ENV_NAMES.caf_location_id]: PLANTED_LOCATION,
+    [CAF_SKILL6_ENV_NAMES.caf_private_token]: PLANTED_PRIVATE,
+  });
+  await h.store.storeSignInToken(COMPANY_A, PLANTED_WINDOW_TOKEN);
+  await h.store.storeValues(COMPANY_A, { location_id: PLANTED_LOCATION, private_token: PLANTED_PRIVATE });
+  assert.equal((await h.service.handOverForJob({ job_id: JOB_A, company_id: COMPANY_A }))[CAF_SKILL6_ENV_NAMES.caf_signin_token], PLANTED_WINDOW_TOKEN);
+  await h.store.storeValues(COMPANY_A, { location_id: 'another-account', private_token: PLANTED_PRIVATE });
+  assert.equal(CAF_SKILL6_ENV_NAMES.caf_signin_token in (await h.service.handOverForJob({ job_id: JOB_A, company_id: COMPANY_A })), false);
 });

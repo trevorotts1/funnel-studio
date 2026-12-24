@@ -246,6 +246,16 @@ class WebPages(unittest.TestCase):
         self.assertLessEqual({"offer.scan_page", "ads.match_page"}, offered)
         self.assertNotIn("approval.act", offered)
 
+    def test_the_agent_is_told_every_name_the_page_writer_reads_an_answer_under(self):
+        from ufa.adapters.skill71 import writing
+        with mock.patch.object(self.dispatcher.store, "find", return_value=[]):
+            tools = self.compose.EngineBridge(self.dispatcher, {"company_id": "company-1", "turn_id": "turn-1"}).registry()
+        [told] = [tool["input_schema"]["properties"]["answers"].get("description", "") for tool in tools if tool["name"] == "offer.answer"]
+        names = {line.split(":")[0].split(" ")[0] for line in told.splitlines()[1:]}
+        asked = writing.QUESTIONS + writing.SALES_QUESTIONS + writing.OPTIONAL_QUESTIONS
+        self.assertEqual({name for name, _ in asked} | {"page_pictures"}, names)
+        self.assertNotIn("answers", str(self.dispatcher._inputs["offer.answer"]["properties"]["answers"].get("description", "")))  # the engine's own shape is untouched
+
     def test_an_address_the_owner_did_not_type_whole_is_not_asked(self):
         for address in ("https://other.example.net/", "https://www.example.com/", "https://www.example.com/clas", "https://www.example.com/class?key=1",
                         "https://www.example.com/Class", "https://example.com/class"):
@@ -688,6 +698,28 @@ class Engine(unittest.TestCase):
         StandInModel.script[:] = [words, "Kept."]
         self.assertEqual(self.turn("turn-offer", "it is called Sourdough at Home")[1]["final_text"], "Kept.")
         self.assertIn("Sourdough at Home", json.dumps(offers()))
+
+    def test_a_yes_that_was_not_used_never_counts_for_other_words_and_never_stops_the_question_for_them(self):
+        run_id = self.start()
+        first, other = (("offer__answer", {"name": "offer_name", "value": value}) for value in ("Sourdough at Home", "Sourdough for Two"))
+        offers = lambda: json.dumps(self.store.find(self.company, "offer", run_id=run_id))  # noqa: E731
+        StandInModel.script[:] = [first]
+        asked = self.turn("turn-word", "it is called Sourdough at Home")[1]
+        self.owner_says_yes(asked["approval_id"])
+
+        StandInModel.script[:] = [other]  # the yes was to the first words, and the agent now sends others
+        again = self.turn("turn-word", "it is called Sourdough at Home")[1]
+        self.assertEqual((again["state"], again["waiting_on"]), ("waiting", "approval"), again)
+        self.assertNotEqual(again["approval_id"], asked["approval_id"])
+        self.assertNotIn("Sourdough", offers())
+        self.owner_says_yes(again["approval_id"])
+        StandInModel.script[:] = [other, "Kept."]
+        self.assertEqual(self.turn("turn-word", "it is called Sourdough at Home")[1]["final_text"], "Kept.")
+        self.assertIn("Sourdough for Two", offers())
+        self.assertNotIn("Sourdough at Home", offers())
+
+        StandInModel.script[:] = [("offer__answer", {"name": "price", "value": "$49"})]  # and later, in another turn
+        self.assertEqual(self.turn("turn-later", "it costs $49")[1]["waiting_on"], "approval")
 
     def test_the_owners_yes_to_a_page_plan_builds_it_once_and_nothing_is_built_without_it(self):
         from ufa.core.contracts import tables

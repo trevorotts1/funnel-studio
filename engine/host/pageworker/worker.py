@@ -36,7 +36,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from engine.host.models import InvalidInput, ModelRequestError, wire
 
@@ -530,12 +530,20 @@ def _json_object(text: str, label: str) -> Dict[str, Any]:
             lines = lines[:-1]
         raw = "\n".join(lines).strip()
     try:
-        value = json.loads(raw)
+        value, _ = json.JSONDecoder().raw_decode(raw)  # a mark too many after the object is no part of it
     except (ValueError, TypeError):
         raise ItemFailed(f"The model did not answer with JSON for the {label}.") from None
     if not isinstance(value, dict):
         raise ItemFailed(f"The model's {label} answer is not a JSON object.")
     return value
+
+
+def _json_answer(ask: Callable[[], str], label: str) -> Dict[str, Any]:
+    """The model's JSON object; an answer that is none is asked for once more."""
+    try:
+        return _json_object(ask(), label)
+    except ItemFailed:
+        return _json_object(ask(), label)
 
 
 # ---------------------------------------------------------------------------
@@ -581,9 +589,8 @@ def _work(route: Route, brief: Dict[str, Any], material: str,
         "## Expected outputs\n\n" + "\n".join(f"- {path}" for path in outputs) + "\n\n"
         "Return the JSON object now."
     )
-    answer = _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                       max_tokens, timeout)
-    data = _json_object(answer, "item")
+    data = _json_answer(lambda: _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                                          max_tokens, timeout), "item")
     if "files" in data:
         files = data.get("files")
         extra_note = data.get("note") if isinstance(data.get("note"), str) else None
@@ -654,9 +661,8 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
         f"## Files the brief names\n\n{material or '(none)'}\n\n"
         "Score what is on disk and return the JSON object now."
     )
-    answer = _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                       max_tokens, timeout)
-    scores = _json_object(answer, "review")
+    scores = _json_answer(lambda: _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                                            max_tokens, timeout), "review")
     criteria = scores.get("criteria")
     if not isinstance(criteria, dict) or not criteria:
         raise ItemFailed("the review has no criteria scores")

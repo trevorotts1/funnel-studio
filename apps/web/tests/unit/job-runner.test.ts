@@ -26,7 +26,7 @@ import {
   type JobRow,
 } from '../../src/lib/jobs';
 import { answerWriteGate, approvalsPass, planSha256, signJobPass } from '../../src/lib/launch-approvals';
-import { PREVIEW_ASK_PATH, type JobSandbox, type SandboxCreateParams } from '../../src/lib/sandbox';
+import { PREVIEW_ASK_PATH, type JobSandbox, type SandboxCommand, type SandboxCreateParams } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
 import { SupabaseOversightStore, setCompanyCaps } from '../../src/lib/support';
 import { stoppedCardsForEvents } from '../../src/components/thread/view';
@@ -223,8 +223,13 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
       createSandbox: async (params) => {
         sandboxes.push(params);
         let endsAt = 0;
-        const command = () => ({
-          cmdId: 'cmd_1', exitCode: clock < endsAt || (preview.asks && !preview.answer) ? null : exitCode, stdout: async () => '', stderr: async () => '',
+        // As Vercel does: a plain question never tells that the command ended, only one that waits for it.
+        const command = (): SandboxCommand => ({
+          cmdId: 'cmd_1', exitCode: null, stdout: async () => '', stderr: async () => '',
+          wait: async () => {
+            if (clock < endsAt || (preview.asks && !preview.answer)) throw new Error('aborted: it still works');
+            return { ...command(), exitCode };
+          },
         });
         const computer = {
           name: params.name,
@@ -238,7 +243,7 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
           runCommand: async () => {
             endsAt = clock + workMs;
             clock += 30_000;
-            return { ...command(), exitCode: null };
+            return command();
           },
           getCommand: async () => command(),
           readFileToBuffer: async ({ path }: { path: string }) => (path === PREVIEW_ASK_PATH && preview.asks ? Buffer.from(preview.asks) : null),
@@ -1218,6 +1223,33 @@ test('F104-A5: a dead sign-in token flips the link, the job waits and no keeper 
   assert.equal((await h.jobs.getJob(job.job_id))?.state, 'failed');
   assert.equal(h.sandboxes.length, 2);
   assert.equal(link.state, 'linked');
+});
+
+test('with no sign-in stored a page is still written, and only its install asks the owner to sign in', async () => {
+  const h = harness(() => ({}));
+  const name = `${A}|caf_signin_token`;
+  const signIn = h.db.secrets[name];
+  assert.ok(signIn);
+  delete h.db.secrets[name];
+  const build = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand('page.build'), { run_id: RUN });
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(build.job_id))?.state, 'done');
+  const install = await queue(h.jobs, 'heavy', 'heavy_2', heavyCommand('page.install'), { run_id: RUN });
+  for (let keeper = 0; keeper < 3; keeper += 1) await h.keep(false);
+  const waited = await h.jobs.getJob(install.job_id);
+  assert.deepEqual([waited?.state, waited?.waiting_on, waited?.reason, waited?.attempts],
+    ['waiting', 'sign-in', 'needs you to sign in once before a page can go into Convert & Flow', 1]);
+  assert.equal(h.sandboxes.length, 1, 'no computer is started for it');
+
+  h.db.secrets[name] = signIn;
+  Object.assign(h.db.tables.caf_connections[0], { state: 'linked', note: null }); // the sign-in window's own writing
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(install.job_id))?.state, 'done');
+  const readBy = (job: JobRow) => h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret' && call.args.p_job_id === job.job_id).map((call) => call.args.p_secret_name);
+  assert.ok(readBy(install).includes('caf_signin_token'));
+  const second = await queue(h.jobs, 'heavy', 'heavy_3', heavyCommand('page.build'), { run_id: RUN });
+  await h.keep(false);
+  assert.deepEqual(readBy(second), ['caf_location_id', 'caf_private_token'], 'a page is written without the sign-in');
 });
 
 test('a page build of 25 minutes ends in the one computer it was started in, watched by 25 keepers, counted once', async () => {
