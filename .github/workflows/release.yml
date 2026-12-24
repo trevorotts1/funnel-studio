@@ -47,6 +47,11 @@ jobs:
           DATABASE_URL: ${{ secrets.TEST_SUPABASE_DB_URL }}
         run: bash supabase/config/apply-migrations.sh
 
+      - name: Keep the Test app's clock running (docs/RELEASING.md)
+        env:
+          DATABASE_URL: ${{ secrets.TEST_SUPABASE_DB_URL }}
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --no-psqlrc --single-transaction -f supabase/config/test-clock.sql
+
   approve-live:
     if: github.event_name == 'workflow_dispatch' && inputs.apply == 'live'
     name: Approve applying database changes to Live

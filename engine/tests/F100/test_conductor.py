@@ -1115,7 +1115,7 @@ class TestTurnEntry(ConductorTestCase):
         events: List[Dict[str, Any]] = []
         store = MemoryTurnStateStore()
         req = self.request(turn_id="turn_entry_1", pack_dir=_DROP)
-        with mock.patch.dict(os.environ, {"UFA_PACK_DIR": self.pack}):
+        with mock.patch.dict(os.environ, {"UFA_PACK_ROOT": self.pack}):
             outcome = turn_handler(
                 req,
                 {

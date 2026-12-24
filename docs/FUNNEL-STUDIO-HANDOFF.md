@@ -336,12 +336,16 @@ this section must be settled. If one is not, stop there.
    For the first time, before anything is merged, run
    `supabase/config/apply-migrations.sh` against Test. After that, GitHub does
    it by itself each time a change is merged. Running it twice does no harm.
+   Then paste `supabase/config/test-clock.sql` into the Test project's SQL
+   Editor and run it: it wakes the keeper on Test every minute.
 5. **Finish the Supabase settings (technical person).** In the Test project:
    - Authentication, Hooks: turn on the Custom Access Token hook and choose
      `public.custom_access_token_hook`. Without it, nobody belongs to a company.
    - Data API settings, Exposed schemas: add `ufa`. Without it, the screens stay
      empty.
    - Integrations: check that Vault is on. It keeps the owners' keys locked.
+   - In the Test project only, in Vault, add `test_app_address` and
+     `test_cron_secret` ("The clock on Test" in `docs/RELEASING.md`).
    - Give the database user `worker` a long password of its own with the
      terminal command `\password worker`, which keeps it out of the logs.
    - Authentication, Emails: set BlackCEO's own email sender. In the "Magic link
@@ -351,7 +355,9 @@ this section must be settled. If one is not, stop there.
      UID for step 7.
 6. **Build the worker image (technical person).** This is the small computer
    that builds pages. First publish the engine pack from the onboarding
-   repository, and check that `engine/pin.json` names that same pack. Then
+   repository ("The engine pack" in `docs/RELEASING.md`), and check that
+   `engine/pin.json` names that same pack. Vercel cannot build the app before
+   the pack is published. Then
    fetch the pack with `engine/fetch_pack.py` and run
    `engine/image/build.sh` with the pack's folder and an image name. It needs
    Docker, and never runs on Trevor's main Mac. Write down the image name.
@@ -361,8 +367,8 @@ this section must be settled. If one is not, stop there.
 8. **Check that Test is alive (support).** Open the Test address in a private
    window: you must see the sign-in page and nothing else. Sign in as support
    ("BlackCEO support accounts" in `docs/RELEASING.md`): `/admin` must open.
-   Then open `/health`: the keeper must show as beating. (See open points 1
-   and 2 below.)
+   Then open `/health`: the keeper must show as beating. (See open point 1
+   below.)
 9. **Switch on Trevor's own company, then do the proofs.**
    - Support opens `/admin`, makes the company, types the owner's email beside
      it, and makes a pairing code. The code works once, for ten minutes.
@@ -416,15 +422,16 @@ settled.
 
 1. ~~**Support reaches `/admin`, but not yet `/health`.**~~ Settled: the sign-in
    that opens `/admin` opens `/health` too.
-2. **On Test, nothing wakes the keeper.** Vercel's every-minute call goes only
-   to the Production deployment. On the Test address a job waits until someone
-   calls `/api/keeper` with the Test `CRON_SECRET`. Choose who or what makes
-   that call before step 8.
-3. **Fetching the pack from a private repository has not been tried.** The
-   download uses the plain release address with `UFA_PACK_TOKEN`. If GitHub
-   refuses it, set `UFA_PACK_SOURCE` to an address that works.
-4. **The pinned pack is old.** `engine/pin.json` still names an onboarding
-   commit from before the engine was finished. It must move first (step 6).
+2. **Settled: the keeper on Test.** The Test database wakes it every minute
+   ("The clock on Test" in `docs/RELEASING.md`). Not yet run on a real Supabase
+   project.
+3. **No engine pack has been published yet.** Until it is, Vercel cannot build
+   the app. The steps, and the key a private repository needs, are under "The
+   engine pack" in `docs/RELEASING.md`. Fetching from a private repository was
+   tried against a played GitHub only.
+4. **The pin must move once more.** `engine/pin.json` names an onboarding commit
+   whose `ufa-pack` workflow cannot publish a release. Move it to a commit that
+   holds the repair (branch OPUS-TESTCLOCK-ONB), then publish that pack (step 6).
 5. **The campaign move carries campaign records only.** The command of section 2
    runs the move from start to finish and `/admin` checks that it was done. The
    pages, quizzes and files a campaign made on the box stay there, because the

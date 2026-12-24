@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -224,8 +226,92 @@ class TestF95A1PinAndFetch(FetchPackMixin):
         pin = fp.load_pin(REPO_ROOT / "engine" / "pin.json")
         self.assertEqual(fp.archive_name(pin), f"ultimate-funnel-pack-{pin.version}.tar.gz")
         urls = fp.default_release_urls(pin)
-        self.assertTrue(urls[0].endswith(f"/ufa-pack-v{pin.version}/{fp.archive_name(pin)}"))
-        self.assertIn(f"/ufa-pack-{pin.commit[:12]}/", urls[1])
+        self.assertIn(f"/ufa-pack-{pin.commit[:12]}/", urls[0])
+        self.assertTrue(urls[1].endswith(f"/ufa-pack-v{pin.version}/{fp.archive_name(pin)}"))
+
+
+class _PlayedGitHub:
+    """A private repository's release: the API wants the key, and the file host refuses a request that brings it."""
+
+    def __init__(self, data: bytes, tag: str, name: str, key: str) -> None:
+        self.asked = asked = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                here, given = f"http://{self.headers['Host']}", self.headers.get("Authorization")
+                asked.append((self.path, given))
+                if self.path == "/signed-file":
+                    return self.say(400 if given else 200, data)
+                if given == f"Bearer {key}":
+                    if self.path == f"/repos/trevorotts1/openclaw-onboarding/releases/tags/{tag}":
+                        return self.say(200, json.dumps({"assets": [
+                            {"name": "other.sha256", "url": f"{here}/assets/1"}, {"name": name, "url": f"{here}/assets/2"}]}).encode())
+                    if self.path == "/assets/2" and self.headers["Accept"] == "application/octet-stream":
+                        return self.say(302, b"", here.replace("127.0.0.1", "localhost") + "/signed-file")
+                self.say(404, b"")
+
+            def say(self, status, body, location=None):
+                self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.address = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class TestTheAppsBuildFetchesThePack(FetchPackMixin):
+    """scripts/prepare-engine.mjs as Vercel runs it, with only GitHub's API address replaced."""
+
+    def build(self, tag: str, **settings) -> tuple:
+        made = self.good_pack()
+        github = _PlayedGitHub(Path(made["info"]["archive"]).read_bytes(), tag, Path(made["info"]["archive"]).name, "read-only")
+        self.addCleanup(github.close)
+        root = self.tmp / "checkout"
+        shutil.copytree(REPO_ROOT / "apps/web/scripts", root / "apps/web/scripts")
+        for part in ("api", "host"):
+            shutil.copytree(REPO_ROOT / "engine" / part, root / "engine" / part)
+        shutil.copy(made["pin"], root / "engine/pin.json")
+        source = (REPO_ROOT / "engine/fetch_pack.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count('"https://api.github.com"'), 1)
+        (root / "engine/fetch_pack.py").write_text(source.replace("https://api.github.com", github.address), encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("UFA_")}
+        done = subprocess.run(["node", "scripts/prepare-engine.mjs"], cwd=root / "apps/web", env={**env, **settings},
+                              capture_output=True, text=True, timeout=120)
+        return done, root / "apps/web/api/_engine/pack/86-ultimate-funnel-ai/SKILL.md", github.asked
+
+    def test_a_private_release_is_fetched_with_the_key_under_either_tag(self):
+        for tag in (f"ufa-pack-{standin_pack.STANDIN_COMMIT[:12]}", f"ufa-pack-v{standin_pack.STANDIN_VERSION}"):
+            with self.subTest(tag=tag):
+                done, skill, asked = self.build(tag, UFA_PACK_TOKEN="read-only")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(skill.is_file())
+                self.assertEqual(asked[-1], ("/signed-file", None), "the key never reaches the file host")
+                self.assertNotIn("read-only", done.stdout + done.stderr)
+                shutil.rmtree(self.tmp / "checkout")
+                shutil.rmtree(self.tmp / "good")
+
+    def test_with_no_release_the_build_stops_and_says_where_to_look(self):
+        done, skill, _ = self.build("another-tag", UFA_PACK_TOKEN="read-only")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("404", done.stderr)
+        self.assertIn("docs/RELEASING.md", done.stderr)
+        self.assertFalse(skill.exists())
+
+    def test_the_key_goes_to_no_other_address(self):
+        request = fp._request_for("https://files.example.test/pack.tar.gz", "read-only", 5)
+        self.assertFalse(request.has_header("Authorization"))
 
 
 class TestF95A2NoEngineSourceInRepository(FetchPackMixin):

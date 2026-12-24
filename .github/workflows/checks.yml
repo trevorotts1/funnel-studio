@@ -53,7 +53,7 @@ jobs:
           fi
 
       - name: Run the pipeline and engine Python tests
-        run: python3 -m pytest -q supabase/config engine/tests
+        run: python3 -m pytest -q -rs supabase/config engine/tests
 
       - name: Production build
         working-directory: apps/web
