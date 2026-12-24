@@ -23,6 +23,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { SESSION_COOKIE, SESSION_HEADER } from './auth/session-constants';
 import type { SessionVerifier } from './auth/issuer';
 import { ID_PATTERN, idSchema, lineSchema, timeSchema } from './contract/common';
@@ -1400,7 +1401,7 @@ function newChangeRequestKey(): string {
 async function changesRequest(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  return fetch(path, {
+  return apiFetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',

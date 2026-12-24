@@ -23,6 +23,7 @@
 import type { ReactNode } from 'react';
 import { z } from 'zod';
 import { SESSION_ROUTE, sessionRequestInit } from '../components/frame/session';
+import { apiFetch } from './auth/client';
 import { lookOf, lookReceiptSchema as shownLookSchema } from './cards';
 import { oneLine } from './chats';
 import { httpsUrlSchema, idSchema, lineSchema, mediaRefSchema, timeSchema } from './contract/common';
@@ -648,7 +649,7 @@ export async function loadListRows(kind: ListKind, input: ListLoadInput): Promis
 // The signed-in company comes from F96's session route, never from the address
 // or a request body. Same request shape as F65's frame (no cookie in a frame).
 export async function fetchSignedInCompanyId(
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = apiFetch,
   framed?: boolean,
 ): Promise<string> {
   const inFrame = framed ?? (typeof window !== 'undefined' && window.self !== window.top);
