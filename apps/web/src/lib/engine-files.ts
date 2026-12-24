@@ -17,7 +17,7 @@ export interface EngineFiles {
   file(path: string): Promise<Uint8Array | null>;
 }
 
-const PICTURE_REF = /^(.+):r([1-9]\d{0,8}):(live_)?(phone|desktop)$/;
+const PICTURE_REF = /^(.+):r([1-9]\d{0,8}):(live_|placed_)?(phone|desktop)$/;
 
 type View = 'phone' | 'desktop';
 
@@ -27,17 +27,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // The opaque reference of one stored page picture: <page record id>:r<revision>:<view>,
 // as the engine's own map names it; live_<view> is the picture taken of the installed
-// draft. engine/host/approvals/bridge.py makes the same references.
+// draft. engine/host/approvals/bridge.py makes the same references. placed_<view> is the picture of a page
+// that was placed and not made here (the engine's placed_picture record, F80-A5).
 export function pagePictureRef(
   recordId: string,
   revision: unknown,
   pictures: unknown,
   view: View,
-  live = false,
+  taken: '' | 'live_' | 'placed_' = '',
 ): string | null {
   if (!Array.isArray(pictures) || !Number.isInteger(revision)) return null;
   if (!pictures.some((picture) => isRecord(picture) && picture.view === view && typeof picture.file === 'string')) return null;
-  const ref = `${recordId}:r${revision}:${live ? 'live_' : ''}${view}`;
+  const ref = `${recordId}:r${revision}:${taken}${view}`;
   return ID_PATTERN.test(ref) ? ref : null;
 }
 
@@ -89,11 +90,11 @@ async function readMediaPicture(engine: EngineFiles, companyId: string, mediaId:
 }
 
 export async function readEnginePicture(engine: EngineFiles, companyId: string, ref: string): Promise<Uint8Array | null> {
-  const [, page, revision, live, view] = PICTURE_REF.exec(ref) ?? [];
+  const [, page, revision, taken, view] = PICTURE_REF.exec(ref) ?? [];
   if (!page) return readMediaPicture(engine, companyId, ref);
-  const found = live
+  const found = taken === 'live_'
     ? await engine.record(companyId, 'skill06_install', `${page}:r${revision}`)
-    : await engine.record(companyId, 'page_revision', page, Number(revision));
+    : await engine.record(companyId, taken ? 'placed_picture' : 'page_revision', page, Number(revision));
   const pictures = found && Array.isArray(found.body.pictures) ? found.body.pictures : [];
   const picture = pictures.find((entry) => isRecord(entry) && entry.view === view);
   return found && picture ? keptFile(engine, companyId, found.run_id, picture.file) : null;

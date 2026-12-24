@@ -12,6 +12,7 @@ import { ID_PATTERN, TIME_PATTERN, mediaRefSchema } from '../../../lib/contract/
 import { answerKey, placeholderLines } from '../../../lib/quiz';
 import type { QuizAnswers, QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
 import { ENGINE_SCHEMA } from '../../../lib/engine-store';
+import { pageBuilderUrl } from '../../../lib/stored-page';
 
 export type StoredQuizData = {
   quiz_id: string;
@@ -421,9 +422,10 @@ export function storedQuizFromRows(input: {
   recordRows: readonly unknown[];
   eventRows: readonly unknown[];
   noteRows?: readonly unknown[];
+  installedRows?: readonly unknown[];
   companyId?: string;
 }): StoredQuizData | null {
-  const { quizId, recordRows, eventRows, noteRows = [], companyId } = input;
+  const { quizId, recordRows, eventRows, noteRows = [], installedRows = [], companyId } = input;
   if (!ID_PATTERN.test(quizId)) return null;
 
   let record: ParsedRecord | null = null;
@@ -442,6 +444,11 @@ export function storedQuizFromRows(input: {
     storedSteps?.revision === record.revision ? storedSteps : quizStepsFromDraft(record.body, quizId, record.revision);
   const map = storedMap ?? quizMapFromDraft(record.body, quizId);
   if (!steps && !map) return null;
+  const installed = parseText(isRecord(installedRows[0]) ? installedRows[0].text : null);
+  const builderUrl =
+    isRecord(installed) && isRecord(installed.body) && (!companyId || installed.client_id === companyId)
+      ? pageBuilderUrl(installed.location_id, installed.body.page_id)
+      : null;
 
   return {
     quiz_id: quizId,
@@ -453,8 +460,8 @@ export function storedQuizFromRows(input: {
     initial_history: quizHistoryFromNotes(noteRows, record, companyId),
     campaign_run_id: record.runId,
     campaign_href: null,
-    convert_and_flow_url: null,
-    quiz_installed: false,
+    convert_and_flow_url: builderUrl,
+    quiz_installed: builderUrl !== null,
   };
 }
 
@@ -486,10 +493,12 @@ export async function readStoredQuiz(
   if (recordRows.length === 0) return null;
 
   let runId: string | null = null;
+  let quizPage: string | null = null; // the page the engine installs this quiz as
   for (const row of recordRows) {
     const parsed = parseStoredRecordRow(row, companyId);
     if (parsed?.recordId === quizId && parsed.runId) {
       runId = parsed.runId;
+      quizPage = isRecord(parsed.body.page_revision) ? idField(parsed.body.page_revision.record_id) : null;
       break;
     }
   }
@@ -514,5 +523,22 @@ export async function readStoredQuiz(
     noteRows = [];
   }
 
-  return storedQuizFromRows({ quizId, recordRows, eventRows, noteRows, companyId });
+  let installedRows: unknown[] = [];
+  if (quizPage) {
+    try {
+      const result = await client
+        .schema(ENGINE_SCHEMA).from('records')
+        .select('*')
+        .eq('client_id', companyId)
+        .eq('kind', 'skill06_current')
+        .eq('record_id', quizPage)
+        .order('revision', { ascending: false })
+        .limit(1);
+      if (!result.error && Array.isArray(result.data)) installedRows = result.data;
+    } catch {
+      installedRows = [];
+    }
+  }
+
+  return storedQuizFromRows({ quizId, recordRows, eventRows, noteRows, installedRows, companyId });
 }
