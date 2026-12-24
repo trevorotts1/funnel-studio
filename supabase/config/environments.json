@@ -22,6 +22,7 @@
     "PYTHONPATH": "the worker image (engine/image/Dockerfile)",
     "UFA_PACK_ROOT": "the worker image, and apps/web/api/engine.py for the pack its build put beside it",
     "UFA_JOB_FILES_TOKEN": "the app, for one job, inside that job's sandbox",
+    "UFA_LOOK_CONNECTION": "the app, for one job, inside that job's sandbox: the chosen model's kind, address and name, never its key",
     "UFA_PAGE_WORKER_WRITER_ROUTE": "the page job, inside its sandbox",
     "UFA_PAGE_WORKER_CHECKER_ROUTE": "the page job, inside its sandbox",
     "UFA_PAGE_WORKER_AUTHOR_SESSION": "the page job, inside its sandbox",
