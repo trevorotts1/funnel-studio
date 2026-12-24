@@ -503,8 +503,7 @@ export const LEAD_OUTCOME_KINDS = ['registration', 'contact', 'gift', 'booking',
 
 // Deliberately not strict and with no name, email or phone field: zod strips
 // every field not named here, so a personal detail can never reach a row.
-// contact_link is the stored link to the contact in Convert & Flow (F104); it
-// is a plain https link, never a name or a contact detail.
+// unit_id is Convert & Flow's own contact id on a sign-up it handed over.
 const leadOutcomeRecordSchema = z.object({
   schema_version: z.literal('1.0').optional(),
   client_id: idSchema,
@@ -521,7 +520,7 @@ const leadOutcomeRecordSchema = z.object({
   event_source: idSchema.optional(),
   event_at: timeSchema,
   arrived_at: timeSchema.optional(),
-  contact_link: httpsUrlSchema.nullable().optional(),
+  unit_id: idSchema.optional(),
 });
 type LeadOutcomeRecord = z.infer<typeof leadOutcomeRecordSchema>;
 
@@ -544,6 +543,13 @@ function leadSource(record: LeadOutcomeRecord): string {
   const raw = record.first_source ?? record.latest_source ?? record.event_source ?? '';
   const clean = oneLine(raw).slice(0, 300);
   return clean || LEAD_SOURCE_FALLBACK;
+}
+
+// The engine stores no address, only the account and contact ids. A sign-up another
+// system reported names a visitor, not a contact, so it gets no link.
+function leadContactLink(record: LeadOutcomeRecord): string | null {
+  if (record.event_source !== 'convert_and_flow' || !record.location_id || !record.unit_id) return null;
+  return `https://app.convertandflow.com/v2/location/${encodeURIComponent(record.location_id)}/contacts/detail/${encodeURIComponent(record.unit_id)}`;
 }
 
 function buildLeadRows(items: unknown[], companyId: string): LeadListRow[] {
@@ -575,7 +581,7 @@ function buildLeadRows(items: unknown[], companyId: string): LeadListRow[] {
         version_word: record.arm ? `Version ${record.arm}` : 'Version not stored',
         source: leadSource(record),
         time: record.event_at,
-        contact_link: record.contact_link ?? null,
+        contact_link: leadContactLink(record),
       }),
     );
   }
