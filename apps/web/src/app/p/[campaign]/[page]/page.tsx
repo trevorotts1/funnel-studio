@@ -19,7 +19,9 @@ export default async function PageEditorRoute({
   params: Promise<{ campaign: string; page: string }>;
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { campaign, page } = await params;
+  const parts = await params;
+  const campaign = decodeURIComponent(parts.campaign);
+  const page = decodeURIComponent(parts.page);
   const query = (await searchParams) ?? {};
   const rawRevision = Array.isArray(query.revision) ? query.revision[0] : query.revision;
   const revision = parseRevisionParam(rawRevision);

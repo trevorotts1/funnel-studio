@@ -16,7 +16,7 @@ export default async function QuizPage({
   params: Promise<{ quiz: string }>;
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { quiz } = await params;
+  const quiz = decodeURIComponent((await params).quiz);
   const { step } = (await searchParams) ?? {};
   const stored = await loadStoredQuizForPage(quiz);
   return (

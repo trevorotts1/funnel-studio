@@ -12,6 +12,7 @@ import { EditorHost } from '../../src/app/p/[campaign]/[page]/editor-host';
 import { connectFramedRouter } from '../../src/components/frame/open-app';
 import { quizMapFromDraft, quizStepsFromDraft, storedQuizFromRows } from '../../src/app/q/[quiz]/quiz-data';
 import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
+import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
 import QuizPage from '../../src/app/q/[quiz]/page';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session';
@@ -735,6 +736,19 @@ test('F83-A1 and A6: the chooser names the open version, shows B\'s stored idea 
   } finally {
     connectFramedRouter(null);
   }
+});
+
+test('F82, F83 and F84: the page editor and the quiz open an address part Next hands over encoded', async () => {
+  const query = Promise.resolve({ revision: '3' });
+  const editorPage = await PageEditorRoute({ params: Promise.resolve({ campaign: 'run%3Ademo', page: 'solo%3AB' }), searchParams: query });
+  await withScreen(editorPage, () => new Response(previewHtml(PAGE_HTML)), async ({ find, requests }) => {
+    assert.ok(requests.includes('GET /api/preview?campaign=run%3Ademo&page=solo%3AB&revision=3'), requests.join('\n'));
+    assert.ok(find((entry) => entry.localName === 'iframe'), 'the version is on screen');
+  });
+  const quizPage = await QuizPage({ params: Promise.resolve({ quiz: 'run-a%3Aquiz' }) });
+  await withScreen(quizPage, refused, async ({ requests }) => {
+    assert.ok(requests.includes('GET /q/run-a%3Aquiz/steps'), requests.join('\n'));
+  });
 });
 
 test('F83-A2, A3 and A4: undo comes back after a change, an old revision is only looked at, and the mark says what was saved', async () => {
