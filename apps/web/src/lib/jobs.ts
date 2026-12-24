@@ -483,6 +483,13 @@ function safeFailureReason(error: unknown): string {
   return cleaned || 'The job failed.';
 }
 
+// The engine makes a picture only through this command, and one job of it is one picture. The owner's
+// yes to one comes back as this command too: the yes does not say the size, so the agent sends it.
+function makesPicture(job: JobRow): boolean {
+  const command = job.payload.command;
+  return job.kind === 'heavy' && Array.isArray(command) && command[command.indexOf('--action') + 1] === 'picture.make';
+}
+
 // The keeper. Check the kill switch first, then queue due timed engine work,
 // take back expired leases, and start queued jobs in order under the caps.
 export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
@@ -607,7 +614,8 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     result.waiting.push({ job_id: job.job_id, company_id: job.company_id, reason });
   };
 
-  const dailyCapReached = async (companyId: string, kind: JobKind, counted: boolean): Promise<boolean> => {
+  const dailyCapReached = async (job: JobRow, counted: boolean): Promise<boolean> => {
+    const { company_id: companyId, kind } = job;
     let caps = capsCache.get(companyId);
     if (caps === undefined) {
       caps = deps.dailyCaps ? await deps.dailyCaps(companyId) : null;
@@ -621,6 +629,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     }
     if (!counted && caps.jobs != null && usage.jobs_started >= caps.jobs) return true;
     if (kind === 'heavy' && caps.sandbox_seconds != null && usage.sandbox_seconds >= caps.sandbox_seconds) return true;
+    if (caps.pictures != null && usage.pictures >= caps.pictures && makesPicture(job)) return true;
     return false;
   };
 
@@ -644,7 +653,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     // The app's own timed work uses up none of the owner's daily jobs and does not stop at their limit.
     const timed = isTimedEngineJob(job);
     const counted = job.reason === REASON_DATABASE_BUSY;
-    if (!timed && (await dailyCapReached(job.company_id, job.kind, counted))) {
+    if (!timed && (await dailyCapReached(job, counted))) {
       await markWaiting(job, DAILY_LIMIT_LINE);
       continue;
     }
@@ -728,6 +737,13 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       } else {
         final = await finishJob(store, claimed.job_id, claimed.company_id, claimed.attempts, outcome, deps);
         finalState = final?.state ?? outcome.state;
+      }
+      // shortcut: an order the provider never answered ends as a failed job and is not counted; read the
+      // engine's picture_job records if those ever add up.
+      if (final?.state === 'done' && makesPicture(claimed)) {
+        // A count that could not be written must not turn a finished picture into a failed job.
+        await store.bumpDailyUsage(claimed.company_id, easternDay(clock()), { pictures: 1 }).catch(() => undefined);
+        usageCache.delete(claimed.company_id); // the next picture of this same run is checked against the new count
       }
       if (claimed.kind === 'heavy' && finalState !== 'running') {
         runningHeavy = Math.max(0, runningHeavy - 1);
