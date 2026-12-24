@@ -84,6 +84,12 @@ class SignedIn(unittest.TestCase):
             self.assertEqual(post(self.address, {"op": "records"}, bearer)[0], 503)
         self.read.assert_not_called()
 
+    def test_the_cloud_engine_writes_the_campaigns_that_moved_in(self):
+        sys.path.insert(0, str(REPO))
+        self.addCleanup(sys.path.remove, str(REPO))
+        from engine.host.compose import EngineHost
+        self.assertEqual("app", EngineHost.move_side, "the engine takes the box's side when its host names none")
+
     def test_only_a_post_is_answered(self):
         with self.assertRaises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(self.address, timeout=10)

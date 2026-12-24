@@ -58,6 +58,8 @@ def company_files() -> Optional[SupabaseStorageFiles]:
 class EngineHost(CloudStoreHost):
     """The engine's host in the cloud, for one company."""
 
+    move_side = "app"  # a campaign moved in from the box is this side's to write (F116)
+
     def __init__(self, *, dsn: Optional[str] = None, company_id: Optional[str] = None, pack_root: Any = "",
                  workspace: Any = None, sandbox: bool = False, files: Any = None) -> None:
         self._folder = None if workspace is not None else tempfile.TemporaryDirectory(prefix="ufa-engine-")
