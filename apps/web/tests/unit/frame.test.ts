@@ -473,6 +473,17 @@ const BRACKET_RE = /(?:-|(?=\[[a-zA-Z-]+:))\[([^\]\s"'`]*)\]/g;
 // A name that makes its value a style, not a tone: color, backgroundColor, border, box-shadow, fill, stroke,
 // textDecoration, textEmphasis, caret, accent, columnRule, and any custom property (--fs-accent).
 const STYLE_NAME_RE = /colou?r|background|border|outline|shadow|fill|stroke|decoration|emphasis|caret|accent|rule|--/i;
+// The browser's own system colours (CSS Color 4, the retired ones too). Many are everyday words (Menu, Field,
+// Window), so one counts only as a whole word in the value of a style property, never before '.', '(' or '?'.
+const SYSTEM_COLOURS = `AccentColor AccentColorText ActiveText ButtonBorder ButtonFace ButtonText Canvas CanvasText
+  Field FieldText GrayText Highlight HighlightText LinkText Mark MarkText SelectedItem SelectedItemText VisitedText
+  ActiveBorder ActiveCaption AppWorkspace Background ButtonHighlight ButtonShadow CaptionText InactiveBorder
+  InactiveCaption InactiveCaptionText InfoBackground InfoText Menu MenuText Scrollbar ThreeDDarkShadow ThreeDFace
+  ThreeDHighlight ThreeDLightShadow ThreeDShadow Window WindowFrame WindowText`.split(/\s+/);
+const SYSTEM_RE = new RegExp(
+  `(?:${STYLE_NAME_RE.source})[\\w-]*["']?\\s*[:=]\\s*["'\`]?[^;{}"'\`\\n]*(?<![\\w-])(?:${SYSTEM_COLOURS.join('|')})(?![\\w-]|\\s*[.(?])`,
+  'gi',
+);
 // 'property: value' wherever it is written: a stylesheet, a style attribute, cssText, CSS kept in a string.
 // Any property counts, custom ones too. A selector (a:hover {) is not one: its 'value' ends at a brace.
 const DECL_RE = /(?:^|[;{}"'\n])\s*(--[\w-]+|[a-zA-Z-]+)\s*:\s*([^;{}"'<>]*)(?=[;}"'<>]|$)/g;
@@ -522,6 +533,7 @@ function findColours(text: string, kind: ColourKind): string[] {
   const hits: string[] = [];
   for (const match of text.matchAll(HEX_RE)) hits.push(`hex:${match[0]}`);
   for (const match of text.matchAll(FN_RE)) hits.push(`fn:${match[0]}`);
+  for (const match of text.matchAll(SYSTEM_RE)) hits.push(`system:${match[0].slice(0, 60)}`);
   for (const match of text.matchAll(CLASS_RE)) hits.push(`class:${match[0]}`);
   for (const match of text.matchAll(BRACKET_RE)) {
     if (colourIn(match[1].replace(/_/g, ' '), true)) hits.push(`class:${match[0]}`);
@@ -724,6 +736,13 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     ['ts', "export const toneStyle = { columnRule: 'green' };"],
     ['ts', "export const toneStyle = { textEmphasis: 'amber' };"],
     ['ts', "export const toneStyle = { accent: 'green' };"],
+    // the browser's own system colours
+    ['ts', 'n.style.cssText = "background-color:Canvas;color:CanvasText;";'],
+    ['css', '.p { background: ButtonFace; }'],
+    ['css', '.p { BORDER: 1px solid graytext; }'],
+    ['ts', "export const boxStyle = { backgroundColor: 'Canvas' };"],
+    ['tsx', 'const mark = <path fill="LinkText" />;'],
+    ['text', 'Use `color: CanvasText` there.'],
   ];
   for (const [kind, planted] of caught) {
     assert.ok(findColours(planted, kind).length > 0, `caught in ${kind}: ${planted}`);
@@ -750,6 +769,9 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     ['ts', "const TONE_BY_STATE = { ready: 'green', late: { soon: 'amber' } } satisfies Tones;"],
     ['text', 'Pass tone="green" to the Tag for a ready row.'],
     ['tsx', '<p className="[box-shadow:0_0_1px_var(--fs-green)] [grid-template-columns:auto_1fr]" />'],
+    ['css', '.x { background: var(--fs-canvas); border-color: var(--fs-field-line); }'],
+    ['tsx', "const a = <b style={{ background: highlight ? 'var(--fs-panel)' : undefined, color: field.ink }} />;"],
+    ['ts', "const label = 'Menu';\nconst canvas = document.createElement('canvas');"],
   ];
   for (const [kind, planted] of clean) {
     assert.deepEqual(findColours(planted, kind), [], `not a colour in ${kind}: ${planted}`);

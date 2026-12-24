@@ -14,6 +14,7 @@ import {
   revisionSchema,
   type BlockMap,
 } from './contract';
+import { COLOURS } from '../components/ui/tokens';
 import { apiFetch } from './auth/client';
 import { SESSION_HEADER } from './auth/session-constants';
 import { NEW_CHAT_HREF, chatHref } from './chats';
@@ -297,7 +298,7 @@ export const PREVIEW_FORM_GUARD_SCRIPT = [
   'function show(){if(shown)return;shown=true;var n=document.createElement("div");',
   'n.setAttribute("role","status");n.setAttribute("data-preview-form-notice","true");',
   `n.textContent=${JSON.stringify(PREVIEW_FORM_MESSAGE)};`,
-  'n.style.cssText="position:fixed;left:0;right:0;bottom:0;padding:10px 14px;font:13px/1.4 system-ui,sans-serif;background-color:Canvas;color:CanvasText;border-top:1px solid currentColor;z-index:2147483647;";',
+  `n.style.cssText="position:fixed;left:0;right:0;bottom:0;padding:10px 14px;font:13px/1.4 system-ui,sans-serif;background-color:${COLOURS.dark.panel};color:${COLOURS.dark.ink};border-top:1px solid currentColor;z-index:2147483647;";`,
   '(document.body||document.documentElement).appendChild(n);}',
   'document.addEventListener("submit",function(e){e.preventDefault();e.stopPropagation();show();',
   `try{parent.postMessage({type:${JSON.stringify(PREVIEW_FORM_BLOCKED_TYPE)},message:${JSON.stringify(PREVIEW_FORM_MESSAGE)}},"*");}catch(err){}},true);`,
