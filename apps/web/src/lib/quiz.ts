@@ -18,6 +18,13 @@ export type QuizStep = QuizSteps['steps'][number];
 export type QuizMap = z.infer<typeof mapSchema>;
 export type QuizMapBox = QuizMap['boxes'][number];
 export type QuizMapConnection = QuizMap['connections'][number];
+// What the stored draft says each answer leads to: F63's own answer paths, for walking the quiz.
+export type QuizAnswers = {
+  revision: number;
+  map: QuizMap; // the draft's own boxes: the steps in order, then every end
+  questions: Array<Array<{ answer: string | null; label: string }>>;
+  ends: Record<string, string>; // answerKey of one whole path -> its end box
+};
 export type QuizHistoryEntry = {
   revision: number;
   at: string;
@@ -316,11 +323,7 @@ export function extractQuizMap(answer: unknown): QuizMap | null {
 }
 
 function renumberSteps(list: readonly QuizStep[]): QuizStep[] {
-  return list.map((step, index) => ({
-    ...step,
-    step_number: index + 1,
-    step_name: `Question ${index + 1}`,
-  }));
+  return list.map((step, index) => ({ ...step, step_number: index + 1 }));
 }
 
 export function applyStepChangeLocally(
@@ -333,15 +336,14 @@ export function applyStepChangeLocally(
     const index = steps.steps.findIndex((step) => step.step_id === blockId);
     const at = index >= 0 ? index : steps.steps.length - 1;
     if (at < 0) return { ...steps, revision };
-    const used = new Set(steps.steps.map((step) => step.step_id));
-    let number = 1;
-    while (used.has(`q${number}`)) number += 1;
-    const newId = `q${number}`;
+    // F72's own id and words for a new step (quizview.py, _next_step_number and _add_step).
+    const numbers = steps.steps.map((step) => Number(/^q(\d+)$/.exec(step.step_id)?.[1] ?? 0));
+    const newId = `q${Math.max(0, ...numbers) + 1}`;
     const previewPage = `${steps.quiz_id}:${newId}`;
     const fresh: QuizStep = {
       step_id: newId,
       step_number: at + 2,
-      step_name: `Question ${at + 2}`,
+      step_name: 'To be written: new question',
       preview_page: previewPage,
       preview_picture_ref: null,
       block_map: { page: previewPage, revision, blocks: [] },
@@ -366,6 +368,18 @@ function numberField(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : null;
 }
 
+// F72 names each placeholder as { step_id, field, option_id, words }.
+export function placeholderLines(words: readonly unknown[]): string[] {
+  return words.flatMap((entry) => {
+    if (typeof entry === 'string') return oneLine(entry) || [];
+    if (!isRecord(entry)) return [];
+    const field = oneLine(entry.field);
+    return field
+      ? `${field} still carries placeholder words marked "${PLACEHOLDER_MARK}".`
+      : oneLine(entry.words, `A placeholder word is marked "${PLACEHOLDER_MARK}".`);
+  });
+}
+
 function draftAfterAnswer(answer: unknown, previous: QuizDraftInfo, addedStep: boolean): QuizDraftInfo {
   const next: { offered?: boolean; placeholder_words?: string[] } = {};
   if (previous.offered !== undefined) next.offered = previous.offered;
@@ -381,7 +395,7 @@ function draftAfterAnswer(answer: unknown, previous: QuizDraftInfo, addedStep: b
     }
     const words = source.placeholder_words;
     if (Array.isArray(words)) {
-      next.placeholder_words = words.map((word) => oneLine(word)).filter(Boolean);
+      next.placeholder_words = placeholderLines(words);
       if (next.placeholder_words.length > 0) next.offered = false;
       informed = true;
     } else if (typeof words === 'string' && words.trim()) {
@@ -389,6 +403,11 @@ function draftAfterAnswer(answer: unknown, previous: QuizDraftInfo, addedStep: b
       next.offered = false;
       informed = true;
     }
+  }
+  const blocked = detailsOf(answer)?.publish_blocked;
+  if (typeof blocked === 'boolean') {
+    next.offered = !blocked;
+    informed = true;
   }
   if (addedStep && !informed) {
     next.offered = false;
@@ -590,17 +609,8 @@ export function wordRowsForOpen(
   return textBlocksInHtml(html, blockMap);
 }
 
-export function commandBlockId(open: QuizOpenItem, blockId: string): string {
-  if (open.kind === 'frame') {
-    return blockId.startsWith('frame:') ? blockId : `frame:${blockId}`;
-  }
-  if (blockId.includes(':')) return blockId;
-  return `${open.step_id}:${blockId}`;
-}
-
 export function buildWordChangeCommand(
   steps: QuizSteps,
-  open: QuizOpenItem,
   block: Block,
   html: string,
   newWords: string,
@@ -622,7 +632,7 @@ export function buildWordChangeCommand(
     input: {
       page: steps.quiz_id,
       revision: steps.revision,
-      block_id: commandBlockId(open, block.block_id),
+      block_id: block.block_id, // F72's ids are already unique across the quiz
       offset: words.offset,
       old_words: words.old_words,
       new_words: newWords,
@@ -641,10 +651,47 @@ export async function sendWordChange(
 ): Promise<CommandOutcome> {
   let command: QuizWordCommand;
   try {
-    command = buildWordChangeCommand(steps, open, block, html, newWords);
+    command = buildWordChangeCommand(steps, block, html, newWords);
   } catch (error) {
     return { ok: false, command: null, message: errorMessage(error) };
   }
+  return sendWordCommand(steps, open, command, draft, deps);
+}
+
+// A click in the editor frame sends F39's page command; a quiz step's words are F72's to change.
+export async function sendFrameCommand(
+  steps: QuizSteps,
+  open: QuizOpenItem,
+  sent: { action: string; inputs: Record<string, unknown> },
+  draft: QuizDraftInfo,
+  deps: QuizDeps,
+): Promise<CommandOutcome> {
+  const { offset, old_text, new_text } = sent.inputs;
+  const at = Number(offset);
+  const block = openBlockMap(steps, open)?.blocks.find(
+    (item) => TEXT_BLOCK_KINDS.includes(item.kind) && item.start <= at && at < item.end,
+  );
+  if (sent.action !== 'page.change_text' || !block) {
+    return { ok: false, command: null, message: 'Only the words of a quiz step can be changed here.' };
+  }
+  const input = {
+    page: steps.quiz_id,
+    revision: steps.revision,
+    block_id: block.block_id,
+    offset: at,
+    old_words: String(old_text),
+    new_words: String(new_text),
+  };
+  return sendWordCommand(steps, open, { name: CHANGE_TEXT_COMMAND, input }, draft, deps);
+}
+
+async function sendWordCommand(
+  steps: QuizSteps,
+  open: QuizOpenItem,
+  command: QuizWordCommand,
+  draft: QuizDraftInfo,
+  deps: QuizDeps,
+): Promise<CommandOutcome> {
   if (!deps.run_command) {
     return { ok: false, command, message: 'This change needs the engine.' };
   }
@@ -821,12 +868,15 @@ export async function askToPublish(
 }
 
 // ---------------------------------------------------------------------------
-// Preview mode: walk F70's map from the first step to an end box, with Back.
+// Preview mode: answer the quiz from the first step to an end box, with Back. The
+// end belongs to the whole row of answers, which F70's map cannot carry (its steps
+// are joined "Always"), so it is read from the stored answer paths; the map alone
+// is walked only where no answers are given.
 // Every function here changes state only; nothing is sent anywhere.
 // ---------------------------------------------------------------------------
 
 export type PreviewWalkState = {
-  path: Array<{ box_id: string; via: string | null }>;
+  path: Array<{ box_id: string; via: string | null; answer?: string | null }>;
 };
 
 export type QuizPath = {
@@ -845,6 +895,7 @@ export function stepBoxIdFor(steps: QuizSteps, map: QuizMap): Record<string, str
   const used = new Set<string>();
   steps.steps.forEach((step, index) => {
     const exact =
+      map.boxes.find((box) => box.box_id === `step:${step.step_id}`) ??
       map.boxes.find((box) => box.box_id === `box_${step.step_id}`) ??
       map.boxes.find((box) => box.box_id === step.step_id);
     let chosen = exact && !used.has(exact.box_id) ? exact : null;
@@ -866,6 +917,34 @@ export function stepBoxIdFor(steps: QuizSteps, map: QuizMap): Record<string, str
 
 export function outgoingConnections(map: QuizMap, boxId: string): QuizMapConnection[] {
   return map.connections.filter((connection) => connection.from_box_id === boxId);
+}
+
+export type PreviewConnection = QuizMapConnection & { answer?: string | null };
+type PreviewSource = Pick<QuizState, 'steps' | 'map' | 'answers'>;
+
+export function answerKey(answers: ReadonlyArray<string | null>): string {
+  return JSON.stringify(answers);
+}
+
+// The map Preview walks. Answers of another revision than the shown steps are never walked.
+export function previewMap(state: PreviewSource): QuizMap | null {
+  if (!state.answers) return state.map;
+  return state.answers.revision === state.steps?.revision ? state.answers.map : null;
+}
+
+// The ways forward from the open preview step.
+export function previewConnections(state: PreviewSource & Pick<QuizState, 'preview'>): PreviewConnection[] {
+  const map = previewMap(state);
+  const current = previewCurrentBox(state.preview, map);
+  if (!map || !current) return [];
+  if (!state.answers) return outgoingConnections(map, current.box_id);
+  const { questions, ends } = state.answers;
+  const at = state.preview.path.length - 1;
+  const given = state.preview.path.slice(1).map((hop) => hop.answer ?? null);
+  return (questions[at] ?? []).flatMap(({ answer, label }) => {
+    const to = at === questions.length - 1 ? ends[answerKey([...given, answer])] : map.boxes[at + 1]?.box_id;
+    return to ? [{ from_box_id: current.box_id, to_box_id: to, label: `Answer: ${label}`, answer }] : [];
+  });
 }
 
 export function previewChoiceLabel(label: string): string {
@@ -895,7 +974,7 @@ export function previewCurrentBox(state: PreviewWalkState, map: QuizMap | null):
 
 export function previewChoose(
   state: PreviewWalkState,
-  connection: QuizMapConnection,
+  connection: PreviewConnection,
   steps: QuizSteps | null,
   map: QuizMap | null,
 ): PreviewWalkState {
@@ -905,7 +984,7 @@ export function previewChoose(
   if (!map.boxes.some((box) => box.box_id === connection.to_box_id)) return state;
   if (state.path.length >= MAX_PREVIEW_STEPS) return state;
   return {
-    path: [...state.path, { box_id: connection.to_box_id, via: connection.label }],
+    path: [...state.path, { box_id: connection.to_box_id, via: connection.label, answer: connection.answer }],
   };
 }
 
@@ -960,6 +1039,7 @@ export function walkAllPaths(steps: QuizSteps | null, map: QuizMap | null): Quiz
 export type QuizState = {
   steps: QuizSteps | null;
   map: QuizMap | null;
+  answers: QuizAnswers | null;
   open: QuizOpenItem;
   mode: QuizMode;
   device: QuizDevice;
@@ -994,7 +1074,8 @@ export type QuizAction =
   | { type: 'publish_done'; message?: string }
   | { type: 'publish_failed'; message: string }
   | { type: 'set_history_open'; open: boolean }
-  | { type: 'preview_choose'; connection: QuizMapConnection }
+  | { type: 'set_answers'; answers: QuizAnswers | null }
+  | { type: 'preview_choose'; connection: PreviewConnection }
   | { type: 'preview_back' }
   | { type: 'preview_restart' }
   | { type: 'discard'; message?: string | null }
@@ -1007,12 +1088,14 @@ function sortHistory(entries: readonly QuizHistoryEntry[]): QuizHistoryEntry[] {
 export function initialQuizState(init: QuizStateInit = {}): QuizState {
   const steps = init.steps ?? null;
   const map = init.map ?? null;
+  const answers = init.answers ?? null;
   const mode: QuizMode = init.mode && MODES.includes(init.mode) ? init.mode : 'edit';
   const device: QuizDevice = init.device && DEVICES.includes(init.device) ? init.device : 'desktop';
-  const preview = init.preview ?? initialPreviewWalk(steps, map);
+  const preview = init.preview ?? initialPreviewWalk(steps, previewMap({ steps, map, answers }));
   return {
     steps,
     map,
+    answers,
     open: normalizeOpenItem(steps, init.open),
     mode,
     device,
@@ -1066,7 +1149,7 @@ export function quizReducer(state: QuizState, action: QuizAction): QuizState {
         mode: action.mode,
         preview:
           action.mode === 'preview' && state.mode !== 'preview'
-            ? initialPreviewWalk(state.steps, state.map)
+            ? initialPreviewWalk(state.steps, previewMap(state))
             : state.preview,
       };
     case 'set_device':
@@ -1086,7 +1169,7 @@ export function quizReducer(state: QuizState, action: QuizAction): QuizState {
         save_state: 'saved',
         error: null,
         notice: null,
-        preview: initialPreviewWalk(action.steps, state.map),
+        preview: initialPreviewWalk(action.steps, previewMap({ ...state, steps: action.steps })),
       };
     }
     case 'command_failed':
@@ -1099,15 +1182,19 @@ export function quizReducer(state: QuizState, action: QuizAction): QuizState {
       return { ...state, publish: 'error', publish_message: action.message };
     case 'set_history_open':
       return { ...state, history_open: action.open };
+    case 'set_answers': {
+      const next = { ...state, answers: action.answers };
+      return { ...next, preview: initialPreviewWalk(next.steps, previewMap(next)) };
+    }
     case 'preview_choose':
       return {
         ...state,
-        preview: previewChoose(state.preview, action.connection, state.steps, state.map),
+        preview: previewChoose(state.preview, action.connection, state.steps, previewMap(state)),
       };
     case 'preview_back':
       return { ...state, preview: previewBack(state.preview) };
     case 'preview_restart':
-      return { ...state, preview: initialPreviewWalk(state.steps, state.map) };
+      return { ...state, preview: initialPreviewWalk(state.steps, previewMap(state)) };
     case 'discard':
       return {
         ...state,

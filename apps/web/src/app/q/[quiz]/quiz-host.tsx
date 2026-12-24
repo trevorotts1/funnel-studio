@@ -3,13 +3,15 @@
 import * as React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EditorFrame } from '../../../components/editor/EditorFrame';
+import { openAppHref } from '../../../components/frame/open-app';
 import { MapView } from '../../../components/map/MapView';
 import { QuizStepView } from '../../../components/quiz/QuizStepView';
 import { apiFetch } from '../../../lib/auth/client';
 import { mapSchema, quizStepsSchema } from '../../../lib/contract/cards';
 import { runAppCommand } from '../../../lib/engine-client';
 import { extractQuizMap, extractQuizSteps, previewTarget } from '../../../lib/quiz';
-import type { QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
+import type { QuizAnswers, QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
+import { quizStepOfBox, type MapBox } from '../../../lib/map';
 import { makeEditorSlots } from '../../p/editor-slots';
 
 // S9 — the quiz step view with its inner parts: F80's editor frame and F85's map.
@@ -20,8 +22,10 @@ import { makeEditorSlots } from '../../p/editor-slots';
 
 export type QuizStepViewHostProps = {
   quiz_id: string;
+  open_step?: string | null;
   initial_steps?: QuizSteps | null;
   initial_map?: QuizMap | null;
+  initial_answers?: QuizAnswers | null;
   previews?: Record<string, string> | null;
   initial_draft?: QuizDraftInfo;
   initial_history?: QuizHistoryEntry[];
@@ -34,6 +38,7 @@ export type QuizStepViewHostProps = {
 type RouteQuizData = {
   initial_steps?: unknown;
   initial_map?: unknown;
+  initial_answers?: QuizAnswers | null;
   previews?: Record<string, string> | null;
   initial_draft?: QuizDraftInfo;
   initial_history?: QuizHistoryEntry[];
@@ -59,8 +64,10 @@ function stepsPath(quizId: string): string {
 
 export function QuizStepViewHost({
   quiz_id,
+  open_step = null,
   initial_steps = null,
   initial_map = null,
+  initial_answers = null,
   previews = null,
   initial_draft,
   initial_history,
@@ -96,6 +103,20 @@ export function QuizStepViewHost({
       cancelled = true;
     };
   }, [quiz_id, initial_steps, initial_map]);
+
+  // Preview walks the stored answers, which a change moves on; an old answer never replaces a newer one.
+  const [changedAnswers, setChangedAnswers] = useState<QuizAnswers | null>(null);
+  const answers = changedAnswers ?? initial_answers ?? fetched?.initial_answers ?? null;
+  async function readAnswers() {
+    try {
+      const response = await apiFetch(stepsPath(quiz_id), { method: 'GET', headers: { accept: 'application/json' } });
+      const { data } = (await response.json()) as { data?: RouteQuizData };
+      const read = data?.initial_answers;
+      if (read) setChangedAnswers((old) => (old && old.revision > read.revision ? old : read));
+    } catch {
+      // Preview says it needs the map until the next change or visit reads it
+    }
+  }
 
   const storedSteps = initial_steps ?? quizStepsFrom(fetched?.initial_steps);
   const steps = engine?.steps ?? storedSteps;
@@ -140,6 +161,7 @@ export function QuizStepViewHost({
   // arrive later must remount the view; the same content never does.
   const viewKey = JSON.stringify([quiz_id, steps, map]);
 
+  const slots = makeEditorSlots();
   return (
     <QuizStepView
       key={viewKey}
@@ -149,24 +171,38 @@ export function QuizStepViewHost({
       previews={mergedPreviews}
       initial_draft={mergedDraft}
       initial_history={mergedHistory}
+      answers={answers}
+      initial_state={open_step ? { open: { kind: 'step', step_id: open_step } } : undefined}
+      on_changed={() => void readAnswers()}
       campaign_run_id={runId}
       campaign_href={campaignHref}
       convert_and_flow_url={convertFlowUrl}
       quiz_installed={installed}
       run_command={run_command}
-      editor_frame={(props) => (
+      editor_frame={(props, edit) => (
         <EditorFrame
           page_ref={props.page_ref}
           revision={props.revision}
           quiz_id={props.quiz_id}
+          block_map={edit?.block_map}
           run_command={run_command}
-          slots={makeEditorSlots()}
+          slots={{
+            ...slots,
+            'editor-selection': edit && ((slot) => slots['editor-selection']?.({ ...slot, run_command: edit.run_command })),
+            'editor-blocks': undefined, // a quiz step has no page sections to move
+          }}
         />
       )}
-      map_view={(props) =>
+      map_view={(props, openStep) =>
         // After a change the map is read again, because its boxes follow the steps.
         React.cloneElement(<MapView target={props.target} />, {
           map: changedRef.current ? undefined : map ?? undefined,
+          campaign_id: runId,
+          on_open: (box: MapBox, href: string) => {
+            const step = quizStepOfBox(box);
+            if (step) openStep(step);
+            else openAppHref(href);
+          },
           run_command,
         })
       }
