@@ -26,6 +26,7 @@ import test_engine_function as join  # noqa: E402
 
 SHELL = os.environ.get("UFA_HEADLESS_SHELL")
 LIVE = "www.example.com"  # the page domain of the example account
+PREVIEW, RENDERS = "app.convertandflow.com", "sites.lead" + "connectorhq.com"  # a Preview link, and where it is sent on to
 PAGE = b"""<!doctype html><title>Solo</title><body style="margin:0;background:#16324f;color:#fff"><h1>An older page</h1>
 <script>fetch('/count', {method: 'POST', body: 'a visit'}).catch(() => {})</script>"""
 
@@ -39,11 +40,13 @@ class Web(BaseHTTPRequestHandler):
     def do_GET(self):
         Web.asked.append((self.command, self.headers["Host"].split(":")[0], self.path))
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        away = self.path == "/moved"
-        body = PAGE if self.path == "/solo" else b"Not here."
-        self.send_response(302 if away else 200 if self.path == "/solo" else 404)
+        host = Web.asked[-1][1]
+        away = "https://other.example.net/solo" if self.path == "/moved" else "https://" + RENDERS + self.path if host == PREVIEW else None
+        found = self.path == "/solo" or host == RENDERS
+        body = PAGE if found else b"Not here."
+        self.send_response(302 if away else 200 if found else 404)
         if away:
-            self.send_header("Location", "https://other.example.net/solo")
+            self.send_header("Location", away)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -162,6 +165,11 @@ class PlacedPicture(join.Engine):
         self.assertEqual(base64.b64decode(shown["picture"]), files["desktop"])
         self.assertRegex(shown["text"], r"Picture taken \w+ \d+, \d{4} at \d+:\d\d [AP]M Eastern\.")
         self.assertNotIn("No picture is stored", shown["text"])
+
+    def test_a_convert_and_flow_preview_link_is_followed_to_the_page(self):
+        run_id = self.place(f"https://{PREVIEW}/preview/pg_1")
+        self.assertEqual(self.carry_out(run_id)["details"]["not_opened"], [])
+        self.assertTrue(self.screen(run_id)["picture"])
 
     def test_a_page_that_will_not_open_leaves_it_placed_and_the_plain_sentence_on_screen(self):
         for address in (f"https://{LIVE}/gone", f"https://{LIVE}/moved"):
