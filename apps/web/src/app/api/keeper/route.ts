@@ -3,7 +3,8 @@ import { createProductionJobRunner, wakeWaitingJobs } from '../../../lib/job-run
 import { createDailyCapsResolver } from '../../../lib/limits';
 import { createKeeperHandler, isVercelScheduler } from './route-factory';
 
-// F98 — the keeper's only door: Vercel's own scheduler.
+// F98 — the keeper's only door: Vercel's own scheduler, and on Test the Test
+// database (supabase/config/test-clock.sql), because Vercel wakes only Live.
 //
 // Vercel calls this route once a minute (apps/web/vercel.json) with
 // `Authorization: Bearer <CRON_SECRET>`. The cron secret is the only proof:

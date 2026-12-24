@@ -63,11 +63,17 @@ jobs:
           done
 
       - name: Build the pinned pack from the pinned onboarding commit
+        env:
+          PACK_TOKEN: ${{ secrets.UFA_PACK_TOKEN }} # empty while the onboarding repository is public
         run: |
           set -euo pipefail
           PIN_VERSION="$(python3 -I -c 'import json; print(json.load(open("engine/pin.json"))["version"])')"
           PIN_COMMIT="$(python3 -I -c 'import json; print(json.load(open("engine/pin.json"))["commit"])')"
-          curl -fsSL "https://github.com/trevorotts1/openclaw-onboarding/archive/${PIN_COMMIT}.tar.gz" -o "$RUNNER_TEMP/onboarding-src.tar.gz"
+          if [ -n "$PACK_TOKEN" ]; then
+            curl -fsSL -H "Authorization: Bearer $PACK_TOKEN" "https://api.github.com/repos/trevorotts1/openclaw-onboarding/tarball/${PIN_COMMIT}" -o "$RUNNER_TEMP/onboarding-src.tar.gz"
+          else
+            curl -fsSL "https://github.com/trevorotts1/openclaw-onboarding/archive/${PIN_COMMIT}.tar.gz" -o "$RUNNER_TEMP/onboarding-src.tar.gz"
+          fi
           mkdir -p "$RUNNER_TEMP/onboarding-src"
           tar -xzf "$RUNNER_TEMP/onboarding-src.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/onboarding-src"
           python3 -I "$RUNNER_TEMP/onboarding-src/86-ultimate-funnel-ai/scripts/build_pack.py" \

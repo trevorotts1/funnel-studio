@@ -1,8 +1,7 @@
 """ENGINEFN: POST /api/engine as it is deployed, prepared by scripts/prepare-engine.mjs from the pinned pack.
 
 The signed-in rows need nothing.  The engine rows need the throwaway PostgreSQL of engine-pin.yml
-(UFA_CLOUD_TEST_DSN, UFA_CLOUD_TEST_ADMIN_DSN), the pinned pack (UFA_PACK_ARCHIVE), and a pack that
-has the app's composition.  The model is a stand-in on this machine and the company files are in memory.
+(UFA_CLOUD_TEST_DSN, UFA_CLOUD_TEST_ADMIN_DSN) and the pinned pack (UFA_PACK_ARCHIVE).  The model is a stand-in on this machine and the company files are in memory.
 """
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import unittest
@@ -124,15 +122,7 @@ class MemoryFiles:
         return self.kept[company_id, run_id, path]
 
 
-def has_composition():
-    if not ARCHIVE:
-        return False
-    with tarfile.open(ARCHIVE) as pack:
-        return "86-ultimate-funnel-ai/ufa/studio/composition/__init__.py" in pack.getnames()
-
-
 @unittest.skipUnless(DSN and ADMIN and ARCHIVE, "needs the throwaway PostgreSQL and the pinned pack")
-@unittest.skipUnless(has_composition(), "the pinned pack is older than the app's composition (job PIN moves the pin)")
 class Engine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
