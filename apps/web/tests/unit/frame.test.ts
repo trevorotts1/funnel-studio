@@ -461,15 +461,19 @@ const CLASS_COLOURS = [...NAMED_COLOURS, 'slate', 'zinc', 'neutral', 'stone', 'e
 // A colour name standing as a whole CSS word: not part of --fs-green, not tan( the function.
 const NAME_RE = new RegExp(`(?<![\\w-])(?:${NAMED_COLOURS.join('|')})(?![\\w-]|\\s*\\()`);
 const HEX_RE = /#[0-9a-fA-F]{3,8}\b/g;
-const FN_RE = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(/g;
+const FN_RE = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(/gi;
 // A class name that sets a colour: Tailwind's colour utilities, with or without a shade.
 const CLASS_RE = new RegExp(
   `\\b(?:bg|text|border(?:-[xytrblse])?|outline|ring(?:-offset)?|divide|shadow|decoration|accent|caret|fill|stroke|from|via|to|placeholder)-\\[?(?:${CLASS_COLOURS.join('|')})\\b`,
   'g',
 );
+// A class with its value written out in brackets: shadow-[0_0_0_1px_red]. There '_' is Tailwind's space.
+const BRACKET_RE = /-\[([^\]\s"'`]*)\]/g;
+// A name that makes its value a style, not a tone: color, backgroundColor, border, box-shadow, fill, stroke.
+const STYLE_NAME_RE = /colou?r|background|border|outline|shadow|fill|stroke/i;
 // 'property: value' wherever it is written: a stylesheet, a style attribute, cssText, CSS kept in a string.
 // Any property counts, custom ones too. A selector (a:hover {) is not one: its 'value' ends at a brace.
-const DECL_RE = /(?:^|[;{}"'\n])\s*(--[\w-]+|[a-z-]+)\s*:\s*([^;{}"'<>]*)(?=[;}"'<>]|$)/g;
+const DECL_RE = /(?:^|[;{}"'\n])\s*(--[\w-]+|[a-zA-Z-]+)\s*:\s*([^;{}"'<>]*)(?=[;}"'<>]|$)/g;
 // Every keyword the CSS grammar lets stand beside a colour in one value: border, outline and column-rule;
 // text-decoration and text-emphasis; shadows; the background shorthand; caret; and the wide keywords.
 const BESIDE_A_COLOUR = new Set(
@@ -517,12 +521,16 @@ function findColours(text: string, kind: ColourKind): string[] {
   for (const match of text.matchAll(HEX_RE)) hits.push(`hex:${match[0]}`);
   for (const match of text.matchAll(FN_RE)) hits.push(`fn:${match[0]}`);
   for (const match of text.matchAll(CLASS_RE)) hits.push(`class:${match[0]}`);
+  for (const match of text.matchAll(BRACKET_RE)) {
+    if (colourIn(match[1].replace(/_/g, ' '), true)) hits.push(`class:${match[0]}`);
+  }
   const declared = (source: string, strict: boolean): void => {
     for (const match of source.matchAll(DECL_RE)) {
       if (colourIn(match[2], strict)) hits.push(`named:${match[0].trim().slice(0, 60)}`);
     }
   };
-  // 'green' and 'amber' alone are Tag tone words, and only where a tone is being named.
+  // 'green' and 'amber' alone are Tag tone words, and only where a tone is being named: never as the value
+  // of a style property.
   const quoted = (value: string, tone: boolean): void => {
     declared(value, false);
     if (tone && /^(?:green|amber)$/.test(value)) return;
@@ -532,7 +540,10 @@ function findColours(text: string, kind: ColourKind): string[] {
     declared(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(["'])(?:\\.|(?!\1).)*\1/g, '0'), true);
   } else if (kind === 'text') {
     declared(text, false);
-    for (const match of text.matchAll(/(["'`])([^"'`\n]*)\1/g)) quoted(match[2], true);
+    const styleBefore = new RegExp(`(?:${STYLE_NAME_RE.source})[\\w-]*["']?\\s*[:=]\\s*$`, 'i');
+    for (const match of text.matchAll(/(["'`])([^"'`\n]*)\1/g)) {
+      quoted(match[2], !styleBefore.test(text.slice(Math.max(0, match.index - 60), match.index)));
+    }
   } else {
     const source = ts.createSourceFile(
       `x.${kind}`,
@@ -541,11 +552,21 @@ function findColours(text: string, kind: ColourKind): string[] {
       true,
       kind === 'tsx' ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
     );
+    // A tone starts at an attribute or a variable named for it, and reaches a string only through a choice
+    // (a ? b : c), brackets, 'as', or an object's entries whose own names are not style properties.
+    const carriesTone = (node: ts.Node): boolean =>
+      ts.isStringLiteralLike(node) ||
+      ts.isConditionalExpression(node) ||
+      ts.isParenthesizedExpression(node) ||
+      ts.isJsxExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isObjectLiteralExpression(node) ||
+      (ts.isPropertyAssignment(node) && !STYLE_NAME_RE.test(node.name.getText(source)));
     const visit = (node: ts.Node, inTone: boolean): void => {
       if (ts.isLiteralTypeNode(node)) return;
-      const tone =
-        inTone ||
-        ((ts.isJsxAttribute(node) || ts.isVariableDeclaration(node)) && /tone/i.test(node.name.getText(source)));
+      const named = ts.isJsxAttribute(node) || ts.isVariableDeclaration(node) ? node.name.getText(source) : '';
+      const tone = /tone/i.test(named) ? !STYLE_NAME_RE.test(named) : inTone && carriesTone(node);
       if (ts.isStringLiteralLike(node)) quoted(node.text, tone);
       else if (ts.isTemplateExpression(node)) {
         quoted(node.head.text + node.templateSpans.map((span) => `0${span.literal.text}`).join(''), tone);
@@ -665,6 +686,32 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     // the documentation is held to the same forms
     ['text', 'Use `color: red;` here.'],
     ['text', "Set it to 'white'."],
+    // capitals: CSS reads property names, colour names and functions in any letter case
+    ['css', '.p{COLOR: red}'],
+    ['css', '.p{Background: navy}'],
+    ['css', '.p{Border-Color: NAVY}'],
+    ['css', '.p{color: RGB(1 2 3)}'],
+    ['css', '.p{color: Hsl(0 100% 50%)}'],
+    ['ts', "const bad = 'RGB(1 2 3)';"],
+    ['ts', "const bad = 'Hsl(0 100% 50%)';"],
+    ['ts', "node.style.cssText = 'COLOR: red';"],
+    ['ts', 'const html = \'<p style="Background: navy">x</p>\';'],
+    ['text', 'Use `COLOR: red;` here.'],
+    // brackets in a class: '_' is a space there
+    ['tsx', '<p className="shadow-[0_0_0_1px_red]" />'],
+    ['tsx', '<p className="border-[1px_solid_red]" />'],
+    ['tsx', '<p className="p-2 hover:drop-shadow-[0_0_2px_red]" />'],
+    ['tsx', '<p className="shadow-[0_0_0_1px_Navy]" />'],
+    ['ts', "const cls = cx('fs-tag', on && 'shadow-[inset_0_0_0_1px_green]');"],
+    ['css', '.x { @apply border-[1px_solid_red]; }'],
+    // 'green' and 'amber' as the value of a style property, whatever the variable is called
+    ['ts', "export const toneStyle = { color: 'green' };"],
+    ['ts', "const TONE_STYLES = { ready: { backgroundColor: 'amber' } };"],
+    ['ts', "const toneColor = 'green';"],
+    ['tsx', 'const toneMark = <path fill="green" />;'],
+    ['tsx', "const toneBox = <b style={{ borderColor: on ? 'amber' : undefined }} />;"],
+    ['ts', "const toneFor = (node: HTMLElement): void => { node.style.color = 'green'; };"],
+    ['text', "Set `color: 'green'` on it."],
   ];
   for (const [kind, planted] of caught) {
     assert.ok(findColours(planted, kind).length > 0, `caught in ${kind}: ${planted}`);
@@ -683,6 +730,13 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     ['ts', "const label = 'Brand colour: gold';"],
     ['ts', "const label = 'red flag';"],
     ['text', "BlackCEO's green is the app's one accent beside gold."],
+    ['css', '.X { COLOR: VAR(--fs-ink); White-Space: NOWRAP; }'],
+    ['ts', "const label = 'Note: Red items are late';"],
+    ['tsx', '<p className="shadow-[0_0_0_1px_var(--fs-green)] grid-cols-[auto_1fr] text-[color:var(--fs-ink)]" />'],
+    ['tsx', '<Tag tone="green">Ready</Tag>'],
+    ['tsx', "<Tag tone={state === 'linked' ? 'green' : state === 'late' ? ('amber' as const) : 'neutral'}>x</Tag>"],
+    ['ts', "const TONE_BY_STATE = { ready: 'green', late: { soon: 'amber' } } satisfies Tones;"],
+    ['text', 'Pass tone="green" to the Tag for a ready row.'],
   ];
   for (const [kind, planted] of clean) {
     assert.deepEqual(findColours(planted, kind), [], `not a colour in ${kind}: ${planted}`);
