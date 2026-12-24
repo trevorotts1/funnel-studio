@@ -301,7 +301,7 @@ call fails and nothing is half done. With the keeper running the notice is
 `null`.
 
 Every scheduled keeper run writes down its time (`app_record_keeper_beat`,
-migration 0022), whatever work there is, and the doors read
+migration 0023), whatever work there is, and the doors read
 that one time (`defaultKeeperStatus`): no run in the last two minutes, none
 ever, or the kill switch on is reported stopped, also for a company with no job and
 for a call that just queued one. If the time cannot be read, no notice is given.
@@ -335,7 +335,7 @@ for a call that just queued one. If the time cannot be read, no notice is given.
   client; its behaviour against the real database, the real keeper and the
   real engine's `events` and `records` tables is not proven here; that is
   Trevor's live testing.
-- The doors add no table of their own; 0022 holds only the time of the last
+- The doors add no table of their own; 0023 holds only the time of the last
   keeper run. They use F64's `chats`, `turns`,
   `chat_campaign_links`, `pairing_codes` (one-time codes, under the owner-link
   hash prefix) and memberships, F98's `jobs`, and the engine store's `events`
