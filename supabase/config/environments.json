@@ -60,6 +60,7 @@
         "UFA_PACK_TOKEN",
         "UFA_ENGINE_COMMAND_URL",
         "CAF_SIGNIN_URL",
+        "CAF_API_URL",
         "BLACKCEO_SUPPORT_ACCOUNTS",
         "BLACKCEO_SUPPORT_IDS",
         "FUNNEL_STUDIO_PAUSED",
@@ -86,6 +87,7 @@
         "UFA_PACK_TOKEN",
         "UFA_ENGINE_COMMAND_URL",
         "CAF_SIGNIN_URL",
+        "CAF_API_URL",
         "BLACKCEO_SUPPORT_ACCOUNTS",
         "BLACKCEO_SUPPORT_IDS",
         "FUNNEL_STUDIO_PAUSED"
@@ -115,6 +117,7 @@
         "UFA_PACK_TOKEN",
         "UFA_ENGINE_COMMAND_URL",
         "CAF_SIGNIN_URL",
+        "CAF_API_URL",
         "BLACKCEO_SUPPORT_ACCOUNTS",
         "BLACKCEO_SUPPORT_IDS",
         "FUNNEL_STUDIO_PAUSED",

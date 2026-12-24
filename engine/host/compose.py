@@ -407,6 +407,32 @@ def emit_named(dispatcher: Any, company_id: str, event_type: str, body: Mapping[
         **({"origin": dict(origin)} if origin else {})})
 
 
+def connect_account(dispatcher: Any, company_id: str, account: Mapping[str, Any]) -> Dict[str, Any]:
+    """Keep the company's one account (the engine's binding record) as Convert & Flow itself confirmed it. The same
+    account again brings the record up to date; another account is refused, because the campaigns live in this one."""
+    from ufa.core.contracts import records, tables, validate  # type: ignore
+
+    store, at = dispatcher.store, records.time_text(dispatcher.now())
+    said = {field: " ".join(str(account.get(field) or "").split()) for field in ("location_name", "domain", "timezone", "currency")}
+    said["domain"] = re.sub(r"^https?://|[/?#:].*$", "", said["domain"].lower())
+    shapes = validate.load("binding.json")["properties"]
+    said = {field: value for field, value in said.items() if value and not validate.problems(value, shapes[field], "binding.json")}
+    with store.transaction(company_id):
+        held = store.find(company_id, "binding")
+        kept = next((one for one in held if one["location_id"] == account["location_id"]), None)
+        if held and kept is None:
+            return {"state": "refused", "message": f"Your campaigns are connected to another Convert & Flow account "
+                                                   f"({held[0]['location_name']}). One company has one account, so this one was not linked."}
+        # An account that names no time zone or currency gets the engine's own: UTC and USD.
+        first = {"client_id": company_id, "workspace_id": company_id, "location_id": account["location_id"],
+                 "binding_id": f"binding-{account['location_id']}", "location_name": account["location_id"], "brand_id": company_id,
+                 "ad_workspace_id": None, "ad_account_id": None, "channel": None, "domain": None, "page_id": None, "dataset_id": None,
+                 "permitted_operations": sorted(tables.actions()), "identity_ref": "funnel-studio", "timezone": "UTC", "currency": "USD"}
+        binding = store.put("binding", {"schema_version": records.SCHEMA_VERSION, **(kept or first), **said,
+                                        "revision": kept["revision"] + 1 if kept else 1, "last_confirmed_at": at})
+    return {"state": "done", "binding_id": binding["binding_id"], "revision": binding["revision"]}
+
+
 # ---- the parts of one turn ------------------------------------------------------------------------------------
 class AgentModel(ModelConnections):
     """F99's connections, with the engine's dotted command names in the form every provider accepts."""

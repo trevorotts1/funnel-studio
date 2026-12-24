@@ -34,6 +34,7 @@ import {
   currentSignInWindowStarter,
   publicCafLinkView,
   registerSignInWindowStarter,
+  type CafAccount,
   type CafLinkView,
   type SignedCafLinkRequest,
   type SignInWindowHandle,
@@ -221,7 +222,21 @@ function makeHarness() {
   const keyB = newKeyPair();
   boxes.addBox({ id: 'box_a', company_id: COMPANY_A, public_key: keyA.publicKeyPem, box_address: 'https://cc-a.example.test' });
   boxes.addBox({ id: 'box_b', company_id: COMPANY_B, public_key: keyB.publicKeyPem, box_address: 'https://cc-b.example.test' });
-  const service = createCafLinkService({ store, boxes, now: () => clock.now });
+  // Convert & Flow confirms whatever account the box names, and the engine keeps each company's one account.
+  const accounts = new Map<string, CafAccount>();
+  const service = createCafLinkService({
+    store,
+    boxes,
+    now: () => clock.now,
+    confirmAccount: async (values) => ({
+      location_id: values.location_id, location_name: 'Example Company', domain: null, timezone: null, currency: null,
+    }),
+    connectAccount: async (companyId, account) => {
+      const kept = accounts.get(companyId);
+      if (kept && kept.location_id !== account.location_id) throw new CafRefusal('caf_another_account', 'another account', 409);
+      accounts.set(companyId, account);
+    },
+  });
   const starts: SignInWindowStartRequest[] = [];
   const handles: FakeWindowHandle[] = [];
   const starter: SignInWindowStarter = async (request) => {
@@ -248,6 +263,7 @@ function makeHarness() {
     clock,
     store,
     boxes,
+    accounts,
     keyA,
     keyB,
     service,
@@ -1339,4 +1355,109 @@ test('CF-7: production route factory registers the sandbox starter before the fi
     if (previousDeps === undefined) delete host[CAF_LINK_DEPS_SLOT];
     else host[CAF_LINK_DEPS_SLOT] = previousDeps;
   }
+});
+
+// ---------------------------------------------------------------------------
+// ACCOUNT — the account behind the link: confirmed by Convert & Flow, kept by
+// the engine as the company's one account, never another company's.
+// ---------------------------------------------------------------------------
+
+test('ACCOUNT the company gets the account Convert & Flow confirmed, and another account or company changes nothing', async () => {
+  const h = makeHarness();
+  assert.equal((await linkA(h)).state, 'linked');
+  assert.equal(h.accounts.get(COMPANY_A)?.location_id, PLANTED_LOCATION);
+  const vault = new Map(h.store.vault);
+  const send = (company: 'A' | 'B', location_id: string) =>
+    linkCompany(h, {
+      company_id: company === 'A' ? COMPANY_A : COMPANY_B,
+      box_id: company === 'A' ? 'box_a' : 'box_b',
+      privateKey: company === 'A' ? h.keyA.privateKey : h.keyB.privateKey,
+      values: { location_id, private_token: 'other-private', signin_token: 'other-signin' },
+    });
+
+  // Relinking to another account is refused before anything is stored.
+  await assert.rejects(send('A', 'another-location'), (error: unknown) => error instanceof CafRefusal && error.code === 'caf_another_account');
+  // Another company never gets this company's account.
+  await assert.rejects(send('B', PLANTED_LOCATION), (error: unknown) => error instanceof CafRefusal && error.code === 'caf_account_taken');
+  assert.deepEqual(h.store.vault, vault);
+  assert.equal(h.accounts.has(COMPANY_B), false);
+  assert.equal((await h.service.status(COMPANY_A)).state, 'linked');
+
+  // Unlinked or broken, the campaigns' jobs wait with a plain line and the account stays theirs; the same account opens them again.
+  for (const stop of [() => h.service.unlink(COMPANY_A), () => h.service.markDeadToken(COMPANY_A)]) {
+    await stop();
+    const gate = await h.service.browserJobGate(COMPANY_A);
+    assert.equal(gate.allowed, false);
+    assert.equal(gate.waiting_on, 'sign-in');
+    await assert.rejects(send('A', 'another-location'), (error: unknown) => error instanceof CafRefusal && error.code === 'caf_another_account');
+    await linkA(h);
+    assert.equal((await h.service.browserJobGate(COMPANY_A)).allowed, true);
+  }
+});
+
+test('ACCOUNT a link is saved only when Convert & Flow and the engine both answer yes', async (t) => {
+  const asked: Array<{ url: string; headers: Headers; body: string | null }> = [];
+  let caf: () => Response = () => Response.json({});
+  let engine: () => Response = () => Response.json({ state: 'done' });
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit = {}) => {
+    asked.push({ url: String(url), headers: new Headers(init.headers), body: (init.body as string) ?? null });
+    return String(url).endsWith('/api/engine') ? engine() : caf();
+  });
+  const env = { APP_ADDRESS: 'https://studio.example.test', UFA_ENGINE_SECRET: 'engine-secret' };
+  const before = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  const h = makeHarness();
+  const service = createCafLinkService({ store: h.store, boxes: h.boxes, now: () => h.clock.now });
+  const link = () => linkA({ ...h, service });
+  const refused = async (code: string) => {
+    await assert.rejects(link(), (error: unknown) => {
+      assert.ok(error instanceof CafRefusal);
+      assert.equal(error.code, code);
+      assert.equal(error.message.includes(PLANTED_PRIVATE), false);
+      return true;
+    });
+    assert.equal(h.store.vault.size, 0);
+  };
+  const said = (location: object) => () => Response.json({ location });
+  const mine = { id: PLANTED_LOCATION, name: 'Example Company', domain: 'www.example.com', timezone: 'US/Eastern', email: 'not-kept@example.test' };
+
+  for (const status of [401, 403, 404, 302]) {
+    caf = () => new Response(null, { status });
+    await refused('caf_account_not_confirmed');
+  }
+  caf = said({ ...mine, id: 'somebody-elses-location' });
+  await refused('caf_account_not_confirmed');
+  caf = () => new Response(null, { status: 500 });
+  await refused('caf_not_answering');
+  caf = () => {
+    throw new Error('no network');
+  };
+  await refused('caf_not_answering');
+  assert.equal(asked.some((call) => call.url.endsWith('/api/engine')), false, 'an account nobody confirmed never reaches the engine');
+
+  caf = said(mine);
+  engine = () => Response.json({ state: 'refused', message: 'One company has one account.' });
+  await refused('caf_another_account');
+  engine = () => new Response(null, { status: 500 });
+  await refused('caf_link_unavailable');
+
+  engine = () => Response.json({ state: 'done' });
+  asked.length = 0;
+  assert.equal((await link()).state, 'linked');
+  assert.equal(h.store.vault.size, 3);
+  assert.equal(asked[0].url, `https://services.leadconnectorhq.com/locations/${PLANTED_LOCATION}`);
+  assert.equal(asked[0].headers.get('authorization'), `Bearer ${PLANTED_PRIVATE}`);
+  assert.match(asked[0].headers.get('user-agent') ?? '', /^Mozilla/);
+  assert.deepEqual(JSON.parse(asked[1].body ?? ''), {
+    op: 'connect',
+    company_id: COMPANY_A,
+    account: { location_id: PLANTED_LOCATION, location_name: 'Example Company', domain: 'www.example.com', timezone: 'US/Eastern', currency: null },
+  });
 });
