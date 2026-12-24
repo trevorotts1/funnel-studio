@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorFrame } from '../../../components/editor/EditorFrame';
+import { useStoredPage } from '../../../components/editor/use-stored-page';
 import { openAppHref } from '../../../components/frame/open-app';
 import { MapView } from '../../../components/map/MapView';
 import { QuizStepView } from '../../../components/quiz/QuizStepView';
@@ -20,6 +21,12 @@ import {
 import type { QuizAnswers, QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
 import { quizStepOfBox, type MapBox } from '../../../lib/map';
 import { makeEditorSlots } from '../../p/editor-slots';
+
+// A quiz is published whole by its own "Ask to publish", so its pages offer none.
+function QuizPageFrame(props: React.ComponentProps<typeof EditorFrame>) {
+  const stored = useStoredPage(props.page_ref ?? null);
+  return <EditorFrame {...props} page_info={stored?.page_info} brand_colours={stored?.brand_colours} is_draft={false} />;
+}
 
 // S9 — the quiz step view with its inner parts: F80's editor frame and F85's map.
 // ICC-4: the host hands F84 the stored steps, map and previews, and asks the
@@ -226,7 +233,7 @@ export function QuizStepViewHost({
       quiz_installed={installed}
       run_command={run_command}
       editor_frame={(props, edit) => (
-        <EditorFrame
+        <QuizPageFrame
           page_ref={props.page_ref}
           revision={props.revision}
           reload={engine?.reads ?? 0} // the engine writes a step's file only when its steps are read
