@@ -408,9 +408,10 @@ test('F104-A1: planted fake values are found only in Vault, never in a table, lo
     migrationSql.indexOf('create table if not exists public.caf_connections'),
     migrationSql.indexOf('alter table public.caf_connections'),
   );
-  const readsTable = migrationSql.slice(
-    migrationSql.indexOf('create table if not exists public.secret_reads'),
-    migrationSql.indexOf('create index if not exists secret_reads'),
+  const oversightSql = readFileSync(join(repoRoot, 'supabase/migrations/0007_oversight.sql'), 'utf8');
+  const readsTable = oversightSql.slice(
+    oversightSql.indexOf('create table if not exists public.secret_reads'),
+    oversightSql.indexOf('create index if not exists secret_reads'),
   );
   for (const block of [connectionTable, readsTable]) {
     assert.equal(/^\s*(secret|value|secret_value|token|password|location_id|private_token|signin_token)\s/m.test(block), false, 'no value column');
@@ -426,7 +427,7 @@ test('F104-A1: planted fake values are found only in Vault, never in a table, lo
     'created_at',
     'updated_at',
   ]);
-  assert.deepEqual(columnsOf(readsTable), ['id', 'company_id', 'secret_name', 'job_id', 'read_by', 'read_at']);
+  assert.deepEqual(columnsOf(readsTable), ['id', 'company_id', 'job_id', 'reader', 'secret_name', 'read_at']);
   assert.ok(migrationSql.includes('vault.create_secret'));
   assert.ok(migrationSql.includes('vault.update_secret'));
   assert.ok(migrationSql.includes('vault.decrypted_secrets'));
@@ -454,7 +455,7 @@ test('F104-A2: the hand-over function refuses a caller with no live job lease an
   for (const row of h.store.tables.secret_reads) {
     assert.equal(row.company_id, COMPANY_A);
     assert.equal(row.job_id, JOB_A);
-    assert.equal(row.read_by, 'keeper_1');
+    assert.equal(row.reader, 'keeper_1');
     assert.equal(row.read_at, iso(T0));
   }
 
@@ -479,7 +480,7 @@ test('F104-A2: the hand-over function refuses a caller with no live job lease an
   // The database function carries the same rule and log.
   assert.ok(migrationSql.includes("j.state = 'running'"));
   assert.ok(migrationSql.includes('j.lease_expires_at > now()'));
-  assert.ok(migrationSql.includes('insert into public.secret_reads'));
+  assert.ok(migrationSql.includes('insert into public.secret_reads (company_id, secret_name, job_id, reader, read_at)'));
   assert.ok(migrationSql.includes('raise exception \'no live job lease for that company\''));
   assert.ok(migrationSql.includes('return v_secret'));
 });
