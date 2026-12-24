@@ -565,6 +565,17 @@ test('F78-A5: the ads route refuses an anonymous or invalid caller before readin
   assert.equal(tokenNoDeps.status, 503);
 });
 
+test('F65-A1: the ads route answers not found for a company whose app is off', async () => {
+  const verifier = new StandInVerifier();
+  verifier.tokens.get(TOKEN_A)!.app_on = false;
+  const { calls, source } = makeSource();
+  const response = await makeAdsRoute(() => ({ verifier, source })).GET(
+    new Request(`${APP}/api/ads`, { headers: { 'x-ufa-session': TOKEN_A } }),
+  );
+  assert.equal(response.status, 404);
+  assert.deepEqual(calls, [], 'no stored record is read');
+});
+
 test('F78-A5: a signed-in caller gets only their company\'s ads, from stored records, and no ad platform is called', async () => {
   const originalFetch = globalThis.fetch;
   let fetchCalls = 0;

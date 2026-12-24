@@ -13,6 +13,7 @@ import {
   type FrameSession,
 } from './session';
 import { apiFetch, onMemorySession } from '../../lib/auth/client';
+import { saveScreenPrefs } from '../../lib/setup';
 import { PHONE_BREAKPOINT } from '../ui/tokens';
 
 // Asks /api/session for the frame's company record. apiFetch sends the frame
@@ -28,6 +29,12 @@ export async function loadFrameSession(): Promise<FrameSession | null> {
   } catch {
     return null;
   }
+}
+
+// Keeps the menu width and look on the person's own row, the only place a framed
+// page can keep them. A failed save leaves the choice for this visit.
+export function keepPrefs({ look, menu_width }: AppearancePrefs): void {
+  saveScreenPrefs({ look, menu_width }).catch(() => {});
 }
 
 // Runs the loader now and again on every memory-session change (the moment the
@@ -113,6 +120,7 @@ export function AppFrameRouter({
       phone={phone}
       frame={inFrame}
       queryPrefs={queryPrefs}
+      onPrefsChange={keepPrefs}
       slots={slots}
     >
       {children}
