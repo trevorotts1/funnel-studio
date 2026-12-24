@@ -29,15 +29,14 @@ ARCHIVE = os.environ.get("UFA_PACK_ARCHIVE")
 DESK = "86-ultimate-funnel-ai/ufa/adapters/skill71/desk.py"
 FILES = ["copy/internal-manuscript.md", "copy/public-copy.md", "copy/copy-manifest.json", "font-action-plan/font-map.json",
          "font-action-plan/action-plan.md"]
-PICTURE_LIBRARY = f'''import io, sys, urllib.request
+GOOGLE_FONTS = {name: page_author.typeface(name, "/css2?family=Any")[0] for name in page_author.FONTS}
+PICTURE_LIBRARY = f'''import io, urllib.request
 def urlopen(url, *more, **given):
     host, _, path = str(url).removeprefix("https://").partition("/")
     if host in {page_author.FONTS!r}:
         if "Nobody" in path:
             raise OSError("Google Fonts has no such family")
-        sys.path[:0] = {[str(REPO), str(REPO / "apps/web/tests/walk")]!r}
-        import page_author
-        return io.BytesIO(page_author.typeface(host, "/" + path)[0])
+        return io.BytesIO({GOOGLE_FONTS!r}[host])
     from PIL import Image
     kept = io.BytesIO()
     Image.new("RGB", (1600, 1000), "#b08d57").save(kept, "PNG")
@@ -203,6 +202,16 @@ class PageWriter(unittest.TestCase):
         self.answers(logo_colors="the usual ones")
         self.assertIn("I need the colors of your logo before this page can be made", self.build()[0])
         self.assertEqual(self.asked, [])
+
+    def test_the_brands_own_fonts_are_used_and_one_nobody_has_stops_the_page(self):
+        self.answers(fonts="Playfair Display and Nobodys Face")
+        self.assertIn("I could not get your font Nobodys Face from Google Fonts", self.build()[0])
+        self.assertEqual(self.asked, [])
+        self.answers(fonts="Playfair Display and Source Sans 3")
+        said = self.build()[0]  # the stand-in still writes its own third font, Jost
+        self.assertIn("Jost", said)
+        self.assertIn('The client\'s brand names {"display": "Playfair Display", "body": "Source Sans 3", "accent": "Playfair Display"}',
+                      json.dumps(self.asked).replace('\\"', '"'))
 
     def test_the_chosen_typeface_is_measured_and_one_nobody_has_goes_back_to_the_writer(self):
         from ufa.adapters.skill71 import desk

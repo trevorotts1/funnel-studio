@@ -104,6 +104,7 @@ class ClientPage(real.RealPublish):
         self.assertEqual(sorted(needed), sorted(page_author.ANSWERS))
         said = {name: value.format(location="location-a") for name, value in page_author.ANSWERS.items()}
         pictures = said.pop("page_pictures")
+        said["logo_picture"] = pictures.split()[0].replace("bread1", "logo")
         for number, some in enumerate((said, {"page_pictures": pictures})):
             answers = {"answers": [{"name": name, "value": value} for name, value in some.items()]}
             self.agent_sends(f"turn-ask-{number}", run_id, "offer__answer", answers)
@@ -155,7 +156,7 @@ class ClientPage(real.RealPublish):
             made = self.store.get(self.company, "skill06_install", f"{run_id}:solo:{version}:r1")["body"]
             funnel = made["funnel_id"]
             html = "".join(block["html"] for block in self.state["pages"][made["page_id"]]["blocks"])
-            for one in (words, said["business_name"], said["offer_name"], said["checkout_url"], "msgsndr/location-a/media/bread"):
+            for one in (words, said["business_name"], said["offer_name"], said["checkout_url"], "msgsndr/location-a/media/bread", "msgsndr/location-a/media/logo"):
                 self.assertIn(one, html)
             self.assertNotIn(said["price"], html, "Skill 71 keeps the price on the checkout page")
         self.assertEqual([page["name"] for page in self.state["pages"].values()], ["Bread class A", "Bread class B"])
