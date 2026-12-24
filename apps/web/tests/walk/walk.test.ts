@@ -395,6 +395,8 @@ test('WALK: one client from start to finish', async (t) => {
       const first = await runTurns(a);
       assert.equal(first.state, 'done', JSON.stringify(first));
       await shows(a, ASKED_BACK);
+      await a.frame.locator('summary', { hasText: 'Done in' }).last().click({ timeout: 10_000 });
+      await shows(a, 'Your campaign has started.');
       assert.deepEqual(stack.rows(`select 1 from public.approvals where company_id = '${a.company}'`), [], 'no yes is asked while the page has open questions');
       campaign.run = stack.rows(`select run_id from ufa.records where client_id = '${a.company}' and kind = 'campaign' limit 1`)[0].run_id;
       const { page_pictures, ...theRest } = stack.ownersAnswers;
@@ -413,7 +415,6 @@ test('WALK: one client from start to finish', async (t) => {
       assert.equal(`${job.state} ${job.waiting_on}`, 'waiting approval', JSON.stringify(job));
       await shows(a, TELL);
       await a.frame.locator('summary', { hasText: 'Waiting at step' }).last().click({ timeout: 10_000 });
-      await shows(a, 'Your campaign has started.');
       await shows(a, PLAN_LINE);
       const card = a.frame.locator('[data-approval-status="pending"]').first();
       const words = await card.innerText();
@@ -487,11 +488,11 @@ test('WALK: one client from start to finish', async (t) => {
     });
 
     await step("the lists and results show the company's own rows", `JOINS1, ${TILES}`, async () => {
-      stack.sandboxWork(a.company, RUN_A);
-      stack.sandboxWork(b.company, RUN_B);
+      stack.signUp(a.company, RUN_A);
+      stack.signUp(b.company, RUN_B);
       a.refused.length = 0;
       await openMenu(a, 'Pages');
-      await shows(a, RUN_A);
+      for (const version of ['A', 'B']) await a.frame.locator(`[data-row-id*="${campaign.run}:solo:${version}"]`).first().waitFor({ timeout: 30_000 });
       await openMenu(a, 'Leads');
       await shows(a, RUN_A);
       await openMenu(a, 'Results');
@@ -562,8 +563,12 @@ test('WALK: one client from start to finish', async (t) => {
     });
 
     await step("a second company's lists show its own rows only", null, async () => {
-      await openMenu(b, 'Pages');
+      await openMenu(b, 'Leads');
       await shows(b, RUN_B);
+      assert.equal((await visibleText(b)).includes(RUN_A), false);
+      await openMenu(b, 'Pages'); // it made no page, and the first company's two are not there
+      await b.page.waitForTimeout(4_000);
+      assert.equal(await b.frame.locator('[data-row-id]').count(), 0, await visibleText(b));
       assert.equal((await visibleText(b)).includes(RUN_A), false);
     });
 

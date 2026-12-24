@@ -599,9 +599,10 @@ def _failures(desk: Path, skill_root: Path, run: Path, stage: str) -> List[str]:
                           capture_output=True, text=True, timeout=300)
     if done.returncode == 0:
         return []
-    if done.returncode != 1:
+    said = [line for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode != 1 or not said:  # Python itself also ends with 1 when it breaks, and then no reason is printed
         raise ItemFailed("the checks of this item could not run: " + (done.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
-    return [line for line in done.stdout.splitlines() if line.strip()] or ["the checks refused it and gave no reason"]
+    return said
 
 
 def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: WriteGuard, desk: Path, skill_root: Path,

@@ -440,9 +440,9 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       ) as Record<string, string>,
       // What the Convert & Flow stand-in holds: the pages a job made there.
       cafPages: async () => (await (await fetch(`http://${HOST}:${vercel}/walk/pages`)).json()) as Array<{ id: string; name: string; html: string }>,
-      // One built page of another campaign, straight into the engine's store: rows for the lists.
-      sandboxWork: (company: string, runId: string) =>
-        void execFileSync(setting('WALK_PYTHON'), [join(HERE, 'sandbox_work.py'), company, runId], {
+      // One visitor's sign-up, straight into the engine's store: a row for the lists. No page is put anywhere by hand.
+      signUp: (company: string, runId: string) =>
+        void execFileSync(setting('WALK_PYTHON'), [join(HERE, 'sign_up.py'), company, runId], {
           env: { ...appEnv, UFA_PACK_ROOT: join(WEB, 'api/_engine/pack') }, stdio: ['ignore', 'ignore', 'pipe'],
         }),
       secrets: [...boxTokens, serviceKey, jwtKey, cronSecret, vercelToken, appSettings.UFA_ENGINE_SECRET, MODEL_KEY, ...Object.values(CAF_ON_THE_BOX)],
