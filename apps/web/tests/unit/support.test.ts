@@ -11,7 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { pairingCodeHash } from '../../src/lib/auth/keys';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
-import type { SessionClaims } from '../../src/lib/auth/session';
+import { SESSION_COOKIE, encodeSessionCookie, type SessionClaims } from '../../src/lib/auth/session';
 import { MemoryAuthStore } from '../../src/lib/auth/store';
 import { createStore, StoreRefusal } from '../../src/lib/store';
 import {
@@ -206,7 +206,8 @@ async function callAdmin(
   options: { token?: string; body?: unknown; query?: string } = {},
 ): Promise<{ status: number; json: Record<string, unknown> | null }> {
   const headers: Record<string, string> = { accept: 'application/json' };
-  if (options.token) headers['x-ufa-session'] = options.token;
+  // The console is a top page: its session is the first-party cookie, never the framed header.
+  if (options.token) headers.cookie = `${SESSION_COOKIE}=${encodeSessionCookie({ token: options.token })}`;
   let body: string | undefined;
   if (method === 'POST') {
     headers['content-type'] = 'application/json';

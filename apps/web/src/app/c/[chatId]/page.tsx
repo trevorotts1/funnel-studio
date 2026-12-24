@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { ConversationScreenHost } from './conversation-host';
 
 // F75 — the conversation screen at /c/:chatId. /c/new opens the same screen

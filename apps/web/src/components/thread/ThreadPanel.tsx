@@ -22,6 +22,7 @@ import {
 } from './view';
 import { ThreadApprovals } from '../approvals/ThreadApprovals';
 import { PUT_IN_BOX_EVENT, putInBox } from '../../lib/box';
+import { openAppHref } from '../frame/open-app';
 import type { ApprovalDecider, ApprovalRecord, ApprovalViewer, MessageSender } from '../../lib/cards';
 
 // F75 — the conversation, drawn once for both places: full width in the
@@ -244,8 +245,7 @@ function UndoAfterControls({
     setBusy(true);
     try {
       const result = await transport.newChatFromHere(chatId, turnId);
-      if (onNavigate) onNavigate(`/c/${result.chat.chat_id}`);
-      else if (typeof window !== 'undefined') window.location.assign(`/c/${result.chat.chat_id}`);
+      (onNavigate ?? openAppHref)(`/c/${result.chat.chat_id}`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'The new chat could not be started.');
     } finally {
