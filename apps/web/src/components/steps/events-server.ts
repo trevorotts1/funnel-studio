@@ -28,6 +28,7 @@ import {
   type StepEvent,
 } from '../../lib/steps';
 import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from '../../lib/engine-store';
+import { createSupabaseThreadStore, turnIdAt, type TurnRecord } from '../../lib/thread';
 
 export type StoredEventRow = {
   seq: number;
@@ -39,6 +40,7 @@ export type EventsStore = {
   getChat(chatId: string): Promise<{ chat_id: string; company_id: string } | null>;
   listLinkedRunIds(chatId: string): Promise<string[]>;
   linkRun(chatId: string, runId: string): Promise<void>;
+  listTurns(chatId: string): Promise<TurnRecord[]>;
   // Every event of the signed-in company, in stored order.
   listEvents(): Promise<StoredEventRow[]>;
 };
@@ -125,6 +127,8 @@ export function makeSupabaseEventsStore(client: SupabaseClient, session: StoreSe
         throw new StoreRefusal('the campaign link could not be saved', 'chat', chatId);
       }
     },
+
+    listTurns: (chatId) => createSupabaseThreadStore(client).listTurns(chatId, bound.companyId),
 
     async listEvents() {
       // shortcut: reads this company's events each poll to notice new links by
@@ -319,6 +323,12 @@ export function makeEventsHandlers(getDeps: () => EventsDeps | null): EventsHand
         if (!parsed) continue;
         chatEvents.push(parsed);
         if (parsed.event_type === 'step' && belongsToChat(parsed, originTag)) mineSteps.push(parsed);
+      }
+
+      // The engine's own steps name no turn: each belongs to the owner turn it was made during.
+      if (mineSteps.some((step) => step.turn_id === undefined)) {
+        const turns = await store.listTurns(chatId);
+        for (const step of mineSteps) step.turn_id ??= turnIdAt(turns, step.occurred_at) ?? undefined;
       }
 
       const lastMine = mineSteps.length > 0 ? mineSteps[mineSteps.length - 1] : null;

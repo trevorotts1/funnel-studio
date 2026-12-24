@@ -109,6 +109,7 @@ export type CardsSlotProps = {
   viewer: ApprovalViewer | null;
   on_decide: ApprovalDecider;
   on_send_message: MessageSender;
+  confirmed_audience_event_ids: string[];
 };
 export type QuestionCardSlotProps = { chat_id: string; question_id: string };
 export type ChangesBarSlotProps = { chat_id: string; page_ref: string | null };

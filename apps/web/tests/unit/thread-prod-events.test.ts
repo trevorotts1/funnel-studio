@@ -18,7 +18,7 @@ import {
   stoppedCardsForEvents,
   toStoredCardEvents,
 } from '../../src/components/thread/view';
-import { classifyCard, pageOpenHref, toPageCardView, type QuizCardPayload } from '../../src/lib/cards';
+import { classifyCard, pageOpenHref, toPageCardView, type AudienceCardPayload, type QuizCardPayload } from '../../src/lib/cards';
 
 const COMPANY_A = '11111111-1111-4111-8111-111111111111';
 const COMPANY_B = '22222222-2222-4222-8222-222222222222';
@@ -948,4 +948,30 @@ test('CHATJOIN: the engine\'s own quiz card is drawn as a quiz, with its stored 
   });
   assert.equal(pageOpenHref(toPageCardView('quiz', named.payload as QuizCardPayload)), '/q/quiz%3Aevening');
   assert.equal((newest.payload as { quiz_name: string }).quiz_name, 'Which class now?');
+});
+
+test("F77-A3: an audience card asks only while no later revision of the engine's stored set is confirmed", async () => {
+  const db = new FakeDb();
+  seedEngineChat(db);
+  const content = { audiences: [{ name: 'Solo owners', tag: 'solo', reason: 'Half of the buyers.' }] };
+  const set = (revision: number, status: string) => engineRecord('audience_set', 'set:run_prod_1', revision, { status });
+  const card = (revision: number) =>
+    eventRow(29 + revision, enginePageCard(1, T2, {
+      event_id: `card:audience:${revision}`,
+      card_kind: 'audience_plan',
+      record: { kind: 'audience_plan', id: 'set:run_prod_1', revision },
+      content,
+    }), COMPANY_A, 'card_event');
+  const answers = async () => {
+    const { events } = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+    return toStoredCardEvents(events)
+      .filter((event) => event.card_kind === 'audience_plan')
+      .map((event) => (classifyCard(event).payload as AudienceCardPayload).confirmed);
+  };
+  db.seed('records', set(1, 'proposed'));
+  db.seed('events', card(1));
+  assert.deepEqual(await answers(), [false]);
+  db.seed('records', set(2, 'confirmed'));
+  db.seed('events', card(2));
+  assert.deepEqual(await answers(), [true, true]);
 });

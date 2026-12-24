@@ -215,6 +215,7 @@ function makeEventsStore(threadStore: InMemoryThreadStore, log: StoredEventLog, 
     async linkRun(chatId: string, runId: string) {
       await threadStore.addLink(chatId, companyId, runId, nowIso);
     },
+    listTurns: (chatId: string) => threadStore.listTurns(chatId, companyId),
     async listEvents() {
       return log.forCompany(companyId);
     },
