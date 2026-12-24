@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -272,6 +273,23 @@ class RunnerFlowTests(unittest.TestCase):
         self.assertEqual(result.changed_files, ["new.txt"])
         self.assertNotIn(run_folder_prefix(A, RUN) + "/link.txt", files.objects)
         self.assertEqual([key for key in files.objects], [run_folder_prefix(A, RUN) + "/new.txt"])
+
+    def test_a_file_put_back_after_it_was_sent_is_sent_again(self):
+        files = MemoryCompanyFiles()
+        files.put(A, RUN, "words.md", b"version A")
+        key = f"{run_folder_prefix(A, RUN)}/words.md"
+
+        def job(command, work_dir, env):
+            (work_dir / "words.md").write_text("version B")
+            limit = time.monotonic() + 10
+            while files.objects[key] != b"version B" and time.monotonic() < limit:
+                time.sleep(0.02)
+            self.assertEqual(files.objects[key], b"version B", "a finished file goes home while the job works on")
+            (work_dir / "words.md").write_text("version A")
+            return 0, ""
+
+        run_job(make_spec(str(self.run_dir), str(self.heartbeat_path), ["true"]), files=files, environ={}, run_command=job)
+        self.assertEqual(files.objects[key], b"version A")
 
     def test_deleted_files_are_not_sent_back(self):
         files = MemoryCompanyFiles()

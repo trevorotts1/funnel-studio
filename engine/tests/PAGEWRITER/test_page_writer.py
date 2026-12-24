@@ -144,7 +144,7 @@ class PageWriter(unittest.TestCase):
         self.assertEqual(len(self.reviews()), 1, "Skill 71 has the words reviewed; the fonts have a check only")
         state = json.loads((self.folder / "private/state.json").read_text())
         self.assertEqual(sorted(state["closed_stages"] if "closed_stages" in state else state["stages"]), ["copy", "font-action-plan"], state)
-        self.assertIn("Bake a good loaf at home every week", (self.folder / "responsive-html/index.html").read_text())
+        self.assertIn("Bake a good loaf at home every week", (self.folder / "responsive-html/index.html").read_text().replace("\xa0", " "))  # the last two words hold together
         self.assertNotIn("CLIENT_MUST_SUPPLY", (self.folder / "responsive-html/index.html").read_text())
         brand = json.loads(next((self.folder / "brand").glob("*.json")).read_text())
         self.assertEqual(brand["logo_only_colors"], {"black": "#3B2A1E", "white": "#FFFFFF"}, "the logo's colors are the client's answer")
@@ -166,7 +166,7 @@ class PageWriter(unittest.TestCase):
         self.assertEqual((answer["state"], asked), ("refused", list(page_author.ANSWERS)))
         self.answers(checkout_price="$197")
         self.assertIn("They must be the same", self.build()[0])
-        self.answers(page_pictures="https://www.example.com/somebody.png A picture")
+        self.answers(page_pictures="\n".join(f"https://www.example.com/somebody{n}.png A picture" for n in range(9)))
         self.assertIn("not in your own Convert & Flow media library", self.build()[0])
         self.answers()
         with mock.patch.dict(os.environ, {"UFA_LOOK_CONNECTION": ""}):
@@ -259,7 +259,7 @@ class PageWriter(unittest.TestCase):
         for _ in range(2):  # the second time nothing is asked
             self.adapter._version_b_words(folder, self.command, self.folder, words, approved)
             self.assertEqual((self.wanted(), len(self.reviews())), ([[words]], 1))
-        self.assertIn("The smell of your own bread tonight", (self.folder / approved).read_text())
+        self.assertIn("The smell of your own bread tonight", (self.folder / approved).read_text().replace("\xa0", " "))
 
 
 if __name__ == "__main__":

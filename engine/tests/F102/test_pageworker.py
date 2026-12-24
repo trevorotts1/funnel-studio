@@ -636,5 +636,34 @@ class Reviews(PageWorkerTestBase):
                 self.assertIn(f"Review mode: {mode}", done.stdout)
 
 
+class TheLooksNextStep(unittest.TestCase):
+    """The packet of a page that sends its visitors to a checkout page says "not pictured", and the reviewer took it for a hidden form."""
+
+    def test_the_reviewer_is_told_that_the_page_has_no_form(self):
+        from engine.host.pageworker.look import briefing, next_step
+
+        plan = {"action": {"type": "checkout", "target": "https://pay.example.com/bread"}}
+        told = next_step({"conversion_plan": plan, "pictures": [{"role": "full-390"}]})
+        self.assertIn("no form of its own", told)
+        self.assertIn("https://pay.example.com/bread", told)
+        self.assertIn("only by what the page itself tells a visitor", told)
+        self.assertNotRegex(told, r"\b(8|10)\b", "it states a fact, never a score")
+        for other in ({"conversion_plan": plan, "pictures": [{"role": "form-390"}]}, {"conversion_plan": {"action": {"type": "form"}}, "pictures": []},
+                      {"conversion_plan": None, "pictures": []}):
+            self.assertIsNone(next_step(other), "a form that is missing from the pictures stays missing")
+            read = briefing({"lines_to_score": [], "open_form": "not pictured", "ad_match": None, "standard": {}, **other})
+            self.assertEqual(read["open_form"], "not pictured")
+        read = briefing({"lines_to_score": [], "open_form": "not pictured", "ad_match": None, "standard": {}, "conversion_plan": plan, "pictures": []})
+        self.assertEqual(read["open_form"], told)
+
+    def test_an_automatic_fail_says_where_it_was_seen(self):
+        from engine.host.pageworker.look import ASK, automatic_defects
+
+        self.assertIn('"automatic_notes"', ASK)
+        self.assertEqual(automatic_defects(["garbled_word", "unreadable_text"], {"garbled_word": "'gui' at the\n edge of the hero picture"}),
+                         ["automatic fail: garbled_word: 'gui' at the edge of the hero picture", "automatic fail: unreadable_text"])
+        self.assertEqual(automatic_defects(["garbled_word"], None), ["automatic fail: garbled_word"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
