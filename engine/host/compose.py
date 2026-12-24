@@ -31,12 +31,12 @@ from engine.host.models.records import MemoryStore, new_state
 from engine.host.runner.files import RunnerFilesError, SupabaseStorageFiles
 from engine.host.store_conn import CloudStoreHost, install_cloud_dialect
 from engine.host.toolbox import SkillPack, ToolboxHost
+from engine.host.webpage import page_reader
 
 FILES_BUCKET = "company-files"  # the name lib/sandbox.ts hands every job
 CONNECTION_FIELDS = ("connection_id", "company_id", "connection_name", "kind", "address", "key_name")
 CHAT_REF = re.compile(r"^studio:([0-9a-fA-F-]{36})$")
-# The agent never decides an approval and never picks a web address to read (F100-A7), so it is never offered these.
-OWNER_ONLY = ("approval.act", "offer.scan_page")
+OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
 JOB_LINE = "This takes a while, so it is being worked on now."
 
 
@@ -116,11 +116,19 @@ class EngineHost(CloudStoreHost):
         return self.base_host.fetch_file(client_id, run_id, path)
 
 
-def no_web_page(url: str, *given: Any) -> Any:
-    """The engine's page reader here: `ads.match_page` takes an address from the model too, so no address is asked (F100-A7)."""
-    from ufa.campaign.intake.website import FetchFailed  # type: ignore
-
-    raise FetchFailed("web pages are not read here")
+def owner_words(host: Any, site: str) -> List[str]:
+    """The owner's own messages that name this site. A choice picked from a question card is not the owner's writing."""
+    if host.sandbox:
+        return []  # a page job's database login cannot read the chats
+    return [row[0] for row in rows(host, """
+        SELECT t.text FROM public.turns t
+        WHERE t.company_id = %s::uuid AND t.role = 'owner' AND strpos(lower(t.text), %s) > 0 AND NOT EXISTS (
+            SELECT 1 FROM events e
+            WHERE e.client_id = t.company_id::text AND strpos(lower(e.text), %s) > 0 AND e.text::jsonb ->> 'event_type' = 'question'
+              AND (e.text::jsonb ->> 'occurred_at')::timestamptz <= t.created_at
+              AND e.text::jsonb #> '{body,payload,questions}'
+                  @> jsonb_build_array(jsonb_build_object('choices', jsonb_build_array(jsonb_build_object('label', t.text)))))""",
+                                   (host.connector.company_id, site, site))]
 
 
 def composed_dispatcher(host: Any, clock: Any) -> Any:
@@ -132,7 +140,7 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
         if exc.name not in ("ufa", "ufa.studio", "ufa.studio.composition"):
             raise
         return None
-    engine = composition.compose(host, now=clock, page_fetch=no_web_page)
+    engine = composition.compose(host, now=clock, page_fetch=page_reader(lambda site: owner_words(host, site)))
     dispatcher, box = engine.dispatcher, engine.approvals
     bridge = cloud_approvals_module(host, now=clock, inner=box)
     for part in vars(engine).values():
@@ -144,6 +152,17 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
     dispatcher.engine = engine  # it holds the scheduler, which the timed work asks
     host.begun = note_begun(engine.store)
     host.composed = True  # from here on a call for a skill comes from a command
+    match_page = dispatcher._handlers["ads.match_page"]
+
+    def match_page_here(command: Mapping[str, Any]) -> Any:
+        """A page is read only here, never in the sandbox, so the ad account's skill is simply not known to this command."""
+        before, host.composed = host.composed, False
+        try:
+            return match_page(command)
+        finally:
+            host.composed = before
+
+    dispatcher._handlers["ads.match_page"] = match_page_here
     return dispatcher
 
 

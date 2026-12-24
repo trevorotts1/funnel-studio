@@ -9,11 +9,13 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -132,43 +134,205 @@ class MemoryFiles:
         return self.kept[company_id, run_id, path]
 
 
+def pinned_pack(test):
+    root = Path(tempfile.mkdtemp(prefix="ufa-question-"))
+    test.addCleanup(shutil.rmtree, root, True)
+    with tarfile.open(ARCHIVE) as pack:
+        pack.extractall(root, filter="data")
+    # Other tests load their own copy of the pack: theirs is set aside here and put back afterwards.
+    test.enterContext(mock.patch.dict(sys.modules))
+    for name in [name for name in sys.modules if name.split(".")[0] == "ufa"]:
+        del sys.modules[name]
+    test.enterContext(mock.patch.object(sys, "path", [str(REPO), str(root / "86-ultimate-funnel-ai"), *sys.path]))
+    return root
+
+
+class Site(BaseHTTPRequestHandler):
+    """The stand-in web: `pages` answers (host, path) with (status, headers, body), and `asked` keeps every request."""
+    pages, asked = {}, []
+
+    def log_message(self, *args):
+        return
+
+    def do_GET(self):
+        self.asked.append((self.headers["Host"], self.path, dict(self.headers)))
+        status, headers, body = self.pages.get((self.headers["Host"], self.path), (404, {}, b""))
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        try:
+            for part in [body] if isinstance(body, bytes) else body():
+                self.wfile.write(part)
+                self.wfile.flush()
+        except OSError:
+            return  # the reader hung up, as it may
+
+
+def stand_in_web(test, names):
+    """Host names resolve to what `names` says (a list of lists: one answer per lookup, the last one stays), and a
+    connection to any address but this machine's own reaches `Site`. Returns the addresses connected to and the names proven."""
+    server, _ = serve(Site)
+    test.addCleanup(server.server_close)
+    test.addCleanup(server.shutdown)
+    Site.pages, Site.asked = {}, []
+    lookup, connect, connected, proven = socket.getaddrinfo, socket.create_connection, [], []
+
+    def getaddrinfo(host, *given, **more):
+        if host not in names:
+            return lookup(host, *given, **more)
+        answers = names[host]
+        found = answers.pop(0) if len(answers) > 1 else answers[0]
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in found]
+
+    def create_connection(address, *given, **more):
+        if address[1] != 443:
+            return connect(address, *given, **more)
+        connected.append(address[0])
+        return connect(server.server_address, *given, **more)
+
+    context = mock.Mock(**{"wrap_socket.side_effect": lambda plain, server_hostname: proven.append(server_hostname) or plain})
+    for patched in (mock.patch.object(socket, "getaddrinfo", getaddrinfo), mock.patch.object(socket, "create_connection", create_connection),
+                    mock.patch("ssl.create_default_context", return_value=context)):
+        test.enterContext(patched)
+    return connected, proven
+
+
+PUBLIC, OTHER = "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"
+HTML = {"Content-Type": "text/html; charset=utf-8"}
+
+
+@unittest.skipUnless(ARCHIVE, "needs the pinned pack")
+class WebPages(unittest.TestCase):
+    """F100-A7: the pinned pack's own page scan through the composed engine's reader; the web and the owner's words are stand-ins."""
+
+    def setUp(self):
+        pinned_pack(self)
+        from engine.host import compose
+        from ufa.campaign.intake import website
+        from ufa.core.contracts.interfaces import Refusal
+
+        self.compose, self.website, self.Refusal = compose, website, Refusal
+        self.names = {"www.example.com": [[PUBLIC, OTHER]], "example.com": [[PUBLIC]], "other.example.net": [[PUBLIC]]}
+        self.connected, self.proven = stand_in_web(self, self.names)
+        Site.pages.update({("www.example.com", "/class"): (200, HTML, PAGE.encode()), ("other.example.net", "/"): (200, HTML, PAGE.encode())})
+        self.words = ["Make a page like this one: https://www.example.com/class."]
+        self.enterContext(mock.patch.object(compose, "rows", lambda host, sql, params: [(text,) for text in self.words]))
+        self.host = compose.EngineHost(company_id="company-1")
+        self.host.store_connection = mock.MagicMock()
+        self.dispatcher = compose.composed_dispatcher(self.host, lambda: datetime.now(timezone.utc))
+
+    def scan(self, address="https://www.example.com/class"):
+        return self.website.scan_page(address, False, self.dispatcher.engine.intake.fetch)
+
+    def assert_refused(self, words, address="https://www.example.com/class"):
+        with self.assertRaisesRegex(self.Refusal, words):
+            self.scan(address)
+
+    def test_the_page_the_owner_typed_is_read_and_carries_no_cookie_or_key(self):
+        Site.pages["www.example.com", "/robots.txt"] = (200, {"Content-Type": "text/plain", "Set-Cookie": "a=b"}, b"User-agent: *\nDisallow: /private\n")
+        read = self.scan()
+        self.assertEqual((read["refused"], read["section_order"]), (None, ["hero", "story"]))
+        self.assertEqual([asked[:2] for asked in Site.asked], [("www.example.com", "/robots.txt"), ("www.example.com", "/class")])
+        self.assertEqual({name for asked in Site.asked for name in asked[2]}, {"Host", "User-Agent", "Accept", "Accept-Encoding"})
+        self.assertEqual(set(self.proven), {"www.example.com"})
+        Site.pages["www.example.com", "/robots.txt"] = (200, {}, b"User-agent: *\nDisallow: /class\n")
+        self.assertIn("robots file does not allow", self.scan()["refused"])
+
+    def test_the_agent_is_offered_both_commands_and_never_the_owners_yes(self):
+        with mock.patch.object(self.dispatcher.store, "find", return_value=[]):
+            offered = {tool["name"] for tool in self.compose.EngineBridge(self.dispatcher, {"company_id": "company-1", "turn_id": "turn-1"}).registry()}
+        self.assertLessEqual({"offer.scan_page", "ads.match_page"}, offered)
+        self.assertNotIn("approval.act", offered)
+
+    def test_an_address_the_owner_did_not_type_whole_is_not_asked(self):
+        for address in ("https://other.example.net/", "https://www.example.com/", "https://www.example.com/clas", "https://www.example.com/class?key=1",
+                        "https://www.example.com/Class", "https://example.com/class"):
+            with self.subTest(address):
+                self.words = ["Make a page like this one: https://www.example.com/class."]
+                Site.asked.clear()
+                self.assert_refused("typed yourself", address)
+                self.assertLessEqual({asked[1] for asked in Site.asked}, {"/robots.txt"})
+        self.assertNotIn("other.example.net", self.proven)
+
+    def test_the_sandbox_reads_no_page(self):
+        self.host.sandbox = True
+        self.assert_refused("typed yourself")
+        self.assertEqual(self.connected, [])
+
+    def test_only_plain_https_is_asked_even_when_the_owner_typed_it(self):
+        for address in ("https://www.example.com:8443/class", "https://name:word@www.example.com/class", "https://[::1]/class"):
+            with self.subTest(address):
+                self.words = [address]
+                self.assert_refused("plain https web address", address)
+        self.words = ["http://www.example.com/class"]
+        self.assertEqual(self.scan("http://www.example.com/class")["refused"], "Only an https page can be read.")
+        self.assertEqual(self.connected, [])
+
+    def test_an_address_inside_a_private_network_is_never_connected_to(self):
+        for ip in ("10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "0.0.0.0", "169.254.169.254", "100.100.100.200", "224.0.0.1", "240.0.0.1",
+                   "::1", "::", "fe80::1", "fc00::1", "fd00:ec2::254", "ff02::1", "::ffff:169.254.169.254", "::ffff:93.184.216.34", "::7f00:1",
+                   "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "2001:0:a9fe:a9fe::1", "2001:db8::1"):
+            for found in ([ip], [PUBLIC, ip]):  # one private answer among public ones is enough
+                with self.subTest(found):
+                    self.names["www.example.com"] = [found]
+                    self.assert_refused("not on the public internet")
+        self.assertEqual(self.connected, [])
+
+    def test_the_connection_goes_to_the_address_that_was_checked(self):
+        self.names["www.example.com"] = [[PUBLIC], [OTHER], ["127.0.0.1"]]
+        self.assertIsNone(self.scan()["refused"])
+        self.assertEqual(self.connected, [PUBLIC, OTHER])  # one lookup for the robots file, one for the page, none in between
+
+    def test_a_redirect_stays_on_the_site_and_every_hop_is_checked(self):
+        def sends_to(address):
+            Site.pages["example.com", "/"] = (301, {"Location": address, "Set-Cookie": "seen=1"}, b"")
+
+        self.words = ["https://example.com"]
+        sends_to("https://www.example.com/class")
+        self.assertIsNone(self.scan("https://example.com/")["refused"])
+        self.assertNotIn("Cookie", Site.asked[-1][2])
+        for address in ("https://other.example.net/", "http://www.example.com/class", "https://www.example.com:8443/class", "https://www.example.com.other.example.net/"):
+            with self.subTest(address):
+                sends_to(address)
+                self.connected.clear()
+                self.assert_refused("another site", "https://example.com/")
+                self.assertEqual(len(self.connected), 2)
+        sends_to("https://www.example.com/class")
+        self.names["www.example.com"] = [["169.254.169.254"]]
+        self.assert_refused("not on the public internet", "https://example.com/")
+        sends_to("/")
+        Site.asked.clear()
+        self.assertIn("could not be reached", self.scan("https://example.com/")["refused"])
+        self.assertEqual(len(Site.asked), 5)  # the robots file, the page and three redirects
+
+    def test_only_a_web_page_is_read_and_only_its_first_part(self):
+        Site.pages["www.example.com", "/class"] = (200, {"Content-Type": "application/pdf"}, PAGE.encode())
+        self.assertEqual(self.scan()["refused"], "The address is not an HTML page, so nothing was read.")
+        fetch = self.dispatcher.engine.intake.fetch
+        self.assertEqual(fetch("https://www.example.com/class").text, "")
+        Site.pages["www.example.com", "/class"] = (200, HTML, b"x" * (self.website.MAX_BYTES + 5000))
+        self.assertEqual(len(fetch("https://www.example.com/class").text), self.website.MAX_BYTES)
+
+    def test_a_page_that_drips_is_given_up_at_the_time_limit(self):
+        def drip():
+            for _ in range(30):
+                time.sleep(0.1)
+                yield b"x"
+
+        Site.pages["www.example.com", "/class"] = (200, HTML, drip)
+        started = time.monotonic()
+        with mock.patch("engine.host.webpage.TIME_LIMIT", 0.5):
+            self.assertIn("could not be reached", self.scan()["refused"])
+        self.assertLess(time.monotonic() - started, 2)
+
+
 @unittest.skipUnless(ARCHIVE, "needs the pinned pack")
 class Question(unittest.TestCase):
     """What a turn says and asks, kept through the pinned pack's own event contract; only the disk is a stand-in."""
 
-    def pinned_pack(self):
-        root = Path(tempfile.mkdtemp(prefix="ufa-question-"))
-        self.addCleanup(shutil.rmtree, root, True)
-        with tarfile.open(ARCHIVE) as pack:
-            pack.extractall(root, filter="data")
-        # Other tests load their own copy of the pack: theirs is set aside here and put back afterwards.
-        self.enterContext(mock.patch.dict(sys.modules))
-        for name in [name for name in sys.modules if name.split(".")[0] == "ufa"]:
-            del sys.modules[name]
-        self.enterContext(mock.patch.object(sys, "path", [str(REPO), str(root / "86-ultimate-funnel-ai"), *sys.path]))
-        return root
-
-    def test_the_agent_cannot_make_the_engine_ask_a_web_address(self):
-        """F100-A7 on the pinned pack's own commands: `ads.match_page` reads a page through the same fetch as `offer.scan_page`."""
-        self.pinned_pack()
-        from engine.host.compose import EngineBridge, EngineHost, composed_dispatcher
-        from ufa.campaign.intake import website
-
-        host = EngineHost(company_id="company-1")
-        host.store_connection = mock.MagicMock()  # only the disk is a stand-in
-        dispatcher = composed_dispatcher(host, lambda: datetime.now(timezone.utc))
-        with mock.patch.object(dispatcher.store, "find", return_value=[]):
-            offered = {tool["name"] for tool in EngineBridge(dispatcher, {"company_id": "company-1", "turn_id": "turn-1"}).registry()}
-        self.assertLessEqual({"campaign.start", "page.build", "ads.match_page"}, offered)
-        self.assertLessEqual({"offer.scan_page", "approval.act"}, set(dispatcher._handlers))
-        with mock.patch.object(website, "urlopen", side_effect=OSError("no network in a test")) as asked:
-            read = website.scan_page("https://www.example.com/class", False, dispatcher.engine.intake.fetch)
-        asked.assert_not_called()
-        self.assertEqual(read["refused"], "The page could not be reached, so nothing was read.")
-        self.assertFalse({"offer.scan_page", "approval.act"} & offered)
-
     def test_a_question_is_stored_and_the_turn_waits_on_the_owner(self):
-        root = self.pinned_pack()
+        root = pinned_pack(self)
         from engine.host.compose import EngineBridge
         from engine.host.conductor import Conductor, MemoryTurnStateStore
 
@@ -300,6 +464,60 @@ class Engine(unittest.TestCase):
         self.start()
         self.assertEqual(self.commands(), before)
         self.assertEqual(len(self.store.find(self.company, "campaign")), 1)
+
+    def says(self, text, role="owner", company=None, chat=None):
+        self.sql("INSERT INTO public.turns (company_id, chat_id, seq, role, text, origin_tag) SELECT %s, %s, count(*) + 1, %s, %s, 'studio:x' "
+                 "FROM public.turns WHERE chat_id = %s", company or self.company, chat or self.chat, role, text, chat or self.chat)
+
+    def test_the_agent_reads_only_a_page_the_owner_of_this_company_typed(self):
+        page, other, picked, stranger = (f"https://{name}.example.com/class" for name in ("www", "other", "picked", "stranger"))
+        names = ("www", "other", "picked", "stranger")
+        stand_in_web(self, {f"{name}.example.com": [[PUBLIC]] for name in names})
+        Site.pages.update({(f"{name}.example.com", "/class"): (200, HTML, PAGE.encode()) for name in names})
+        company, chat = str(uuid.uuid4()), str(uuid.uuid4())
+        self.sql("INSERT INTO public.companies (company_id, company_name) VALUES (%s, 'Another Company')", company)
+        self.sql("INSERT INTO public.chats (id, company_id, title) VALUES (%s, %s, 'One'), (%s, %s, 'Two')", self.chat, self.company, chat, company)
+        run_id = self.start()
+        self.says(f"Make a page like this one: {page}")
+        self.says(f"I found {other}", role="agent")
+        self.says(f"Read {stranger}", company=company, chat=chat)
+        # A question card offered this address and the owner only picked it.
+        from engine.host.compose import EngineBridge
+        from engine.host.conductor import Conductor, MemoryTurnStateStore
+        request = {"company_id": self.company, "chat_id": self.chat, "turn_id": "turn-ask", "run_id": run_id, "owner_message": "Go on.",
+                   "pack_dir": str(self.command.pack_root())}
+        engine = mock.Mock(**{"registry.return_value": [{"name": "audience.ask", "description": "Ask", "input_schema": {"type": "object", "properties": {}}}],
+                              "run_command.return_value": {"state": "waiting_on_owner", "message": "One question.", "details": {
+                                  "question_id": "q_1", "question": "Which page?", "why": "It matters.", "choices": [picked, "None"]}}})
+        model = mock.Mock(**{"turn.return_value": {"state": "done", "text": "", "tool_calls": [{"id": "c", "name": "audience.ask", "arguments": {}}]}})
+        Conductor(model=model, engine=engine, emit=EngineBridge(self.command.make_dispatcher(company_id=self.company), request).emit,
+                  state_store=MemoryTurnStateStore()).run_turn(request)
+        self.says(picked)
+
+        def scans(turn_id, name, inputs):
+            StandInModel.script[:] = [(name, inputs), "That is what I found."]
+            Site.asked.clear()
+            outcome = self.turn(turn_id, run_id=run_id)[1]
+            self.assertEqual(outcome["state"], "done", outcome)
+            return json.loads(StandInModel.asked[-1]["messages"][-1]["content"]), {asked[0] for asked in Site.asked}
+
+        read, asked = scans("turn-page", "offer__scan_page", {"address": page, "own_site": False})
+        self.assertEqual((read["state"], read["details"]["section_order"], asked), ("done", ["hero", "story"], {"www.example.com"}), read)
+        for number, address in enumerate((other, picked, stranger)):
+            read, asked = scans(f"turn-no-{number}", "offer__scan_page", {"address": address, "own_site": False})
+            self.assertEqual((read["state"], asked), ("refused", set()), (address, read))
+            self.assertIn("typed yourself", read["message"])
+
+        intake = self.command.make_dispatcher(company_id=self.company).engine.intake
+        for name, value in (("offer_name", "The solo class"), ("primary_action", "Sign up"), ("quality_outcome", "Sign-ups"), ("terms", "none"), ("start_date", "none")):
+            intake.answer(self.company, run_id, name, value)
+        ad = {"promise": "Start today", "offer": "The solo class"}
+        read, asked = scans("turn-ad", "ads__match_page", {"supplied_ad": ad, "reference_address": page})
+        self.assertEqual((read["state"], read["details"]["ad_match_brief"]["section_order"], asked), ("done", ["hero", "story"], {"www.example.com"}), read)
+        for number, inputs in enumerate(({"supplied_ad": ad, "reference_address": other}, {"supplied_ad": {**ad, "link": other}})):
+            read, asked = scans(f"turn-ad-no-{number}", "ads__match_page", inputs)
+            self.assertEqual((read["state"], read["details"]["ad_match_brief"]["section_order"], asked), ("done", [], set()), read)
+            self.assertIn("typed yourself", " ".join(read["details"]["notes"]))
 
     def test_a_page_command_answers_the_engines_result(self):
         run_id = self.start()
