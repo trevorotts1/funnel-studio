@@ -119,8 +119,8 @@ const VIEWS: AdView[] = adsForCompany([SPRING, WINTER, VIDEO, OTHER_COMPANY], 'c
 
 class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>([
-    [TOKEN_A, { company_id: 'company_demo_a', owner_id: 'owner_demo_a', role: 'owner', expires_at: '2026-12-23T13:00:00Z' }],
-    [TOKEN_B, { company_id: 'company_demo_b', owner_id: 'owner_demo_b', role: 'owner', expires_at: '2026-12-23T13:00:00Z' }],
+    [TOKEN_A, { company_id: 'company_demo_a', owner_id: 'owner_demo_a', role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true }],
+    [TOKEN_B, { company_id: 'company_demo_b', owner_id: 'owner_demo_b', role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true }],
   ]);
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -551,6 +551,12 @@ test('F78-A5: the ads route refuses an anonymous or invalid caller before readin
   assert.equal(framedCookie.status, 401);
   assert.equal((await readBody(framedCookie))?.refusal, 'no_session');
   assert.deepEqual(calls, [], 'a framed cookie is never used and reads no record');
+
+  // F109-A4: a session that was live when its company was frozen reads no ad.
+  verifier.tokens.set(TOKEN_B, { ...verifier.tokens.get(TOKEN_B)!, app_on: false });
+  const frozen = await route.GET(new Request(`${APP}/api/ads`, { headers: { 'x-ufa-session': TOKEN_B } }));
+  assert.equal(frozen.status, 404);
+  assert.deepEqual(calls, [], 'a frozen company reads no record');
 
   const noAuth = makeAdsRoute(() => null);
   const tokenNoDeps = await noAuth.GET(
