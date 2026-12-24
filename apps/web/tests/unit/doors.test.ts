@@ -1587,7 +1587,7 @@ test('MOVEIN: the database gets every revision from 1, a moved stamp for each ca
         return query;
       },
     };
-    for (const name of ['select', 'order', 'limit', 'eq']) query[name] = () => query;
+    for (const name of ['select', 'order', 'limit', 'eq', 'range']) query[name] = () => query;
     return query;
   };
   const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient);
@@ -1630,7 +1630,7 @@ function newDatabase(code: string, { stale = false, engineDown = false } = {}) {
       update: (row: Record<string, unknown>) => (Object.assign(company, row), query),
       upsert: (rows: Array<Record<string, unknown>>) => (stored.push(...rows), query),
     };
-    for (const name of ['select', 'order', 'limit', 'eq']) query[name] = () => query;
+    for (const name of ['select', 'order', 'limit', 'eq', 'range']) query[name] = () => query;
     return query;
   };
   const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient, async (companyId) => {
