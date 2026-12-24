@@ -96,8 +96,10 @@ export type ComposerSlotProps = {
   chat_id: string | null;
   page_ref: string | null;
   working_mode: WorkingMode;
+  on_sent?: (chat_id: string) => void;
 };
-export type StepsSlotProps = { chat_id: string; origin_tag: string; turn_id: string };
+// newest_event_id: the last event the open chat has; a new one means the steps are asked for again.
+export type StepsSlotProps = { chat_id: string; origin_tag: string; turn_id: string; newest_event_id: string | null };
 export type CardsSlotProps = {
   chat_id: string;
   turn_id: string;
@@ -265,6 +267,8 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
 
   if (kind === 'card') {
     if (card === null && isRecord(raw.content)) card = raw.content;
+    // The engine keeps a report card's title on the event, beside its content.
+    if (cardKind === 'report' && isRecord(card) && card.title === undefined) card = { title: raw.title, ...card };
     if (isRecord(card) && typeof card.card_kind === 'string') {
       cardKind = cardKind ?? card.card_kind;
       if (card.payload !== undefined) card = card.payload;

@@ -351,8 +351,8 @@ test('F111-A2: a stopped keeper shows within two minutes; a healthy keeper, a st
 
   // The Health page's own loader + view: show stopped within two minutes.
   const verifier = verifierFor({
-    support_tok: { company_id: A, owner_id: 'support_1', role: 'owner', expires_at: utcSeconds(at(3600)) },
-    owner_tok: { company_id: A, owner_id: 'owner_1', role: 'owner', expires_at: utcSeconds(at(3600)) },
+    support_tok: { company_id: A, owner_id: 'support_1', role: 'owner', expires_at: utcSeconds(at(3600)), app_on: true },
+    owner_tok: { company_id: A, owner_id: 'owner_1', role: 'owner', expires_at: utcSeconds(at(3600)), app_on: true },
   });
   const supportIds = parseSupportIds(' support_1 ');
   const ready = await loadHealthPageModel(

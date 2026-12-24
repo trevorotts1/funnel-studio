@@ -7,7 +7,7 @@ import { readEngineRecords, type EngineRecord } from './engine-records';
 
 // The engine keeps an ad saved in PLAi as a plai_draft (its approved creatives
 // inside) and its launch as a plai_launch that names the draft.
-export const AD_RECORD_KINDS = ['plai_draft', 'plai_launch', 'campaign'] as const;
+export const AD_RECORD_KINDS = ['plai_draft', 'plai_launch', 'campaign', 'binding'] as const;
 
 const PLATFORM_NAMES: Record<string, string> = {
   meta: 'Meta',
@@ -37,8 +37,9 @@ export function adsFromRecords(records: readonly EngineRecord[], companyId: stri
   const live = new Set<string>();
   const campaignNames = new Map<string, string>();
   for (const record of records) {
-    const body = record.body as { draft_ref?: unknown; platform_status?: unknown } | undefined;
-    if (record.kind === 'plai_launch' && body?.platform_status === 'live') live.add(String(body.draft_ref));
+    const body = record.body as { draft_ref?: unknown; platform_status?: unknown; delivery_status?: unknown } | undefined;
+    // delivery_status is the engine's later read of the ad; the launch's own answer never changes.
+    if (record.kind === 'plai_launch' && (body?.delivery_status ?? body?.platform_status) === 'live') live.add(String(body?.draft_ref));
     if (typeof record.offer_name === 'string') campaignNames.set(String(record.run_id), record.offer_name);
   }
   const drafts = records
@@ -71,9 +72,18 @@ export function adsFromRecords(records: readonly EngineRecord[], companyId: stri
   return [...ads.values()];
 }
 
+// The platforms with no ad account in any of the company's bindings. An account
+// bound with no channel serves every platform, as the engine's PLAi part reads it.
+export function unlinkedPlatforms(records: readonly EngineRecord[]): string[] {
+  const linked = records.filter((record) => record.kind === 'binding' && typeof record.ad_account_id === 'string');
+  return Object.keys(PLATFORM_NAMES)
+    .filter((channel) => !linked.some((record) => record.channel === null || record.channel === channel))
+    .map((channel) => PLATFORM_NAMES[channel]);
+}
+
 export const engineAdsSource: AdsSource = {
   async listCompanyAds(companyId, session) {
     const records = await readEngineRecords(session, AD_RECORD_KINDS);
-    return { ads: adsFromRecords(records, companyId), unlinked_platforms: [] };
+    return { ads: adsFromRecords(records, companyId), unlinked_platforms: unlinkedPlatforms(records) };
   },
 };

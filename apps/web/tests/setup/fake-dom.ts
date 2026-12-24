@@ -32,6 +32,17 @@ function makeFakeStyle(): Record<string, unknown> {
   return style;
 }
 
+// Only what the app asks for: #id, [name], [name="value"] and :not([name]), with a space for "inside".
+function matchesPart(node: FakeNode, part: string): boolean {
+  if (!(node instanceof FakeElement)) return false;
+  const rest = part.replace(/#([\w-]+)|:not\(\[([\w-]+)\]\)|\[([\w-]+)(?:="([^"]*)")?\]/g, (_all, id, not, name, value) => {
+    const ok = id ? node.id === id : not ? !node.hasAttribute(not) : value === undefined ? node.hasAttribute(name) : node.getAttribute(name) === value;
+    return ok ? '' : '!';
+  });
+  if (/[^!]/.test(rest)) throw new Error(`the fake page cannot read the selector ${part}`);
+  return rest === '';
+}
+
 export class FakeNode {
   ownerDocument: FakeNode | null;
   nodeType: number;
@@ -144,6 +155,23 @@ export class FakeNode {
       current = current.parentNode;
     }
     return false;
+  }
+
+  closest(selector: string): FakeNode | null {
+    if (matchesPart(this, selector)) return this;
+    return this.parentNode?.closest(selector) ?? null;
+  }
+
+  querySelector(selector: string): FakeNode | null {
+    const [first, ...inside] = selector.split(' ');
+    for (const child of this.childNodes) {
+      const found = matchesPart(child, first)
+        ? inside.length ? child.querySelector(inside.join(' ')) : child
+        : null;
+      const answer = found ?? child.querySelector(selector);
+      if (answer) return answer;
+    }
+    return null;
   }
 
   addEventListener(): void {}
