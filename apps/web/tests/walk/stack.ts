@@ -380,7 +380,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
               PATH: process.env.PATH, PYTHONPATH: process.env.PYTHONPATH, PYTHONDONTWRITEBYTECODE: '1', SSL_CERT_FILE: ca,
               HOME: join(dir, `box-${index}`), OPENCLAW_ROOT: join(dir, `box-${index}`, '.openclaw'),
               MISSION_CONTROL_URL: box.address, MC_API_TOKEN: boxTokens[index],
-            },
+             as unknown as NodeJS.ProcessEnv,
           },
         ).catch((error) => ({ stdout: String(error.stdout || error) }));
         return stdout;
