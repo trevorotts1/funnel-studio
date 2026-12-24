@@ -50,7 +50,8 @@ MAX_PROMPT_TOTAL_CHARS = 180_000
 DESK_PROMPT_CHARS = 320_000  # Skill 71's long-form guide is 194,000 characters and governs the copy whole
 LOWEST_SCORE = 8  # Skill 71's stage contract, for the copy
 MAX_REPAIRS = 3  # the copy guides' own limit
-LAST_ASK_SECONDS = 500  # Skill 71's runner ends a writer after 900 seconds, and one answer may take --timeout of them
+SESSION_SECONDS = 880  # Skill 71's runner ends a writer after 900 seconds
+LAST_ASK_SECONDS = 650  # the longest answer of a model that thinks took 190 seconds, so a repair asked for by now still ends in time
 RETURNED = "The reviewer failed this item. Defects:"  # the runner's own words when a review sends an item back
 DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TIMEOUT = 60.0
@@ -639,7 +640,7 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
         asked = {**brief, "text": brief["text"] + "\n\n## What is wrong with the files now\n\n" + "\n".join(f"- {one}" for one in failures)
                  + "\n\nReturn every file that has to change, whole, and no other. Change only what these lines name, "
                  "and carry a changed sentence into every file that holds it."}
-        files, _ = _work(route, asked, shown(on_disk()), max_tokens, timeout)
+        files, _ = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, SESSION_SECONDS - (time.monotonic() - started)))
         guard.write_outputs(files, partial=True)
         failures = _failures(desk, skill_root, guard.run_dir, stage)
     if failures:

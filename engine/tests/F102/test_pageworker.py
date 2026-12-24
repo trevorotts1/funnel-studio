@@ -367,6 +367,26 @@ class ExitLanes(PageWorkerTestBase):
                 self.assertEqual((self.run_dir / "copy" / "public-copy.md").read_text(), "# Public copy\n")
                 self.assertEqual(len(server.requests), len(answers))
 
+    def test_a_repair_is_still_asked_for_at_ten_minutes_and_ends_before_the_runner_does(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from engine.host.pageworker import worker
+
+        clock, asked, checks = [0.0], [], iter([["too long"], ["too long"], ["too long"]])
+        out = self.run_dir / "copy.md"
+
+        def work(route, brief, material, max_tokens, timeout, outputs=None):
+            asked.append(round(timeout))
+            clock[0] += 300
+            return {"copy.md": "words"}, None
+
+        guard = SimpleNamespace(outputs={"copy.md": out}, run_dir=self.run_dir, write_outputs=lambda files, partial: out.write_text("words"))
+        with mock.patch.object(worker, "_work", work), mock.patch.object(worker, "_failures", lambda *_: next(checks)), \
+                mock.patch.object(worker.time, "monotonic", lambda: clock[0]), self.assertRaises(worker.ItemFailed):
+            worker._work_checked(None, {"text": "Write it."}, "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
+        self.assertEqual(asked, [300, 300, 280], "the third starts at 600 seconds and must end by 880")
+
     def test_a2_model_cannot_make_the_item_exits_3(self):
         bad = self.serve(openai_answer("I cannot make this page or prompt."))
         self.route_file(bad)
