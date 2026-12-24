@@ -242,7 +242,7 @@ class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>();
 
   register(token: string, companyId: string, ownerId: string, role: 'owner' | 'member' = 'owner'): void {
-    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2026-12-23T13:00:00Z' });
+    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2026-12-23T13:00:00Z', app_on: true });
   }
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -2153,4 +2153,17 @@ test('earlier accepted work on the same page stays: discard goes back to the und
   assert.equal(plans.length, 1);
   assert.deepEqual(plans[0].command.inputs, { page_key: 'solo', version: 'A', revision: 4, undo_point: 2 });
   assert.equal(plans[0].command.inputs.undo_point === 2, true, 'the accepted revision 2 is the undo point, not revision 1');
+});
+
+test('F65-A1: the changes route answers not found for a company whose app is off', async () => {
+  const h = harness();
+  h.verifier.tokens.get(TOKEN_A)!.app_on = false;
+  const read = await h.handlers.get(makeRequest('GET', `${CHANGES_ROUTE}?chat_id=${CHAT_A}`, { token: TOKEN_A }));
+  assert.equal(read.status, 404);
+  assert.equal((await readJson(read)).refusal, 'not_found');
+  const write = await h.handlers.post(
+    makeRequest('POST', CHANGES_ROUTE, { token: TOKEN_A, body: { action: 'accept', chat_id: CHAT_A } }),
+  );
+  assert.equal(write.status, 404);
+  assert.deepEqual(h.feed.calls, [], 'no change record is read or written');
 });

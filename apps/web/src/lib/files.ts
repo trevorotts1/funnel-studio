@@ -404,7 +404,7 @@ function presentedToken(request: Request): string | null {
 
 type VerifiedSession =
   | { ok: true; session: FileSession; nowMs: number }
-  | { ok: false; refusal: 'no_session' | 'invalid_session' };
+  | { ok: false; refusal: 'no_session' | 'invalid_session' | 'not_found' };
 
 async function verifyPresentedSession(
   request: Request,
@@ -416,6 +416,7 @@ async function verifyPresentedSession(
   try {
     const verified = await verifier.verify(token);
     if (!verified.ok) return { ok: false, refusal: 'invalid_session' };
+    if (verified.claims.app_on !== true) return { ok: false, refusal: 'not_found' };
     const session = sessionFromClaims(verified.claims);
     if (!session) return { ok: false, refusal: 'invalid_session' };
     return { ok: true, session, nowMs: now ? now() : Date.now() };
@@ -443,6 +444,11 @@ function notFoundResponse(): Response {
   return jsonResponse({ ok: false, refusal: 'not_found', message: NOT_FOUND_LINE }, 404);
 }
 
+function refusedSessionResponse(refusal: 'no_session' | 'invalid_session' | 'not_found'): Response {
+  if (refusal === 'not_found') return notFoundResponse();
+  return refusal === 'no_session' ? noSessionResponse() : invalidSessionResponse();
+}
+
 // ---------------------------------------------------------------------------
 // /api/preview
 // ---------------------------------------------------------------------------
@@ -462,7 +468,7 @@ export function makePreviewHandler(
       const deps = getDeps();
       if (!deps) return unavailableResponse('preview');
       const verified = await verifyPresentedSession(request, deps.verifier, deps.now);
-      if (!verified.ok) return verified.refusal === 'no_session' ? noSessionResponse() : invalidSessionResponse();
+      if (!verified.ok) return refusedSessionResponse(verified.refusal);
       return notFoundResponse();
     }
     if (!token) return notFoundResponse();
@@ -555,12 +561,7 @@ async function authoriseFiles(
   const deps = getDeps();
   if (!deps) return { ok: false, response: unavailableResponse('files') };
   const verified = await verifyPresentedSession(request, deps.verifier, deps.now);
-  if (!verified.ok) {
-    return {
-      ok: false,
-      response: verified.refusal === 'no_session' ? noSessionResponse() : invalidSessionResponse(),
-    };
-  }
+  if (!verified.ok) return { ok: false, response: refusedSessionResponse(verified.refusal) };
   return { ok: true, deps, session: verified.session, nowMs: verified.nowMs };
 }
 

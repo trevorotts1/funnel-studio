@@ -47,6 +47,7 @@ export const COLOURS = {
     overlay: 'rgba(5, 7, 12, 0.72)',
     skeleton: '#1B2030',
     skeletonLine: '#262C3D',
+    paper: '#FFFFFF',
   },
   light: {
     bg: '#EEF0F4',
@@ -70,6 +71,7 @@ export const COLOURS = {
     overlay: 'rgba(26, 29, 38, 0.45)',
     skeleton: '#F5F6F9',
     skeletonLine: '#DFE2EA',
+    paper: '#FFFFFF',
   },
 } as const;
 
@@ -134,6 +136,7 @@ const COLOUR_VARS: Record<keyof (typeof COLOURS)['dark'], string> = {
   overlay: '--fs-overlay',
   skeleton: '--fs-skeleton',
   skeletonLine: '--fs-skeleton-line',
+  paper: '--fs-paper',
 };
 
 function colourBlock(selector: string, look: Look): string {

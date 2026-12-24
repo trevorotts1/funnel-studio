@@ -76,8 +76,9 @@ States of the frame:
 
 That is one top entry, four groups and thirteen entries. The thin rail (44
 pixels) and the wide menu (180 pixels) draw the same list; the choice is
-remembered per person (`screen_prefs.menu_width`), in one first-party cookie as
-a top page and in memory from the session record inside a frame. Bottom: the
+saved per person (`PATCH /api/setup` writes `screen_prefs.menu_width`), and read
+back from one first-party cookie as a top page and from the session record
+inside a frame. Bottom: the
 setup pill ("Setup 3 of 8") and the account chip. The setup pill is a link to
 the setup screen once the `setup-pill` part is folded in the parts list and a
 plain label with no pointer cursor until then; the slot `setup-pill` lets F91
@@ -114,8 +115,7 @@ gold accent from BlackCEO's own brand tokens; nothing is read from Command
 Center at run time. `globals.css` and every component read `--fs-*` variables
 only. `frame.test.ts` fails on a hex value, a colour function or a named colour
 declaration written anywhere else under `apps/web/src`, in the browser test and
-config, or in this document. The unit tests also check the F64 scaffold's
-`apps/web/tailwind.config.ts` is left as F64 wrote it.
+config, in `apps/web/tailwind.config.ts` or in this document.
 
 Density follows the call: body text 13 pixels, labels 11, the home heading 32,
 list rows 32 pixels high, panels 8 pixels apart, the home box 740 pixels wide,

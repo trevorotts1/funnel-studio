@@ -71,13 +71,13 @@ async function seedQueued(
   return job;
 }
 
-type Claims = { company_id: string; owner_id: string; role: 'owner' | 'member'; expires_at: string };
+type Claims = { company_id: string; owner_id: string; role: 'owner' | 'member'; expires_at: string; app_on?: boolean };
 
 function verifierFor(claimsByToken: Record<string, Claims>): SessionVerifier {
   return {
     async verify(token: string) {
       const claims = claimsByToken[token];
-      return claims ? { ok: true as const, claims } : { ok: false as const };
+      return claims ? { ok: true as const, claims: { app_on: true, ...claims } } : { ok: false as const };
     },
   };
 }
@@ -250,6 +250,7 @@ test('today\'s limits route: the company comes from the session only, the plain 
   const verifier = verifierFor({
     tok_a: { company_id: A, owner_id: 'owner_a', role: 'owner', expires_at: utcSeconds(at(3600)) },
     tok_b: { company_id: B, owner_id: 'owner_b', role: 'owner', expires_at: utcSeconds(at(3600)) },
+    tok_off: { company_id: B, owner_id: 'owner_b', role: 'owner', expires_at: utcSeconds(at(3600)), app_on: false },
   });
   const handler = makeTodayLimitsHandler({
     verifier,
@@ -290,6 +291,7 @@ test('today\'s limits route: the company comes from the session only, the plain 
   const noSession = await handler(new Request('https://studio.example.test/health/today'));
   assert.equal(noSession.status, 401);
   assert.equal(((await noSession.json()) as { ok: boolean }).ok, false);
+  assert.equal((await handler(getRequest('tok_off'))).status, 404, 'F65-A1: not found while the app is off');
   const badSession = await handler(getRequest('not_a_token'));
   assert.equal(badSession.status, 401);
   assert.equal(((await badSession.json()) as { ok: boolean }).ok, false);

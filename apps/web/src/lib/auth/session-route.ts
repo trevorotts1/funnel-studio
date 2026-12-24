@@ -42,6 +42,7 @@ export function makeSessionRoute(getDeps: () => AuthDeps | null) {
     if (!found.ok) {
       return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
     }
+    const { company_id, owner_id, role } = found.claims;
     let company;
     try {
       const record = await deps.store.getCompanyRecord(found.claims.company_id);
@@ -58,15 +59,20 @@ export function makeSessionRoute(getDeps: () => AuthDeps | null) {
     } catch {
       return jsonResponse({ ok: false, refusal: 'invalid_session', message: 'The session is not valid.' }, 401);
     }
+    // Preferences that cannot be read never cost the person the session.
+    const saved = await deps.prefsStore
+      ?.readPrefs({ companyId: company_id, userId: owner_id, role })
+      .catch(() => undefined);
     return jsonResponse({
       ok: true,
       session: {
-        company_id: found.claims.company_id,
-        owner_id: found.claims.owner_id,
-        role: found.claims.role,
+        company_id,
+        owner_id,
+        role,
         expires_at: found.claims.expires_at,
       },
       company,
+      prefs: saved && { look: saved.look, menu_width: saved.menu_width },
       frame: framed,
     });
   }

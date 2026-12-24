@@ -9,7 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { SessionVerifier } from '../../lib/auth/issuer';
-import { authenticateRequest, jsonResponse } from '../../lib/auth/http';
+import { jsonResponse, requireSession } from '../../lib/auth/http';
 import { readSessionCookieToken, readSessionHeader, decodeSessionCookie, type SessionClaims } from '../../lib/auth/session';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from '../../lib/auth/supabase';
 import { SupabaseSessionVerifier } from '../../lib/auth/supabase-store';
@@ -295,13 +295,8 @@ async function authorise(
       ),
     };
   }
-  const verified = await authenticateRequest(request, deps.verifier, { allowCookie: true });
-  if (!verified.ok) {
-    return {
-      ok: false,
-      response: jsonResponse({ ok: false, refusal: verified.refusal, message: verified.message }, 401),
-    };
-  }
+  const verified = await requireSession(request, deps.verifier);
+  if (!verified.ok) return verified;
   try {
     const session = validateSession({
       userId: verified.claims.owner_id,
@@ -433,11 +428,13 @@ export function getSetupRouteDeps(): SetupRouteDeps | null {
 export type PageCaller =
   | { state: 'ok'; company_id: string; user_id: string; role: 'owner' | 'member' }
   | { state: 'unverified' }
+  | { state: 'off' }
   | { state: 'refused' };
 
 // A page needs a session token. With the auth settings present, the token is
 // verified and an invalid one is refused; with no auth settings (a stand-in
-// draw) the page draws its empty state and loads no records.
+// draw) the page draws its empty state and loads no records. A company whose
+// app is off loads no records either; AppFrame draws "Not found" around it.
 export async function resolvePageCaller(
   tokens: { headerToken: string | null; cookieToken: string | null },
   deps: { verifier: SessionVerifier } | null,
@@ -461,6 +458,7 @@ export async function resolvePageCaller(
     if (typeof claims.owner_id !== 'string' || !ID_PATTERN.test(claims.owner_id)) return { state: 'refused' };
     const role = claims.role === 'owner' ? 'owner' : claims.role === 'member' ? 'member' : null;
     if (!role) return { state: 'refused' };
+    if (claims.app_on !== true) return { state: 'off' };
     return { state: 'ok', company_id: claims.company_id, user_id: claims.owner_id, role };
   } catch {
     return { state: 'refused' };

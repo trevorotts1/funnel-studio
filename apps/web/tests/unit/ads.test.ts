@@ -119,8 +119,8 @@ const VIEWS: AdView[] = adsForCompany([SPRING, WINTER, VIDEO, OTHER_COMPANY], 'c
 
 class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>([
-    [TOKEN_A, { company_id: 'company_demo_a', owner_id: 'owner_demo_a', role: 'owner', expires_at: '2026-12-23T13:00:00Z' }],
-    [TOKEN_B, { company_id: 'company_demo_b', owner_id: 'owner_demo_b', role: 'owner', expires_at: '2026-12-23T13:00:00Z' }],
+    [TOKEN_A, { company_id: 'company_demo_a', owner_id: 'owner_demo_a', role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true }],
+    [TOKEN_B, { company_id: 'company_demo_b', owner_id: 'owner_demo_b', role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true }],
   ]);
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -557,6 +557,17 @@ test('F78-A5: the ads route refuses an anonymous or invalid caller before readin
     new Request(`${APP}/api/ads`, { headers: { 'x-ufa-session': TOKEN_A } }),
   );
   assert.equal(tokenNoDeps.status, 503);
+});
+
+test('F65-A1: the ads route answers not found for a company whose app is off', async () => {
+  const verifier = new StandInVerifier();
+  verifier.tokens.get(TOKEN_A)!.app_on = false;
+  const { calls, source } = makeSource();
+  const response = await makeAdsRoute(() => ({ verifier, source })).GET(
+    new Request(`${APP}/api/ads`, { headers: { 'x-ufa-session': TOKEN_A } }),
+  );
+  assert.equal(response.status, 404);
+  assert.deepEqual(calls, [], 'no stored record is read');
 });
 
 test('F78-A5: a signed-in caller gets only their company\'s ads, from stored records, and no ad platform is called', async () => {

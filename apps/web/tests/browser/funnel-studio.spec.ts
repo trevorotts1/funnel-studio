@@ -693,6 +693,33 @@ test('F65-A2/A3: dark is the default, light can be chosen, and menu width surviv
   expect(await page.locator('.fs-app').getAttribute('data-look')).toBe('light');
 });
 
+test('F65-A2: inside the frame the menu width survives a reload', async ({ page, baseURL }) => {
+  const base = baseURL ?? 'http://127.0.0.1:3100';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  // The person's stored row: what the frame saves is what the next session answer holds.
+  let prefs: Record<string, unknown> = { look: 'dark', menu_width: 'rail' };
+  await page.route('**/api/setup', async (route) => {
+    if (route.request().method() === 'PATCH') prefs = { ...prefs, ...route.request().postDataJSON() };
+    await route.fulfill({ json: { ok: true, prefs, setup: null } });
+  });
+  await page.route('**/api/session', async (route) => {
+    if (route.request().method() === 'GET' && route.request().headers()[SESSION_HEADER] === 'stand-in-frame') {
+      await route.fulfill({ json: { ...standInAnswer({ frame: true }), prefs } });
+      return;
+    }
+    await answerSession(route);
+  });
+
+  const frame = await openInCommandCenter(page, base, `${base}/embed`);
+  await waitReady(frame, 1280, 'dark', 'frame');
+  const saved = page.waitForResponse((response) => response.request().method() === 'PATCH');
+  await frame.getByRole('button', { name: 'Widen menu' }).click();
+  await saved;
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.frameLocator('#outer').locator('.fs-app[data-menu-width="wide"]')).toBeVisible({ timeout: 45_000 });
+});
+
 test('F65-A7: inside a frame the prefs cookie is neither read nor set', async ({ page, baseURL }) => {
   const base = baseURL ?? 'http://127.0.0.1:3100';
   await page.setViewportSize({ width: 1280, height: 800 });

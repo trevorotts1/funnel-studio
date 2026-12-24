@@ -28,9 +28,12 @@ import ResultsPage from '../../src/app/results/page';
 import { SettingsScreen } from '../../src/components/more/SettingsScreen';
 import { NotFoundContent } from '../../src/components/frame/NotFoundContent';
 import {
+  keepPrefs,
   loadFrameSession,
   watchFrameSession,
 } from '../../src/components/frame/AppFrameRouter';
+import { makeSetupRoute, type ScreenPrefsStore } from '../../src/components/more/server';
+import { DEFAULT_SCREEN_PREFS } from '../../src/lib/setup';
 import type { AuthDeps } from '../../src/lib/auth/deps';
 import { setMemorySession } from '../../src/lib/auth/client';
 import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
@@ -456,6 +459,17 @@ function findColours(text: string): string[] {
       }
     }
   }
+  // Quoted names in style objects and attributes, and Tailwind colour classes.
+  const names = NAMED_COLOURS.join('|');
+  const quotedRe = new RegExp(
+    `(?:[cC]olor|background|fill|stroke|[bB]order\\w*|[oO]utline\\w*|[sS]hadow)["']?\\s*[:=][^,;\\n]*?["'\`][^"'\`\\n]*\\b(?:${names})\\b`,
+    'g',
+  );
+  const classRe = new RegExp(`\\b(?:bg|text|border|ring|fill|stroke|outline|from|via|to)-\\[?(?:${names})\\b`, 'g');
+  const plain = text.replace(/var\([^)]*\)/g, '');
+  for (const re of [quotedRe, classRe]) {
+    for (const match of plain.matchAll(re)) hits.push(`named:${match[0].slice(0, 60)}`);
+  }
   return hits;
 }
 
@@ -465,7 +479,7 @@ function colourScopeFiles(): string[] {
     if (resolve(file) === TOKEN_FILE) continue;
     if (/\.(ts|tsx|css)$/.test(file)) files.push(file);
   }
-  files.push(playwrightConfigFile);
+  files.push(playwrightConfigFile, join(webRoot, 'tailwind.config.ts'));
   for (const file of walkFiles(browserDir)) {
     if (/\.(ts|tsx)$/.test(file)) files.push(file);
   }
@@ -514,6 +528,15 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
   assert.ok(findColours('.x { background: rgba(1, 2, 3, 0.4); }').length > 0);
   assert.ok(findColours('.x { border-color: white; }').length > 0);
   assert.deepEqual(findColours('.x { color: var(--fs-ink); white-space: nowrap; }'), []);
+  for (const planted of [
+    "style={{ backgroundColor: 'white' }}",
+    "style={{ color: on ? 'red' : undefined }}",
+    '<path fill="black" />',
+    'className="text-white"',
+  ]) {
+    assert.ok(findColours(planted).length > 0, `caught: ${planted}`);
+  }
+  assert.deepEqual(findColours("style={{ color: 'var(--fs-green)', whiteSpace: 'nowrap' }}"), []);
 
   const files = colourScopeFiles();
   assert.ok(files.length >= 10, 'scanned the app source, docs and browser test');
@@ -874,7 +897,10 @@ test('F65-A7: phone layout under 768px and Back to Command Center only when pair
 // and the memory-session reload.
 // ---------------------------------------------------------------------------
 
-function makeJoinRoute(company: { company_id: string; company_name: string; app_on: boolean }) {
+function makeJoinRoute(
+  company: { company_id: string; company_name: string; app_on: boolean },
+  prefsStore?: ScreenPrefsStore,
+) {
   const store = new MemoryAuthStore();
   store.addCompany(company);
   const verifier: AuthDeps['verifier'] = {
@@ -883,7 +909,7 @@ function makeJoinRoute(company: { company_id: string; company_name: string; app_
         ok: true as const,
         claims: {
           company_id: company.company_id,
-          owner_id: 'owner_demo',
+          owner_id: 'a0000000-0000-4000-8000-000000000001',
           role: 'owner' as const,
           expires_at: '2026-12-23T13:00:00Z',
           app_on: company.app_on,
@@ -907,6 +933,7 @@ function makeJoinRoute(company: { company_id: string; company_name: string; app_
     store,
     issuer,
     verifier,
+    prefsStore,
     appAddress: 'https://app.example.com',
     now: () => Date.parse('2026-12-23T12:00:00Z'),
   };
@@ -914,7 +941,7 @@ function makeJoinRoute(company: { company_id: string; company_name: string; app_
   const cookie = encodeURIComponent(
     Buffer.from(JSON.stringify({ access_token: 'standin-frame-token' }), 'utf8').toString('base64url'),
   );
-  return { route, cookieHeader: `${SESSION_COOKIE}=${cookie}` };
+  return { route, verifier, cookieHeader: `${SESSION_COOKIE}=${cookie}` };
 }
 
 test('F65-A1 join: the real GET /api/session answer drives the switch and the signed-out gate', async () => {
@@ -954,6 +981,55 @@ test('F65-A1 join: the real GET /api/session answer drives the switch and the si
       assert.ok(teamHtml.includes('Not found'));
       assert.ok(!teamHtml.includes(APP_OFF_MESSAGE));
     }
+  }
+});
+
+test('F65-A2 join: inside the frame the menu width and look are saved and come back after a reload', async () => {
+  let row = { ...DEFAULT_SCREEN_PREFS };
+  let readable = true;
+  const prefsStore: ScreenPrefsStore = {
+    async readPrefs() {
+      if (!readable) throw new Error('database unavailable');
+      return row;
+    },
+    async updatePrefs(_session, patch) {
+      row = { ...row, ...patch };
+      return row;
+    },
+  };
+  const { route, verifier } = makeJoinRoute(
+    { ...ON_COMPANY, company_id: '11111111-1111-4111-8111-111111111111' },
+    prefsStore,
+  );
+  const setup = makeSetupRoute(() => ({ verifier, prefsStore, setupSource: null }));
+  const originalFetch = globalThis.fetch;
+  let saved: Promise<Response> | null = null;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(new URL(String(input), 'https://app.example.com'), init);
+    if (new URL(request.url).pathname === SESSION_ROUTE) return route.GET(request);
+    saved = setup.patch(request);
+    return saved;
+  }) as typeof fetch;
+  try {
+    setMemorySession({ token: 'standin-frame-token' });
+    assert.ok(renderFrame({ session: await loadFrameSession(), frame: true }).includes('data-menu-width="rail"'));
+
+    keepPrefs({ look: 'light', menu_width: 'wide' });
+    assert.ok(saved, 'the choice is sent to the server');
+    assert.equal((await (saved as Promise<Response>)).status, 200);
+
+    // A reload starts with nothing but the session.
+    const html = renderFrame({ session: await loadFrameSession(), frame: true });
+    assert.ok(html.includes('data-menu-width="wide"'));
+    assert.ok(html.includes('data-look="light"'));
+
+    readable = false;
+    const without = await loadFrameSession();
+    assert.equal(without?.company?.app_on, true, 'unreadable preferences never cost the session');
+    assert.equal(without?.prefs, undefined);
+  } finally {
+    setMemorySession(null);
+    globalThis.fetch = originalFetch;
   }
 });
 
