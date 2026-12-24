@@ -905,6 +905,9 @@ test('F91-A5: every caller check refuses a missing or invalid session, and only 
     user_id: USER_B,
     role: 'member',
   });
+  // F65-A1: an app that is off gives a page no company to load records for.
+  verifier.tokens.get(TOKEN_A)!.app_on = false;
+  assert.deepEqual(await resolvePageCaller({ headerToken: TOKEN_A, cookieToken: null }, { verifier }), { state: 'unverified' });
   const brokenVerifier: { verify: SessionVerifier['verify'] } = {
     verify: async () => {
       throw new Error('offline');
@@ -946,4 +949,14 @@ test('F91-A5: every caller check refuses a missing or invalid session, and only 
     assert.ok(readFileSync(loadingFile, 'utf8').includes('LoadingCard'));
   }
   assert.ok(existsSync(join(appDir, 'api/setup/route.ts')), 'the setup route exists');
+});
+
+test('F65-A1: the setup route answers not found for a company whose app is off', async () => {
+  const h = makeHarness();
+  h.verifier.tokens.get(TOKEN_A)!.app_on = false;
+  for (const [method, handler, body] of [['GET', h.route.get, undefined], ['PATCH', h.route.patch, '{"look":"light"}']] as const) {
+    const response = await handler(new Request(`${APP}${SETUP_ROUTE}`, { method, headers: header(), body }));
+    assert.equal(response.status, 404, method);
+  }
+  assert.deepEqual(h.source.calls, [], 'no stored record is read');
 });

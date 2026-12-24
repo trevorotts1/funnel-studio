@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 import {
   APP_OFF_MESSAGE,
@@ -28,9 +29,12 @@ import ResultsPage from '../../src/app/results/page';
 import { SettingsScreen } from '../../src/components/more/SettingsScreen';
 import { NotFoundContent } from '../../src/components/frame/NotFoundContent';
 import {
+  keepPrefs,
   loadFrameSession,
   watchFrameSession,
 } from '../../src/components/frame/AppFrameRouter';
+import { makeSetupRoute, type ScreenPrefsStore } from '../../src/components/more/server';
+import { DEFAULT_SCREEN_PREFS } from '../../src/lib/setup';
 import type { AuthDeps } from '../../src/lib/auth/deps';
 import { setMemorySession } from '../../src/lib/auth/client';
 import { SESSION_COOKIE } from '../../src/lib/auth/session-constants';
@@ -433,28 +437,157 @@ test('F65-A2: the setup pill links to the setup screen only when its part is fol
 // F65-A3 — dark default, light chosen, and every colour from the token file.
 // ---------------------------------------------------------------------------
 
-const NAMED_COLOURS = [
-  'white', 'black', 'red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink', 'gray', 'grey',
-  'brown', 'navy', 'teal', 'maroon', 'olive', 'lime', 'aqua', 'fuchsia', 'silver', 'crimson',
-  'gold', 'amber', 'violet', 'indigo', 'cyan', 'magenta', 'beige', 'ivory', 'coral', 'salmon',
-  'tan', 'turquoise', 'lavender', 'plum',
-];
+// Every colour name in CSS (148), and Tailwind's amber.
+const NAMED_COLOURS = `amber
+  aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet
+  brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue
+  darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange
+  darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise
+  darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen
+  fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred
+  indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan
+  lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen
+  lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta
+  maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue
+  mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin
+  navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen
+  paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple
+  red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue
+  slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet
+  wheat white whitesmoke yellow yellowgreen`.split(/\s+/);
 
-function findColours(text: string): string[] {
+// Tailwind's own colour families that are not CSS names.
+const CLASS_COLOURS = [...NAMED_COLOURS, 'slate', 'zinc', 'neutral', 'stone', 'emerald', 'sky', 'rose'];
+// A colour name standing as a whole CSS word: not part of --fs-green, not tan( the function.
+const NAME_RE = new RegExp(`(?<![\\w-])(?:${NAMED_COLOURS.join('|')})(?![\\w-]|\\s*\\()`);
+const HEX_RE = /#[0-9a-fA-F]{3,8}\b/g;
+const FN_RE = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\s*\(/gi;
+// A class name that sets a colour: Tailwind's colour utilities, with or without a shade.
+const CLASS_RE = new RegExp(
+  `\\b(?:bg|text|border(?:-[xytrblse])?|outline|ring(?:-offset)?|divide|shadow|decoration|accent|caret|fill|stroke|from|via|to|placeholder)-\\[?(?:${CLASS_COLOURS.join('|')})\\b`,
+  'g',
+);
+// A class with its value written out in brackets: shadow-[0_0_0_1px_red], or a whole property,
+// [box-shadow:0_0_1px_red]. There '_' is Tailwind's space.
+const BRACKET_RE = /(?:-|(?=\[[a-zA-Z-]+:))\[([^\]\s"'`]*)\]/g;
+// A name that makes its value a style, not a tone: color, backgroundColor, border, box-shadow, fill, stroke,
+// textDecoration, textEmphasis, caret, accent, columnRule, and any custom property (--fs-accent).
+const STYLE_NAME_RE = /colou?r|background|border|outline|shadow|fill|stroke|decoration|emphasis|caret|accent|rule|--/i;
+// The browser's own system colours (CSS Color 4, the retired ones too). Many are everyday words (Menu, Field,
+// Window), so one counts only as a whole word in the value of a style property, never before '.', '(' or '?'.
+const SYSTEM_COLOURS = `AccentColor AccentColorText ActiveText ButtonBorder ButtonFace ButtonText Canvas CanvasText
+  Field FieldText GrayText Highlight HighlightText LinkText Mark MarkText SelectedItem SelectedItemText VisitedText
+  ActiveBorder ActiveCaption AppWorkspace Background ButtonHighlight ButtonShadow CaptionText InactiveBorder
+  InactiveCaption InactiveCaptionText InfoBackground InfoText Menu MenuText Scrollbar ThreeDDarkShadow ThreeDFace
+  ThreeDHighlight ThreeDLightShadow ThreeDShadow Window WindowFrame WindowText`.split(/\s+/);
+const SYSTEM_RE = new RegExp(
+  `(?:${STYLE_NAME_RE.source})[\\w-]*["']?\\s*[:=]\\s*["'\`]?[^;{}"'\`\\n]*(?<![\\w-])(?:${SYSTEM_COLOURS.join('|')})(?![\\w-]|\\s*[.(?])`,
+  'gi',
+);
+// 'property: value' wherever it is written: a stylesheet, a style attribute, cssText, CSS kept in a string.
+// Any property counts, custom ones too. A selector (a:hover {) is not one: its 'value' ends at a brace.
+const DECL_RE = /(?:^|[;{}"'\n])\s*(--[\w-]+|[a-zA-Z-]+)\s*:\s*([^;{}"'<>]*)(?=[;}"'<>]|$)/g;
+// Every keyword the CSS grammar lets stand beside a colour in one value: border, outline and column-rule;
+// text-decoration and text-emphasis; shadows; the background shorthand; caret; and the wide keywords.
+const BESIDE_A_COLOUR = new Set(
+  `thin medium thick none hidden dotted dashed solid double groove ridge inset outset
+  underline overline line-through blink wavy auto from-font filled open dot circle double-circle triangle sesame
+  repeat repeat-x repeat-y no-repeat space round scroll fixed local left right top bottom center cover contain
+  border-box padding-box content-box text bar block underscore transparent currentcolor
+  inherit initial unset revert revert-layer !important`.split(/\s+/),
+);
+
+// Is there a colour name in this CSS value? In a stylesheet every value is CSS, so any name counts (strict).
+// A string in code may be words a person reads instead, so there the name counts when it sits inside a
+// function (a gradient, drop-shadow) or when the whole string reads as one CSS value.
+function colourIn(value: string, strict: boolean): boolean {
+  const lower = value.toLowerCase().replace(/url\([^)]*\)/g, '0');
+  if (!NAME_RE.test(lower)) return false;
+  if (strict) return true;
+  let outer = lower;
+  let inner = '';
+  for (let before = ''; before !== outer; ) {
+    before = outer;
+    outer = outer.replace(/[\w-]+\(([^()]*)\)/g, (_call, args: string) => {
+      inner += ` ${args}`;
+      return '0';
+    });
+  }
+  if (NAME_RE.test(inner)) return true;
+  return outer
+    .split(/[\s,/]+/)
+    .filter(Boolean)
+    .every((word) => NAME_RE.test(word) || BESIDE_A_COLOUR.has(word) || /^[-+.\d][\w.%-]*$/.test(word));
+}
+
+type ColourKind = 'tsx' | 'ts' | 'css' | 'text';
+
+function colourKind(file: string): ColourKind {
+  return file.endsWith('.tsx') ? 'tsx' : file.endsWith('.ts') ? 'ts' : file.endsWith('.css') ? 'css' : 'text';
+}
+
+// One rule, not a list of property names: hex, colour functions and colour classes anywhere in the file, and
+// a colour name in every value. The values are every declaration of a stylesheet, and every string of code
+// (read from the parsed file, so comments, identifiers, types and the words between tags are never values).
+function findColours(text: string, kind: ColourKind): string[] {
   const hits: string[] = [];
-  const hexRe = /#[0-9a-fA-F]{3,8}\b/g;
-  const fnRe = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\s*\(/g;
-  for (const match of text.matchAll(hexRe)) hits.push(`hex:${match[0]}`);
-  for (const match of text.matchAll(fnRe)) hits.push(`fn:${match[0]}`);
-  const declRe =
-    /(?:background(?:-color)?|color|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|fill|stroke|box-shadow|text-shadow)\s*:\s*([^;{}"'`]+)/g;
-  for (const match of text.matchAll(declRe)) {
-    const value = match[1].toLowerCase().replace(/var\([^)]*\)/g, '');
-    for (const colour of NAMED_COLOURS) {
-      if (new RegExp(`\\b${colour}\\b`).test(value)) {
-        hits.push(`named:${colour} in ${match[0].trim().slice(0, 60)}`);
-      }
+  for (const match of text.matchAll(HEX_RE)) hits.push(`hex:${match[0]}`);
+  for (const match of text.matchAll(FN_RE)) hits.push(`fn:${match[0]}`);
+  for (const match of text.matchAll(SYSTEM_RE)) hits.push(`system:${match[0].slice(0, 60)}`);
+  for (const match of text.matchAll(CLASS_RE)) hits.push(`class:${match[0]}`);
+  for (const match of text.matchAll(BRACKET_RE)) {
+    if (colourIn(match[1].replace(/_/g, ' '), true)) hits.push(`class:${match[0]}`);
+  }
+  const declared = (source: string, strict: boolean): void => {
+    for (const match of source.matchAll(DECL_RE)) {
+      if (colourIn(match[2], strict)) hits.push(`named:${match[0].trim().slice(0, 60)}`);
     }
+  };
+  // 'green' and 'amber' alone are Tag tone words, and only where a tone is being named: never as the value
+  // of a style property.
+  const quoted = (value: string, tone: boolean): void => {
+    declared(value, false);
+    if (tone && /^(?:green|amber)$/.test(value)) return;
+    if (colourIn(value, false)) hits.push(`named:${value.slice(0, 60)}`);
+  };
+  if (kind === 'css') {
+    declared(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(["'])(?:\\.|(?!\1).)*\1/g, '0'), true);
+  } else if (kind === 'text') {
+    declared(text, false);
+    const styleBefore = new RegExp(`(?:${STYLE_NAME_RE.source})[\\w-]*["']?\\s*[:=]\\s*$`, 'i');
+    for (const match of text.matchAll(/(["'`])([^"'`\n]*)\1/g)) {
+      quoted(match[2], !styleBefore.test(text.slice(Math.max(0, match.index - 60), match.index)));
+    }
+  } else {
+    const source = ts.createSourceFile(
+      `x.${kind}`,
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+      kind === 'tsx' ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+    // A tone starts at an attribute or a variable named for it, and reaches a string only through a choice
+    // (a ? b : c), brackets, 'as', or an object's entries whose own names are not style properties.
+    const carriesTone = (node: ts.Node): boolean =>
+      ts.isStringLiteralLike(node) ||
+      ts.isConditionalExpression(node) ||
+      ts.isParenthesizedExpression(node) ||
+      ts.isJsxExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isObjectLiteralExpression(node) ||
+      (ts.isPropertyAssignment(node) && !STYLE_NAME_RE.test(node.name.getText(source)));
+    const visit = (node: ts.Node, inTone: boolean): void => {
+      if (ts.isLiteralTypeNode(node)) return;
+      const named = ts.isJsxAttribute(node) || ts.isVariableDeclaration(node) ? node.name.getText(source) : '';
+      const tone = /tone/i.test(named) ? !STYLE_NAME_RE.test(named) : inTone && carriesTone(node);
+      if (ts.isStringLiteralLike(node)) quoted(node.text, tone);
+      else if (ts.isTemplateExpression(node)) {
+        quoted(node.head.text + node.templateSpans.map((span) => `0${span.literal.text}`).join(''), tone);
+      }
+      ts.forEachChild(node, (child) => visit(child, tone));
+    };
+    visit(source, false);
   }
   return hits;
 }
@@ -465,7 +598,7 @@ function colourScopeFiles(): string[] {
     if (resolve(file) === TOKEN_FILE) continue;
     if (/\.(ts|tsx|css)$/.test(file)) files.push(file);
   }
-  files.push(playwrightConfigFile);
+  files.push(playwrightConfigFile, join(webRoot, 'tailwind.config.ts'));
   for (const file of walkFiles(browserDir)) {
     if (/\.(ts|tsx)$/.test(file)) files.push(file);
   }
@@ -482,7 +615,7 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
   assert.equal(prefsFromScreenPrefs({ look: 'light' }).look, 'light');
 
   const tokenSource = readFileSync(TOKEN_FILE, 'utf8');
-  assert.ok(findColours(tokenSource).length > 0, 'the token file is where the colours live');
+  assert.ok(findColours(tokenSource, 'ts').length > 0, 'the token file is where the colours live');
   assert.ok(TOKEN_CSS.includes(`--fs-bg: ${COLOURS.dark.bg}`));
   assert.ok(TOKEN_CSS.includes(`--fs-bg: ${COLOURS.light.bg}`));
   assert.ok(TOKEN_CSS.includes(`--fs-accent: ${COLOURS.dark.accent}`));
@@ -509,18 +642,147 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
   assert.match(darkChoice, /checked=""[^>]*value="dark"|value="dark"[^>]*checked/);
   assert.ok(darkChoice.includes('Dark') && darkChoice.includes('Light'));
 
-  // The colour check, with a self-check that it catches planted colours.
-  assert.ok(findColours('const bad = "#123456";').length > 0);
-  assert.ok(findColours('.x { background: rgba(1, 2, 3, 0.4); }').length > 0);
-  assert.ok(findColours('.x { border-color: white; }').length > 0);
-  assert.deepEqual(findColours('.x { color: var(--fs-ink); white-space: nowrap; }'), []);
+  // The colour check, with a self-check that it catches planted colours of every kind.
+  assert.equal(NAMED_COLOURS.length, 149, 'the 148 CSS names and amber');
+  const caught: Array<[ColourKind, string]> = [
+    // each written form, in a stylesheet and in code
+    ['css', '.x { color: #123456; }'],
+    ['css', '.x { background: rgba(1, 2, 3, 0.4); }'],
+    ['css', '.x { color: hsl(0 100% 50%); }'],
+    ['css', '.x { color: hwb(0 0% 0%); }'],
+    ['css', '.x { color: lab(50% 40 59); }'],
+    ['css', '.x { color: lch(50% 70 30); }'],
+    ['css', '.x { color: oklab(0.6 0.1 0.1); }'],
+    ['css', '.x { color: oklch(0.6 0.2 30); }'],
+    ['css', '.x { color: color(display-p3 1 0 0); }'],
+    ['ts', 'const bad = "#123456";'],
+    ['ts', "const bad = 'oklch(0.6 0.2 30)';"],
+    ['ts', "const bad = 'color(display-p3 1 0 0)';"],
+    // 1) any property in a stylesheet, custom properties included
+    ['css', '.x { border-color: white; }'],
+    ['css', '.x { color: darkred; }'],
+    ['css', '.x { background: whitesmoke; }'],
+    ['css', '.x { background-image: linear-gradient(to right,\n  red, blue); }'],
+    ['css', '.p{--x: darkred;}'],
+    ['css', ':root { --fs-accent: white }'],
+    ['css', '.x { text-decoration: underline darkred; }'],
+    ['css', '.x { filter: drop-shadow(0 0 2px darkred); }'],
+    ['css', '.x { scrollbar-color: Red transparent; }'],
+    ['css', '.x { some-new-property: 2px tomato; }'],
+    ['css', '.x { color: var(--fs-ink, red); }'],
+    // 2) any style value in code, on its own or inside a longer value
+    ['tsx', "const a = <b style={{ backgroundColor: 'white' }} />;"],
+    ['tsx', "const a = <b style={{ color: on ? 'red' : undefined }} />;"],
+    ['tsx', '<path fill="black" />'],
+    ['tsx', "const a = <b style={{ color: 'lightgray' }} />;"],
+    ['tsx', "const a = <b style={{ color: 'green' }} />;"],
+    ['ts', "const ink = 'rebeccapurple';"],
+    ['ts', "const ink = 'White';"],
+    ['ts', "const EDGE = '1px solid darkred';"],
+    ['tsx', "const a = <b style={{ textDecoration: 'underline darkred' }} />;"],
+    ['tsx', "const a = <b style={{ filter: 'drop-shadow(0 0 2px darkred)' }} />;"],
+    ['tsx', "const a = <b style={{ backgroundImage: 'linear-gradient(white, black)' }} />;"],
+    ['tsx', "const a = <b style={{ background: 'white no-repeat' }} />;"],
+    ['tsx', "const a = <b style={{ boxShadow: 'inset 0 0 0 1px red, 0 2px 4px blue' }} />;"],
+    ['tsx', "const a = <b style={{ ['--fs-accent' as string]: 'white' }} />;"],
+    ['ts', 'const edge = `1px solid ${on ? "red" : "blue"}`;'],
+    ['ts', 'const edge = `${width}px dashed red`;'],
+    ['ts', "node.style.cssText = 'padding:0;--x: darkred';"],
+    ['ts', "node.style.setProperty('--fs-accent', 'white');"],
+    ['ts', 'const css = `.p{--x: darkred;}\n.q{text-decoration:underline darkred}`;'],
+    ['ts', 'const html = \'<p style="color: red">x</p>\';'],
+    // 3) any class name that sets a colour
+    ['tsx', '<p className="text-white" />'],
+    ['tsx', '<p className="p-2 hover:bg-red-500" />'],
+    ['tsx', '<p className="border-b-slate-200 to-black/50" />'],
+    ['ts', "const cls = cx('fs-tag', on && 'ring-emerald-400');"],
+    ['css', '.x { @apply decoration-sky-500; }'],
+    // the documentation is held to the same forms
+    ['text', 'Use `color: red;` here.'],
+    ['text', "Set it to 'white'."],
+    // capitals: CSS reads property names, colour names and functions in any letter case
+    ['css', '.p{COLOR: red}'],
+    ['css', '.p{Background: navy}'],
+    ['css', '.p{Border-Color: NAVY}'],
+    ['css', '.p{color: RGB(1 2 3)}'],
+    ['css', '.p{color: Hsl(0 100% 50%)}'],
+    ['ts', "const bad = 'RGB(1 2 3)';"],
+    ['ts', "const bad = 'Hsl(0 100% 50%)';"],
+    ['ts', "node.style.cssText = 'COLOR: red';"],
+    ['ts', 'const html = \'<p style="Background: navy">x</p>\';'],
+    ['text', 'Use `COLOR: red;` here.'],
+    // brackets in a class: '_' is a space there
+    ['tsx', '<p className="shadow-[0_0_0_1px_red]" />'],
+    ['tsx', '<p className="border-[1px_solid_red]" />'],
+    ['tsx', '<p className="p-2 hover:drop-shadow-[0_0_2px_red]" />'],
+    ['tsx', '<p className="shadow-[0_0_0_1px_Navy]" />'],
+    ['ts', "const cls = cx('fs-tag', on && 'shadow-[inset_0_0_0_1px_green]');"],
+    ['css', '.x { @apply border-[1px_solid_red]; }'],
+    // a whole property in brackets, with no '-' before it
+    ['tsx', '<p className="[box-shadow:0_0_1px_red]" />'],
+    ['tsx', '<p className="[border:1px_solid_red]" />'],
+    ['tsx', '<p className="p-1 [text-shadow:0_0_1px_navy]" />'],
+    // 'green' and 'amber' as the value of a style property, whatever the variable is called
+    ['ts', "export const toneStyle = { color: 'green' };"],
+    ['ts', "const TONE_STYLES = { ready: { backgroundColor: 'amber' } };"],
+    ['ts', "const toneColor = 'green';"],
+    ['tsx', 'const toneMark = <path fill="green" />;'],
+    ['tsx', "const toneBox = <b style={{ borderColor: on ? 'amber' : undefined }} />;"],
+    ['ts', "const toneFor = (node: HTMLElement): void => { node.style.color = 'green'; };"],
+    ['text', "Set `color: 'green'` on it."],
+    ['ts', "export const toneStyle = { '--fs-accent': 'green' };"],
+    ['ts', "export const toneStyle = { textDecoration: 'green' };"],
+    ['ts', "export const toneStyle = { caret: 'amber' };"],
+    ['ts', "export const toneStyle = { columnRule: 'green' };"],
+    ['ts', "export const toneStyle = { textEmphasis: 'amber' };"],
+    ['ts', "export const toneStyle = { accent: 'green' };"],
+    // the browser's own system colours
+    ['ts', 'n.style.cssText = "background-color:Canvas;color:CanvasText;";'],
+    ['css', '.p { background: ButtonFace; }'],
+    ['css', '.p { BORDER: 1px solid graytext; }'],
+    ['ts', "export const boxStyle = { backgroundColor: 'Canvas' };"],
+    ['tsx', 'const mark = <path fill="LinkText" />;'],
+    ['text', 'Use `color: CanvasText` there.'],
+  ];
+  for (const [kind, planted] of caught) {
+    assert.ok(findColours(planted, kind).length > 0, `caught in ${kind}: ${planted}`);
+  }
+  // Words a person reads, comments, identifiers and token names are not colours.
+  const clean: Array<[ColourKind, string]> = [
+    ['css', '.x { color: var(--fs-ink); white-space: nowrap; }'],
+    ['css', '/* grey outline panels, white text */\n.fs-tag-green:not(.red) { color: var(--fs-green); }'],
+    ['css', '.x::after { content: "red"; width: calc(1px * tan(45deg)); }'],
+    ['tsx', "const a = <b style={{ color: 'var(--fs-green)', whiteSpace: 'nowrap' }} />;"],
+    ['tsx', '<Tag tone={on ? "green" : "amber"}>Red items are late</Tag>'],
+    ['ts', "const STATE_TONE = { ready: 'green', late: 'amber' } as const;"],
+    ['ts', "type TagTone = 'neutral' | 'green' | 'red';"],
+    ['ts', "// white on black\nconst white = 1;\nfunction red(): void {}"],
+    ['ts', "const label = 'Mark the red ones';"],
+    ['ts', "const label = 'Brand colour: gold';"],
+    ['ts', "const label = 'red flag';"],
+    ['text', "BlackCEO's green is the app's one accent beside gold."],
+    ['css', '.X { COLOR: VAR(--fs-ink); White-Space: NOWRAP; }'],
+    ['ts', "const label = 'Note: Red items are late';"],
+    ['tsx', '<p className="shadow-[0_0_0_1px_var(--fs-green)] grid-cols-[auto_1fr] text-[color:var(--fs-ink)]" />'],
+    ['tsx', '<Tag tone="green">Ready</Tag>'],
+    ['tsx', "<Tag tone={state === 'linked' ? 'green' : state === 'late' ? ('amber' as const) : 'neutral'}>x</Tag>"],
+    ['ts', "const TONE_BY_STATE = { ready: 'green', late: { soon: 'amber' } } satisfies Tones;"],
+    ['text', 'Pass tone="green" to the Tag for a ready row.'],
+    ['tsx', '<p className="[box-shadow:0_0_1px_var(--fs-green)] [grid-template-columns:auto_1fr]" />'],
+    ['css', '.x { background: var(--fs-canvas); border-color: var(--fs-field-line); }'],
+    ['tsx', "const a = <b style={{ background: highlight ? 'var(--fs-panel)' : undefined, color: field.ink }} />;"],
+    ['ts', "const label = 'Menu';\nconst canvas = document.createElement('canvas');"],
+  ];
+  for (const [kind, planted] of clean) {
+    assert.deepEqual(findColours(planted, kind), [], `not a colour in ${kind}: ${planted}`);
+  }
 
   const files = colourScopeFiles();
   assert.ok(files.length >= 10, 'scanned the app source, docs and browser test');
   const hits: string[] = [];
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
-    for (const hit of findColours(text)) hits.push(`${relative(repoRoot, file)}: ${hit}`);
+    for (const hit of findColours(text, colourKind(file))) hits.push(`${relative(repoRoot, file)}: ${hit}`);
   }
   assert.deepEqual(hits, [], `colours written outside the token file: ${hits.join('; ')}`);
 });
@@ -874,7 +1136,10 @@ test('F65-A7: phone layout under 768px and Back to Command Center only when pair
 // and the memory-session reload.
 // ---------------------------------------------------------------------------
 
-function makeJoinRoute(company: { company_id: string; company_name: string; app_on: boolean }) {
+function makeJoinRoute(
+  company: { company_id: string; company_name: string; app_on: boolean },
+  prefsStore?: ScreenPrefsStore,
+) {
   const store = new MemoryAuthStore();
   store.addCompany(company);
   const verifier: AuthDeps['verifier'] = {
@@ -883,7 +1148,7 @@ function makeJoinRoute(company: { company_id: string; company_name: string; app_
         ok: true as const,
         claims: {
           company_id: company.company_id,
-          owner_id: 'owner_demo',
+          owner_id: 'a0000000-0000-4000-8000-000000000001',
           role: 'owner' as const,
           expires_at: '2026-12-23T13:00:00Z',
           app_on: company.app_on,
@@ -907,6 +1172,7 @@ function makeJoinRoute(company: { company_id: string; company_name: string; app_
     store,
     issuer,
     verifier,
+    prefsStore,
     appAddress: 'https://app.example.com',
     now: () => Date.parse('2026-12-23T12:00:00Z'),
   };
@@ -914,7 +1180,7 @@ function makeJoinRoute(company: { company_id: string; company_name: string; app_
   const cookie = encodeURIComponent(
     Buffer.from(JSON.stringify({ access_token: 'standin-frame-token' }), 'utf8').toString('base64url'),
   );
-  return { route, cookieHeader: `${SESSION_COOKIE}=${cookie}` };
+  return { route, verifier, cookieHeader: `${SESSION_COOKIE}=${cookie}` };
 }
 
 test('F65-A1 join: the real GET /api/session answer drives the switch and the signed-out gate', async () => {
@@ -954,6 +1220,55 @@ test('F65-A1 join: the real GET /api/session answer drives the switch and the si
       assert.ok(teamHtml.includes('Not found'));
       assert.ok(!teamHtml.includes(APP_OFF_MESSAGE));
     }
+  }
+});
+
+test('F65-A2 join: inside the frame the menu width and look are saved and come back after a reload', async () => {
+  let row = { ...DEFAULT_SCREEN_PREFS };
+  let readable = true;
+  const prefsStore: ScreenPrefsStore = {
+    async readPrefs() {
+      if (!readable) throw new Error('database unavailable');
+      return row;
+    },
+    async updatePrefs(_session, patch) {
+      row = { ...row, ...patch };
+      return row;
+    },
+  };
+  const { route, verifier } = makeJoinRoute(
+    { ...ON_COMPANY, company_id: '11111111-1111-4111-8111-111111111111' },
+    prefsStore,
+  );
+  const setup = makeSetupRoute(() => ({ verifier, prefsStore, setupSource: null }));
+  const originalFetch = globalThis.fetch;
+  let saved: Promise<Response> | null = null;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(new URL(String(input), 'https://app.example.com'), init);
+    if (new URL(request.url).pathname === SESSION_ROUTE) return route.GET(request);
+    saved = setup.patch(request);
+    return saved;
+  }) as typeof fetch;
+  try {
+    setMemorySession({ token: 'standin-frame-token' });
+    assert.ok(renderFrame({ session: await loadFrameSession(), frame: true }).includes('data-menu-width="rail"'));
+
+    keepPrefs({ look: 'light', menu_width: 'wide' });
+    assert.ok(saved, 'the choice is sent to the server');
+    assert.equal((await (saved as Promise<Response>)).status, 200);
+
+    // A reload starts with nothing but the session.
+    const html = renderFrame({ session: await loadFrameSession(), frame: true });
+    assert.ok(html.includes('data-menu-width="wide"'));
+    assert.ok(html.includes('data-look="light"'));
+
+    readable = false;
+    const without = await loadFrameSession();
+    assert.equal(without?.company?.app_on, true, 'unreadable preferences never cost the session');
+    assert.equal(without?.prefs, undefined);
+  } finally {
+    setMemorySession(null);
+    globalThis.fetch = originalFetch;
   }
 });
 

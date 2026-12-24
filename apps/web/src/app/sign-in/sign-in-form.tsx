@@ -70,7 +70,7 @@ export function SecondStepForm({
               width: '100%',
               maxWidth: 220,
               // Phone cameras need a light edge around the picture in the dark look too.
-              backgroundColor: 'white',
+              backgroundColor: 'var(--fs-paper)',
               padding: 'var(--fs-space-sm)',
             }}
           />

@@ -446,7 +446,8 @@ export type PageCaller =
 
 // A page needs a session token. With the auth settings present, the token is
 // verified and an invalid one is refused; with no auth settings (a stand-in
-// draw) the page draws its empty state and loads no records.
+// draw) the page draws its empty state and loads no records. A company whose
+// app is off loads no records either; AppFrame draws "Not found" around it.
 export async function resolvePageCaller(
   tokens: { headerToken: string | null; cookieToken: string | null },
   deps: { verifier: SessionVerifier } | null,
