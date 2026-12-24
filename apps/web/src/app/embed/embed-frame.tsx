@@ -20,6 +20,9 @@ import type { Session } from '../../lib/auth/session';
 // touches no page storage, and asks Command Center for a fresh pass before
 // the session runs out.
 
+// Page memory, like the session: a menu click mounts this frame again.
+let sessionEndsMs = 0;
+
 type Status = 'waiting' | 'trading' | 'signed_in' | 'expired' | 'failed';
 
 const titleStyle: CSSProperties = {
@@ -33,7 +36,6 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
   const [message, setMessage] = useState(
     remembered ? 'You are signed in.' : 'Waiting for Command Center to send the sign-in pass.',
   );
-  const sessionRef = useRef<Session | null>(null);
   const parentOriginRef = useRef<string | null>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const expiryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -55,8 +57,24 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
   const trade = useCallback(
     async (pass: unknown, senderOrigin: string) => {
       parentOriginRef.current = senderOrigin;
-      setStatus('trading');
-      setMessage('Signing you in.');
+      // A fresh pass while signed in must not take the open screen away.
+      if (!getMemorySession()) {
+        setStatus('trading');
+        setMessage('Signing you in.');
+      }
+      const refuse = (words: string) => {
+        if (getMemorySession()) {
+          if (Date.now() < sessionEndsMs) {
+            // Still signed in: keep the open screen and ask again.
+            if (refreshTimer.current) clearTimeout(refreshTimer.current);
+            refreshTimer.current = setTimeout(askForFreshPass, 30_000);
+            return;
+          }
+          setMemorySession(null);
+        }
+        setStatus('failed');
+        setMessage(words);
+      };
       try {
         const response = await fetch('/api/session', {
           method: 'POST',
@@ -71,12 +89,11 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
           message?: string;
         } | null;
         if (!response.ok || !data?.ok || !data.session) {
-          setStatus('failed');
-          setMessage(data?.message ?? 'The sign-in pass was refused.');
+          refuse(data?.message ?? 'The sign-in pass was refused.');
           return;
         }
         const session = data.session;
-        sessionRef.current = session;
+        sessionEndsMs = Date.parse(session.expires_at);
         setMemorySession(session);
         clearTimers();
         // Confirm the session rides on a request as a header (never a cookie).
@@ -92,17 +109,17 @@ export function EmbedFrame({ children }: { children?: ReactNode }) {
         const nowMs = Date.now();
         const refreshIn = msUntilFreshPass(session, nowMs);
         refreshTimer.current = setTimeout(() => askForFreshPass(), Math.max(0, refreshIn) + 50);
-        const expiresIn = Math.max(0, Date.parse(session.expires_at) - nowMs);
+        const expiresIn = Math.max(0, sessionEndsMs - nowMs);
         expiryTimer.current = setTimeout(() => {
-          sessionRef.current = null;
+          // A newer session may already be in use: this timer ends only its own.
+          if (getMemorySession()?.token !== session.token) return;
           setMemorySession(null);
           setStatus('expired');
           setMessage('Your session has ended. Reopen Funnel Studio from Command Center.');
           askForFreshPass();
         }, expiresIn + 50);
       } catch {
-        setStatus('failed');
-        setMessage('Funnel Studio cannot be reached right now.');
+        refuse('Funnel Studio cannot be reached right now.');
       }
     },
     [askForFreshPass, clearTimers],
