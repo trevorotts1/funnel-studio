@@ -165,21 +165,13 @@ Feel: no machine test; Trevor's look is the judge.
 
 ## S8 — Results (F88, F89)
 
-**State in this build branch:** the Results page and the Add tile window are
-**not built in this build branch at this revision**: F88 passed its own check
-on branch `F88-1` and its part line (`screen:results`, `/results`) has not yet
-been folded into `ufa-app/build`. The menu entry Results is therefore greyed
-with "coming in this build". F89's Add tile window is present in the source
-and waits for the host that F88 supplies. Every part below is listed so no seen
-part is missing.
-
 | Part | Built? | Mark | Piece | Notes |
 | --- | --- | --- | --- | --- |
-| Top row: title, dashboard drop-down, Arrange/Edit; Filter, 1 day/7 days/30 days switch, Dates/Custom | Built on `F88-1`, not folded here | as shown on the call | F88 | Ours uses "Arrange" for Edit; every period and filter change re-asks F71 for every tile together. |
-| Seven starting tiles: visitors, sign-ups, sign-up rate; top funnels, top sources, top ad networks; wide trend by day | Built on `F88-1`, not folded here | as shown on the call | F88 | On the call every tile was empty; the numbers and their source and reconciliation time are our design from F71. |
-| Arrange: dotted grid, drag and resize, tile menu (Change what it shows, Remove), bottom bar Add tile, reset, "Not saved yet", Cancel, Save | Built on `F88-1`, not folded here | as shown on the call | F88 | Tile menu is our design; nothing is saved until Save; Cancel restores exactly. |
-| "Add tile" window: pick from catalogue or ask in words; preview with F71's real numbers; Add places it in Arrange | Built (F89), host not folded | our design | F89 | A tile made by asking was CLAIMED on the call, not shown. |
-| Phone: tiles stack; Arrange offers move up and move down | Built on `F88-1`, not folded here | our design | F88 | Not seen on the call. |
+| Top row: title, dashboard drop-down, Arrange/Edit; Filter, 1 day/7 days/30 days switch, Dates/Custom | Built | as shown on the call | F88 | Ours uses "Arrange" for Edit; every period and filter change re-asks F71 for every tile together. |
+| Seven starting tiles: visitors, sign-ups, sign-up rate; top funnels, top sources, top ad networks; wide trend by day | Built | as shown on the call | F88 | On the call every tile was empty; the numbers and their source and reconciliation time are our design from F71. |
+| Arrange: dotted grid, drag and resize, tile menu (Change what it shows, Remove), bottom bar Add tile, reset, "Not saved yet", Cancel, Save | Built | as shown on the call | F88 | Tile menu is our design; nothing is saved until Save; Cancel restores exactly. |
+| "Add tile" window: pick from catalogue or ask in words; preview with F71's real numbers; Add places it in Arrange | Built | our design | F89 | A tile made by asking was CLAIMED on the call, not shown. |
+| Phone: tiles stack; Arrange offers move up and move down | Built | our design | F88 | Not seen on the call. |
 
 Feel: no machine test; Trevor's look is the judge.
 
@@ -243,14 +235,13 @@ Feel: no machine test; Trevor's look is the judge.
   note, Company rules, Add tile, Frame, Last step, New step, Open.
 - **Seen part not built:** only the table's copy and download buttons (S4
   above), with its written reason. Every other part seen in the 57-row
-  inventory is built or is noted here as not folded into this branch (S8
-  Results, and the board strip below).
+  inventory is built.
 
 ## Other parts built for the app (not one of S0 to S11)
 
 | Part | Built? | Mark | Piece | Notes |
 | --- | --- | --- | --- | --- |
-| Board strip on a campaign (stages and states from the same events as the board; Open on the board) | Built on branch `F113-1`, not yet folded into this build branch | our design | F113 | The cloud board strip; not a screen of the call. |
+| Board strip on a campaign (stages and states from the same events as the board; Open on the board) | Built | our design | F113 | The cloud board strip; not a screen of the call. |
 | Connections window | Built | our design | F112 | Hosted through the Brain slot when folded in. |
 | Private preview route, locked frame, 60-second file links | Built | our design | F108, F80 | A private preview for the signed-in owner only; never a visitor page. |
 | Sign-in page, framed entry, direct email code | Built | our design | F96 | The app's own address and the frame in Command Center. |
