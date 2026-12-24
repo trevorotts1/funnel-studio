@@ -253,7 +253,7 @@ open-link trade's 303.
 | `door_move_file_malformed` | 400 | a campaign record in the move file has no valid `run_id` |
 | `door_link_unknown`, `door_link_used`, `door_link_expired` | 401 | the open link is unknown, used before, or older than ten minutes |
 | `door_link_refused` | 403 | the owner's session could not be built |
-| `door_unavailable` | 503 / 500 | settings (including `UFA_OWNER_LINK_SECRET` for `owner_link`) or the session issuer are absent, or the app could not answer |
+| `door_unavailable` | 503 / 500 | settings (including `UFA_OWNER_LINK_SECRET` for `owner_link`) or the session issuer are absent, the engine's tables are not ready yet (the message says so), or the app could not answer |
 
 ## Rate limit: 20 calls a minute per server copy
 

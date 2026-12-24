@@ -15,6 +15,7 @@ import { appBasePath } from './auth/session-route';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
+import { callEngine } from './engine';
 import { ENGINE_SCHEMA } from './engine-store';
 
 // F97 — the secure interface (doors), Design 7, C05.
@@ -48,6 +49,10 @@ export const KEEPER_STOPPED_WORDS =
   'The keeper is stopped right now. Your work is queued and will start when the keeper runs again.';
 export const SLOW_DOWN_WORDS =
   'Slow down: too many calls from this door this minute. Nothing was lost; try again shortly.';
+
+export const RECORDS_NOT_READY_WORDS = 'The app is getting its records ready. Try again in a minute.';
+export const ENGINE_NOT_ANSWERING_WORDS =
+  "The app's engine is not answering, so its records are not ready. Support must check the engine first.";
 
 export const DOOR_CALLS = INTERFACE_CALLS;
 export type DoorCallName = (typeof INTERFACE_CALLS)[number];
@@ -584,8 +589,35 @@ function isUniqueViolation(error: DbError): boolean {
   return error?.code === '23505' || /duplicate key/i.test(error?.message ?? '');
 }
 
+// PGRST205: Supabase's data interface does not know the table. 42P01: PostgreSQL does not have it.
+function isMissingTable(error: DbError): boolean {
+  return error?.code === 'PGRST205' || error?.code === '42P01';
+}
+
+// The engine's tables are not there yet; the message is for the person who made the call.
+class RecordsNotReady extends Error {}
+
 export class SupabaseDoorStore implements DoorStore {
-  constructor(private readonly client: SupabaseClient) {}
+  constructor(
+    private readonly client: SupabaseClient,
+    private readonly openEngineStore: (companyId: string) => Promise<unknown> = (companyId) =>
+      callEngine('records', { company_id: companyId, kinds: ['campaign'] }),
+  ) {}
+
+  // No migration makes the engine's tables: the engine does, the first time it opens its store. On a
+  // new database a company is moved in before that, so a missing table opens the store and reads again.
+  private async readEngineTable<T extends { error: DbError }>(companyId: string, read: () => PromiseLike<T>): Promise<T> {
+    const first = await read();
+    if (!isMissingTable(first.error)) return first;
+    try {
+      await this.openEngineStore(companyId);
+    } catch {
+      throw new RecordsNotReady(ENGINE_NOT_ANSWERING_WORDS);
+    }
+    const second = await read();
+    if (isMissingTable(second.error)) throw new RecordsNotReady(RECORDS_NOT_READY_WORDS);
+    return second;
+  }
 
   async getChat(companyId: string, chatId: string): Promise<DoorChat | null> {
     const { data, error } = await this.client
@@ -755,11 +787,11 @@ export class SupabaseDoorStore implements DoorStore {
   }
 
   async listEvents(companyId: string): Promise<DoorEvent[]> {
-    const { data, error } = await this.client
+    const { data, error } = await this.readEngineTable(companyId, () => this.client
       .schema(ENGINE_SCHEMA).from('events')
       .select('client_id, event_id, run_id, seq, text')
       .eq('client_id', companyId)
-      .order('seq', { ascending: true });
+      .order('seq', { ascending: true }));
     if (error) throw new Error('events could not be read');
     return ((data ?? []) as Record<string, unknown>[]).map((row) => {
       if (String(row.client_id) !== companyId) throw new Error('event belongs to another company');
@@ -870,13 +902,13 @@ export class SupabaseDoorStore implements DoorStore {
   }
 
   private async storeCampaigns(companyId: string, file: MoveFile, nowIso: string): Promise<void> {
-    const { data: top, error: topError } = await this.client
+    const { data: top, error: topError } = await this.readEngineTable(companyId, () => this.client
       .schema(ENGINE_SCHEMA).from('records')
       .select('seq')
       .eq('client_id', companyId)
       .order('seq', { ascending: false })
       .limit(1)
-      .maybeSingle();
+      .maybeSingle());
     if (topError) throw new Error('campaigns could not be read');
     let seq = top ? Number((top as { seq: unknown }).seq) : 0;
     const rows: Record<string, unknown>[] = [];
@@ -910,13 +942,13 @@ export class SupabaseDoorStore implements DoorStore {
   }
 
   async exportCampaigns(companyId: string): Promise<DoorCampaign[]> {
-    const { data, error } = await this.client
+    const { data, error } = await this.readEngineTable(companyId, () => this.client
       .schema(ENGINE_SCHEMA).from('records')
       .select('record_id, revision, seq, text')
       .eq('client_id', companyId)
       .eq('kind', 'campaign')
       .order('record_id', { ascending: true })
-      .order('revision', { ascending: false });
+      .order('revision', { ascending: false }));
     if (error) throw new Error('campaigns could not be read');
     const seen = new Map<string, DoorCampaign>();
     for (const raw of (data ?? []) as Record<string, unknown>[]) {
@@ -1556,7 +1588,8 @@ export function makeDoorHandler(getDeps: () => DoorsDeps | null): DoorHandler {
           return refuse('door_call_malformed', 'The call is not one of the six version 1 calls.', 400);
         }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof RecordsNotReady) return refuse('door_unavailable', error.message, 503);
       return refuse('door_unavailable', 'The app could not answer this call right now.', 500);
     }
   };

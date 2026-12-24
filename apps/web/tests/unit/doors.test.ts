@@ -24,9 +24,11 @@ import {
   DOOR_SIGNATURE_HEADER,
   DOOR_TIME_HEADER,
   DOORS_ROUTE,
+  ENGINE_NOT_ANSWERING_WORDS,
   KEEPER_STOPPED_WORDS,
   MemoryDoorStore,
   OPEN_LINK_ROUTE,
+  RECORDS_NOT_READY_WORDS,
   SLOW_DOWN_WORDS,
   SlidingWindowRateLimiter,
   SupabaseDoorStore,
@@ -1549,6 +1551,75 @@ test('MOVEIN: the database gets every revision from 1, a moved stamp for each ca
   fail = 'records';
   await assert.rejects(store.importCampaigns(COMPANY_A, file, iso(T0)));
   assert.deepEqual(written.map((entry) => entry.table), ['records'], 'a company whose campaigns were not stored is not marked');
+});
+
+// A new database: the engine's tables are missing until its store was opened (and, with `stale`, still unseen then).
+function newDatabase(code: string, { stale = false, engineDown = false } = {}) {
+  let tables = false;
+  const opened: string[] = [];
+  const company: Record<string, unknown> = { campaigns_moved_at: null, campaigns_move_digest: null };
+  const stored: Array<Record<string, unknown>> = [];
+  const from = (table: string) => {
+    const engineTable = table === 'events' || table === 'records';
+    const answer = (data: unknown) => (engineTable && !tables ? { data: null, error: { code, message: 'no table' } } : { data, error: null });
+    const query: any = {
+      then: (done: (result: unknown) => unknown) => Promise.resolve(answer([])).then(done),
+      maybeSingle: async () => answer(table === 'companies' ? company : null),
+      update: (row: Record<string, unknown>) => (Object.assign(company, row), query),
+      upsert: (rows: Array<Record<string, unknown>>) => (stored.push(...rows), query),
+    };
+    for (const name of ['select', 'order', 'limit', 'eq']) query[name] = () => query;
+    return query;
+  };
+  const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient, async (companyId) => {
+    opened.push(companyId);
+    if (engineDown) throw new Error('no engine');
+    tables = !stale;
+  });
+  return { h: makeHarness({ store }), store, opened, company, stored };
+}
+
+const MOVE_CHECK = { version: 1, call: 'read_events', request_key: 'req_move_check', door: 'chat', after: null, run_id: 'move-check' };
+const importCall = (file: MoveFile, runId: string) => ({
+  version: 1, call: 'transfer_campaign', request_key: 'req_first_move', door: 'chat', direction: 'import', run_id: runId, move_file: file,
+});
+
+test('MOVEIN: the first company of a new database moves in: the engine makes its missing tables once', async () => {
+  for (const code of ['PGRST205', '42P01']) {
+    const db = newDatabase(code);
+    const empty = buildMove('box', 'app', COMPANY_A, []);
+    assert.equal((await callA(db.h, MOVE_CHECK)).res.status, 200);
+    const moved = await callA(db.h, importCall(empty, 'none'));
+    assert.deepEqual([moved.res.status, moved.json?.campaign_count], [200, 0]);
+    assert.deepEqual([db.company.campaigns_moved_at, db.company.campaigns_move_digest], [iso(T0), empty.digest]);
+    assert.deepEqual(db.opened, [COMPANY_A], 'the engine is called once, for the paired company');
+  }
+  // An import that comes first, and a store that is written without a look before it.
+  const file = buildMove('box', 'app', COMPANY_A, [campaignRecord(COMPANY_A, 'run_first')]);
+  const imported = newDatabase('PGRST205');
+  assert.equal((await callA(imported.h, importCall(file, 'run_first'))).res.status, 200);
+  assert.deepEqual([imported.opened.length, imported.stored.length], [1, 2]);
+  const direct = newDatabase('PGRST205');
+  await direct.store.importCampaigns(COMPANY_A, file, iso(T0));
+  assert.deepEqual([direct.opened.length, direct.stored.length], [1, 2]);
+});
+
+test('MOVEIN: tables that are still missing are said in plain words, and nobody is marked as moved', async () => {
+  const empty = buildMove('box', 'app', COMPANY_A, []);
+  for (const [db, words] of [
+    [newDatabase('PGRST205', { stale: true }), RECORDS_NOT_READY_WORDS],
+    [newDatabase('PGRST205', { engineDown: true }), ENGINE_NOT_ANSWERING_WORDS],
+  ] as const) {
+    for (const body of [MOVE_CHECK, importCall(empty, 'none')]) {
+      const r = await callA(db.h, body);
+      assert.deepEqual([r.res.status, r.json?.refusal, r.json?.message], [503, 'door_unavailable', words]);
+    }
+    assert.equal(db.opened.length, 2, 'one engine call for each door call');
+    assert.equal(db.company.campaigns_moved_at, null);
+  }
+  const other = newDatabase('42501');
+  assert.equal((await callA(other.h, MOVE_CHECK)).res.status, 500);
+  assert.deepEqual(other.opened, [], 'another fault does not wake the engine');
 });
 
 // ---------------------------------------------------------------------------

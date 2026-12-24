@@ -372,6 +372,8 @@ this section must be settled. If one is not, stop there.
      box, also when it has no campaign yet. Until it says done, `/admin` does
      not turn the app on. Running it twice does no harm. (See open point 5
      below.)
+   - The app's engine must be working before the move: on a new database its
+     first call makes the tables the campaigns go into.
    - Support switches the app on for that company. Every other company stays
      off.
    - Trevor does the nine owner proofs and the three measurements in section 4
