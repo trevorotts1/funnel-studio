@@ -722,11 +722,21 @@ function engineHarness() {
     [`page_checks|${PAGE}:r3|1`]: { measured_checks: [{ check_name: 'Page check', passed: true, detail: null }] },
     [`quiz|${QUIZ}|2`]: { questions: [{ id: 'q1' }] },
   };
+  const upload = (media_id: string, file: string, state = 'complete') => ({ state, picture: { media_id, file } });
+  const media: Record<string, Record<string, unknown>> = {
+    media_kept: upload('media_kept', `${kept}creative/ad.png`),
+    media_own_folder: upload('media_own_folder', 'creative/ad.png'),
+    media_waiting: upload('media_waiting', `${kept}creative/ad.png`, 'sent'),
+    media_other_id: upload('mediaXother_id', `${kept}creative/ad.png`),
+    media_foreign: upload('media_foreign', `runs/${COMPANY_B}/run_b/r1.png`),
+    media_climbs: upload('media_climbs', `../../../${COMPANY_B}/runs/run_b/r1.png`),
+  };
   const bytes = (text: string) => new TextEncoder().encode(text);
   const files = new Map<string, Uint8Array>([
     [`${key}solo/A/r3.html`, bytes(`<html><body>${PRIVATE_MARKER}</body></html>`)],
     [`${key}solo/A/r3-390.png`, bytes('phone picture')],
     [`${key}solo/live-A-r3-390.png`, bytes('live phone picture')],
+    [`${key}creative/ad.png`, bytes('ad picture')],
     [`${key}quiz-view/run_demo_1_quiz/q1/r2.html`, bytes('<html><body>Step one</body></html>')],
     [`companies/${COMPANY_B}/runs/run_b/r1.html`, bytes('other company')],
     [`companies/${COMPANY_B}/runs/run_b/r1.png`, bytes('other company')],
@@ -737,6 +747,7 @@ function engineHarness() {
       const name = Object.keys(records).find((entry) => entry.startsWith(`${kind}|${recordId}|${revision ?? ''}`));
       return name ? { run_id: RUN, body: records[name] } : null;
     },
+    media: async (companyId, id) => (companyId === COMPANY_A && media[id] ? { run_id: RUN, body: media[id] } : null),
     file: async (path) => files.get(path) ?? null,
   };
   h.deps.engine = engine;
@@ -773,6 +784,21 @@ test('SEEIT: the engine\'s page pictures open for their own company only, and ne
   assert.equal((await picture('some_other_file', TOKEN_A)).status, 404);
 });
 
+test('PICTURE-OPENS: a media library id opens its stored picture for its own company only', async () => {
+  const { picture } = engineHarness();
+  for (const id of ['media_kept', 'media_own_folder']) {
+    const own = await picture(id, TOKEN_A);
+    assert.equal(own.status, 200, id);
+    assert.equal(own.headers.get('content-type'), 'image/png');
+    assert.equal(await own.text(), 'ad picture');
+    assert.equal((await picture(id)).status, 401);
+    assert.equal((await picture(id, TOKEN_B)).status, 404);
+  }
+  for (const id of ['media_waiting', 'media_other_id', 'media_foreign', 'media_climbs', 'media_none']) {
+    assert.equal((await picture(id, TOKEN_A)).status, 404, id);
+  }
+});
+
 test('SEEIT: the preview opens the engine\'s page, its checks and a quiz step for their own company only', async () => {
   const { RUN, PAGE, QUIZ, page } = engineHarness();
   for (const name of [PAGE, 'solo:A']) {
@@ -807,7 +833,7 @@ test('SEEIT: the engine\'s records are asked for by company, and a row of anothe
   });
   let rows = [row(COMPANY_A)];
   const query: Record<string, unknown> = {};
-  for (const step of ['schema', 'from', 'select', 'eq', 'order']) {
+  for (const step of ['schema', 'from', 'select', 'eq', 'like', 'order']) {
     query[step] = (...args: unknown[]) => {
       asked.push([step, ...args]);
       return query;
@@ -824,4 +850,13 @@ test('SEEIT: the engine\'s records are asked for by company, and a row of anothe
   ]);
   rows = [row(COMPANY_B)];
   assert.equal(await engine.record(COMPANY_A, 'page_revision', 'run_1:solo:A', 3), null);
+  asked.length = 0;
+  assert.equal(await engine.media(COMPANY_A, 'media_1'), null, 'a row of another company is not used');
+  rows = [row(COMPANY_A)];
+  assert.ok(await engine.media(COMPANY_A, 'media_1'));
+  assert.deepEqual(asked.filter(([step]) => step === 'eq' || step === 'like').slice(0, 3), [
+    ['eq', 'client_id', COMPANY_A],
+    ['eq', 'kind', 'media_upload'],
+    ['like', 'text', '%"media_id":"media\\_1"%'],
+  ]);
 });
