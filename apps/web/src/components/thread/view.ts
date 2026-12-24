@@ -265,6 +265,8 @@ export function normalizeThreadEvent(raw: unknown, expectedChatId?: string): Thr
 
   if (kind === 'card') {
     if (card === null && isRecord(raw.content)) card = raw.content;
+    // The engine keeps a report card's title on the event, beside its content.
+    if (cardKind === 'report' && isRecord(card) && card.title === undefined) card = { title: raw.title, ...card };
     if (isRecord(card) && typeof card.card_kind === 'string') {
       cardKind = cardKind ?? card.card_kind;
       if (card.payload !== undefined) card = card.payload;

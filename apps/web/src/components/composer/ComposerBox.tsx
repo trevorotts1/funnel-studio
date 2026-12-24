@@ -31,6 +31,7 @@ import {
   type WorkingMode,
 } from '../../lib/starters';
 import { apiFetch } from '../../lib/auth/client';
+import { PUT_IN_BOX_EVENT, screenBox } from '../../lib/box';
 import { COMING_IN_BUILD } from '../../lib/nav';
 import { openAppHref } from '../frame/open-app';
 import { ToolIcon } from './ToolIcon';
@@ -183,6 +184,21 @@ export function ComposerBox({
     if (value === undefined) setOwnText(next);
     onValueChange?.(next);
   }
+
+  // An idea or a setup sentence is added after words already typed, never over them.
+  useEffect(() => {
+    function take(event: Event) {
+      if (event.defaultPrevented) return;
+      // With the agent beside the screen, only the box the person sees takes the words.
+      const otherPanel = screenBox() ? '#fs-panel-agent' : '#fs-panel-screen';
+      if (textAreaRef.current?.closest(otherPanel) && document.querySelector('#fs-panel-agent')) return;
+      event.preventDefault();
+      const words = String((event as CustomEvent).detail);
+      changeText(text.trim() ? `${text}\n${words}` : words);
+    }
+    window.addEventListener(PUT_IN_BOX_EVENT, take);
+    return () => window.removeEventListener(PUT_IN_BOX_EVENT, take);
+  });
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

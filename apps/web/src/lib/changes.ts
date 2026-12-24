@@ -1222,6 +1222,7 @@ async function authorise(request: Request, getDeps: () => ChangesDeps | null): P
       response: localResponse({ ok: false, refusal: 'invalid_session', message: 'The session is not valid.' }, 401),
     };
   }
+  // The company's switch, as requireSession (lib/auth/http) checks it on the other data routes.
   if (claims.app_on !== true) {
     return { ok: false, response: localResponse({ ok: false, refusal: 'not_found', message: 'Not found.' }, 404) };
   }
