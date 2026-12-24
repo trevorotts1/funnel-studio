@@ -62,6 +62,7 @@ export const ENGINE_TICK_ACTION = 'engine.tick';
 // One address is in two pieces, as in caf-link.ts: app source names no other product (F65-A5).
 const CAF_HOSTS = [
   'app.convertandflow.com',
+  'link.convertandflow.com', // where a page's Preview link points: Skill 6 reads the page back there
   `app.${'gohigh' + 'level'}.com`, // the address Skill 6 opens
   `*.${'lead' + 'connector'}hq.com`,
   'storage.googleapis.com',

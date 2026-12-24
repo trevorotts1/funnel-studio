@@ -56,6 +56,7 @@ import {
   type SectionAction,
   type SectionGap,
 } from '../../lib/blocks';
+import { parseSectionLineMessage, selectionChannel, type SectionLine } from '../../lib/select';
 import { Button, EmptyState, LoadingCard, Window } from '../ui/primitives';
 
 // F82 — the section bar, the picture bar and the New section button (S6).
@@ -92,9 +93,15 @@ export const BLOCKS_CSS = `
 .fs-blocks-confirm-text { margin: 0; font-size: var(--fs-text-body); color: var(--fs-ink); overflow-wrap: anywhere; }
 .fs-blocks-confirm-row { display: flex; flex-wrap: wrap; gap: var(--fs-space-xs); }
 .fs-blocks-gaps { display: flex; flex-direction: column; gap: var(--fs-space-xs); width: 100%; max-width: 100%; min-width: 0; }
+/* The gaps lie over the page, so every press goes through except on the one button the pointer or the keyboard has shown. */
+.fs-blocks .fs-blocks-gaps { pointer-events: none; }
+.fs-blocks-gap .fs-blocks-menu-wrap { pointer-events: auto; }
 .fs-blocks-gap { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--fs-space-xs); width: 100%; max-width: 100%; min-width: 0; }
+.fs-blocks-gap[data-line] { position: absolute; left: 0; z-index: 10; }
+.fs-blocks-gap[data-side="right"] { align-items: flex-end; }
+.fs-blocks-gap[data-side="left"] { align-items: flex-start; }
 .fs-blocks-gap-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--fs-space-xs); max-width: 100%; min-height: 24px; padding: 0 var(--fs-space-sm); border: 1px solid var(--fs-accent); border-radius: var(--fs-radius-pill); background-color: var(--fs-accent); color: var(--fs-accent-ink); font-size: var(--fs-text-label); font-weight: 700; opacity: 0; white-space: normal; text-align: center; transition: opacity var(--fs-motion-fast); }
-.fs-blocks-gap:hover .fs-blocks-gap-btn, .fs-blocks-gap:focus-within .fs-blocks-gap-btn, .fs-blocks-gap-btn:focus-visible { opacity: 1; }
+.fs-blocks-gap[data-line="on"] .fs-blocks-gap-btn, .fs-blocks-gap:hover .fs-blocks-gap-btn, .fs-blocks-gap:focus-within .fs-blocks-gap-btn, .fs-blocks-gap-btn:focus-visible { opacity: 1; pointer-events: auto; }
 .fs-blocks-gap-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
 .fs-blocks-gap .fs-blocks-menu { width: auto; max-width: 100%; }
 .fs-blocks-alert { margin: 0; padding: var(--fs-space-xs) var(--fs-space-sm); border: 1px solid var(--fs-danger); border-radius: var(--fs-radius-small); background-color: var(--fs-panel-raised); color: var(--fs-ink); font-size: var(--fs-text-label); overflow-wrap: anywhere; }
@@ -109,7 +116,7 @@ export const BLOCKS_CSS = `
 @media (max-width: 767px) {
   .fs-blocks { gap: var(--fs-space-sm); }
   .fs-blocks-bar { position: static; right: auto; top: auto; width: 100%; max-width: 100%; margin: 0; justify-content: flex-start; }
-  .fs-blocks-gap-btn { opacity: 1; }
+  .fs-blocks:has(.fs-blocks-section-bar) .fs-blocks-gap-btn { opacity: 1; pointer-events: auto; }
   .fs-blocks-menu { min-width: 0; width: 100%; max-width: 100%; }
   .fs-blocks-gap .fs-blocks-menu { width: 100%; }
   .fs-blocks-input { width: 100%; max-width: 100%; }
@@ -274,11 +281,30 @@ export function EditorBlocks({
     );
   }, [media_items]);
 
+  // The section line under the pointer, told by the page itself. Its place is kept when the pointer goes on to the button.
+  const [line, setLine] = useState<(SectionLine & { channel: string; on: boolean }) | null>(null);
+  const channel = selectionChannel(page_ref, revision);
+  const menuOpen = state.gap_menu !== null;
+  useEffect(() => {
+    if (menuOpen) return; // an open menu stays where it is
+    const onMessage = (event: MessageEvent) => {
+      const told = parseSectionLineMessage(event.data, channel);
+      if (told === undefined) return;
+      setLine((prev) => (told ? { ...told, channel, on: true } : prev && { ...prev, on: false }));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [channel, menuOpen]);
+
   const selectedId = state.selected_block_id;
   const busy = state.busy !== null;
   const sectionInfo = selectedSection(block_map, selectedId);
   const pictureInfo = selectedPicture(block_map, selectedId);
   const gaps = sectionGaps(block_map);
+  const lineGap =
+    line?.channel === channel
+      ? gaps.find((gap) => (line.after ? gap.after_block_id === line.after : gap.before_block_id === line.before))
+      : undefined;
   const sectionCount = sectionBlocks(block_map).length;
   const hiddenPicture = selectedId !== null && state.hidden_pictures.includes(selectedId);
 
@@ -839,6 +865,9 @@ export function EditorBlocks({
               data-gap-index={gap.index}
               data-after-block-id={gap.after_block_id ?? ''}
               data-before-block-id={gap.before_block_id ?? ''}
+              {...(line && gap === lineGap
+                ? { 'data-line': line.on ? 'on' : 'off', 'data-side': line.side, style: { top: line.top - 12 } }
+                : {})}
             >
               <button
                 type="button"

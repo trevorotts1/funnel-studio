@@ -3,8 +3,9 @@
 The job runs through the worker's own entry (engine.host.runner), as the keeper starts it. Skill 6 drives a real
 browser and reads the pages back with the real agent-browser; Skill 44's write gate asks the app's own route. Only
 web answers are played: Convert & Flow's (played_app.html, played_builder.html), the company files' and the
-database's address. Needs what JOIN needs, and a pack with the page skills, Playwright, UFA_AGENT_BROWSER (the
-agent-browser 0.27.0 program) and UFA_HEADLESS_SHELL (a headless Chromium).
+database's address. As in the sandbox, the job reaches only the names on its list (CAF_HOSTS in job-runner.ts).
+Needs what JOIN needs, and a pack with the page skills, Playwright, UFA_AGENT_BROWSER (the agent-browser 0.27.0
+program) and UFA_HEADLESS_SHELL (a headless Chromium).
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ import test_engine_function as join  # noqa: E402
 AGENT_BROWSER, SHELL = os.environ.get("UFA_AGENT_BROWSER"), os.environ.get("UFA_HEADLESS_SHELL")
 CAF = "gohigh" + "level"
 APP, INTERNAL, SERVICES = f"app.{CAF}.com", "backend.lead" + "connectorhq.com", "services.lead" + "connectorhq.com"
-MINT, STUDIO, STORE, PREVIEW = "securetoken.googleapis.com", "studio.example.test", "store.example.test", "pages.example.test"
+MINT, STUDIO, STORE, PREVIEW = "securetoken.googleapis.com", "studio.example.test", "store.example.test", "link.convertandflow.com"
 LIVE = "www.example.com"  # the page domain of the example account
 PUBLIC = "93.184.216.34"  # its public address, which the page reader checks before it connects
 SIGNING = "planted-signing-secret-for-this-test"
@@ -199,10 +200,14 @@ class RealPublish(join.Engine):
         cls.addClassCleanup(server.shutdown)
         port = server.server_address[1]
 
-        # Outside names lead to the played answers; nothing of the skills is changed for it.
+        # Names on the sandbox's list lead to the played answers and all others to nothing; nothing of the skills is changed for it.
+        block = re.search(r"const CAF_HOSTS = (\[.*?\]);", (join.REPO / "apps/web/src/lib/job-runner.ts").read_text(), re.S)[1]
+        caf_hosts = json.loads(subprocess.run(["node", "-p", f"JSON.stringify({block})"], capture_output=True, text=True, check=True).stdout)
+        allowed = [*caf_hosts, MINT, STUDIO, STORE, LIVE.removeprefix("www."), LIVE]
+        rules = ", ".join([*(f"MAP {name} 127.0.0.1:{port}" for name in allowed), "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"])
         shell, tool = box / "browser", box / "bin/agent-browser"
         shell.write_text(f'#!/bin/sh\nexec "{SHELL}" --no-sandbox --ignore-certificate-errors '
-                         f'--host-resolver-rules="MAP * 127.0.0.1:{port}, EXCLUDE 127.0.0.1, EXCLUDE localhost" "$@"\n')
+                         f'--host-resolver-rules="{rules}" "$@"\n')
         from playwright._impl._driver import compute_driver_executable
         listed = json.loads((Path(compute_driver_executable()[1]).parent / "browsers.json").read_text())["browsers"]
         revision = next(b["revision"] for b in listed if b["name"] == "chromium-headless-shell")
@@ -221,14 +226,18 @@ class RealPublish(join.Engine):
         site = box / "site"
         site.mkdir()
         (site / "sitecustomize.py").write_text(
-            "import os, socket\n"
+            "import fnmatch, os, socket\n"
             f"os.environ.update(SSL_CERT_FILE={str(box / 'ca.pem')!r}, REQUESTS_CA_BUNDLE={str(box / 'ca.pem')!r}, "
             f"PLAYWRIGHT_BROWSERS_PATH={str(box / 'browsers')!r}, TMPDIR={str(box)!r})\n"
             "real = socket.getaddrinfo\n"
             "def getaddrinfo(host, port, *a, **k):\n"
             f"    if host == {LIVE!r}:\n"
             f"        return real({PUBLIC!r}, port, *a, **k)\n"
-            f"    return real(host, port, *a, **k) if host in ('127.0.0.1', 'localhost', '::1', None) else real('127.0.0.1', {port}, *a, **k)\n"
+            "    if host in ('127.0.0.1', 'localhost', '::1', None):\n"
+            "        return real(host, port, *a, **k)\n"
+            f"    if not any(fnmatch.fnmatch(host, name) for name in {allowed!r}):\n"
+            "        raise socket.gaierror(socket.EAI_NONAME, 'not on the address list: ' + str(host))\n"
+            f"    return real('127.0.0.1', {port}, *a, **k)\n"
             "socket.getaddrinfo = getaddrinfo\n"
             "connect = socket.create_connection\n"
             "def create_connection(address, *a, **k):\n"

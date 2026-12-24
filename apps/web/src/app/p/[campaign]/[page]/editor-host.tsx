@@ -14,6 +14,8 @@ import { apiFetch } from '../../../../lib/auth/client';
 import { previewPath, resolveEditorAddress, type StoredChecks } from '../../../../lib/preview';
 import type { BlockMap } from '../../../../lib/contract';
 import { makeEditorSlots } from '../../editor-slots';
+import { usePublishApproval, useStoredPage } from '../../../../components/editor/use-stored-page';
+import { publishRequestForPage } from '../../../../lib/preview';
 
 // These change a block where it stands, so its place in the map, and with it
 // its id, is the same on the new revision and it can stay selected.
@@ -53,10 +55,17 @@ export function EditorHost({
     pageRef = null;
   }
 
+  const stored = useStoredPage(pageRef);
+  const [approval, readApprovalAgain] = usePublishApproval(pageRef, shownRevision);
+
   const baseRunner = useMemo<EditorCommandRunner>(() => makeEditorCommandRunner(), []);
   const runCommand = useCallback<EditorCommandRunner>(
     async (command: unknown) => {
-      if (!commandChangesBlockMap(command)) return baseRunner(command);
+      if (!commandChangesBlockMap(command)) {
+        const answer = await baseRunner(command);
+        if ((command as { action?: unknown } | null)?.action === 'approval.ask') readApprovalAgain();
+        return answer;
+      }
       setSavedOutcome({ state: 'running' });
       const answer = await baseRunner(command);
       setSavedOutcome(answer);
@@ -67,7 +76,7 @@ export function EditorHost({
       }
       return answer;
     },
-    [baseRunner],
+    [baseRunner, readApprovalAgain],
   );
 
   useEffect(() => {
@@ -119,6 +128,12 @@ export function EditorHost({
       run_command={runCommand}
       saved_outcome={savedOutcome}
       on_revision={handleRevision}
+      page_info={stored?.page_info}
+      brand_colours={stored?.brand_colours}
+      approval={approval}
+      publish_request={
+        pageRef ? publishRequestForPage({ page_ref: pageRef, revision: shownRevision, page_info: stored?.page_info }) : null
+      }
       slots={makeEditorSlots()}
     />
   );
