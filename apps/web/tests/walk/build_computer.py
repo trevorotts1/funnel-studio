@@ -41,7 +41,7 @@ PICTURES, HOME = "storage.googleapis.com", "/vercel/sandbox"
 real.PREVIEW = "link.convertandflow.com"  # where Convert & Flow's own Preview link led in the cloud proof of December 22, 2026
 real.Played.test = SimpleNamespace(asked=[], tags=[], state={
     "location_id": os.environ["WALK_LOCATION"], "location_name": "Walk Bakery", "preview_host": real.PREVIEW, "funnels": {}, "pages": {}})
-IMAGE, COMPUTERS, FIREWALL, WROTE = DIR / "image", {}, {}, []
+IMAGE, COMPUTERS, FIREWALL, WROTE, THINKING = DIR / "image", {}, {}, [], set()
 
 
 def clock():
@@ -68,8 +68,10 @@ class Outside(real.Played):
                 WROTE.append(re.findall(r"^- (\S+)$", str(messages[-1]["content"]).rpartition("## Expected outputs")[2], re.M)
                              if "page worker" in messages[0]["content"] else ["review"])
                 ready = clock() + float(os.environ["WALK_ANSWER_SECONDS"])
+                THINKING.add(self)
                 while clock() < ready:
                     time.sleep(0.2)
+                THINKING.discard(self)
             return self.say(page_author.completion(words) if keyed else {}, status=200 if keyed else 401)
         try:
             with urllib.request.urlopen(request, timeout=60) as told:
@@ -191,8 +193,8 @@ class Vercel(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path == "/walk/wrote":  # for the walk itself: the files of each writing request, and the state of each computer
-            return self.say({"wrote": WROTE, "computers": [made.state for made in COMPUTERS.values()]})
+        if path == "/walk/wrote":  # for the walk itself: the files of each writing request, whether the model is at one now, and the state of each computer
+            return self.say({"wrote": WROTE, "thinking": bool(THINKING), "computers": [made.state for made in COMPUTERS.values()]})
         if path.startswith("/v2/"):
             return self.look(path)
         # For the walk itself: what the Convert & Flow stand-in holds.

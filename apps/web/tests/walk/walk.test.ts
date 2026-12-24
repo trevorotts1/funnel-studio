@@ -458,15 +458,21 @@ test('WALK: one client from start to finish', async (t) => {
         const row = () => stack.rows(`select id, state, reason, attempts, payload->'computer' as computer from public.jobs
           where company_id = '${a.company}' and kind = 'heavy'`);
         const [first] = row();
-        let minutes = 0;
-        for (; ['queued', 'running'].includes(row()[0].state); minutes += 1) {
-          assert.ok(minutes < 40, 'it never ends');
-          const { computers } = await stack.wrote();
+        const began = Date.now();
+        let jumps = 0;
+        while (['queued', 'running'].includes(row()[0].state)) {
+          assert.ok(Date.now() - began < 400_000, 'it never ends');
+          const { computers, thinking } = await stack.wrote();
           assert.ok(computers.filter((state) => state === 'running').length <= 1, 'never two at once');
-          stack.aMinuteLater();
+          // Only the model is slow: the work of this machine counts in its own time, not twelve times over.
+          if (thinking) {
+            stack.aMinuteLater();
+            jumps += 1;
+          }
           assert.equal((await stack.runKeeper()).status, 200);
           await new Promise((done) => setTimeout(done, 5_000));
         }
+        const minutes = jumps + (Date.now() - began) / 60_000;
         const [last, ...others] = row();
         const { wrote, computers } = await stack.wrote();
         console.log(JSON.stringify({ minutes, wrote, computers, last }));

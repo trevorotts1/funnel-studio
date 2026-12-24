@@ -450,7 +450,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
         writeFileSync(`${clock}.new`, String((ahead += 60)));
         renameSync(`${clock}.new`, clock); // whoever reads it never finds half a number
       },
-      wrote: async () => (await (await fetch(`http://${HOST}:${vercel}/walk/wrote`)).json()) as { wrote: string[][]; computers: string[] },
+      wrote: async () => (await (await fetch(`http://${HOST}:${vercel}/walk/wrote`)).json()) as { wrote: string[][]; thinking: boolean; computers: string[] },
       // What the owner tells the agent when it asks what the page needs (page_author.py), with the company's own pictures.
       ownersAnswers: JSON.parse(
         execFileSync(setting('WALK_PYTHON'), ['-c', 'import json, page_author; print(json.dumps(page_author.ANSWERS))'], { cwd: HERE, encoding: 'utf8' })
