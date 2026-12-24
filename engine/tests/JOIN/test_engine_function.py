@@ -338,8 +338,8 @@ class Engine(unittest.TestCase):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         request = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": f"{run_id}:solo:A", "revision": 1},
                    "plan": "Put the page live.", "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
-        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in) "
-                 "VALUES (%s, 'apr_page_yes', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app')",
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
+                 "VALUES (%s, 'apr_page_yes', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app', '{}')",
                  self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}))
         gate = self.command.make_dispatcher(company_id=self.company).engine.authority.approvals
 
