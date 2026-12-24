@@ -10,9 +10,9 @@ name: engine-pin
 # the runner. No live service, key, browser or Docker is used.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, OPUS-WALK-TO-DRAFT-RUN]
   push:
-    branches: [main]
+    branches: [main, OPUS-WALK-TO-DRAFT-RUN]
 
 permissions:
   contents: read
@@ -89,11 +89,23 @@ jobs:
           UFA_CLOUD_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:55432/ufa_pin_test
         run: python3 -m pytest -q engine/tests/F95
 
+      - name: Browsers
+        run: |
+          (cd apps/web && npm ci --no-audit --no-fund)
+          # What engine/image/Dockerfile puts into a build computer, at its own versions.
+          python3 -m pip install --disable-pip-version-check playwright==1.64.0 pillow==11.3.0 jsonschema==4.23.0 'click>=8.0.0' 'requests>=2.28.0'
+          python3 -m playwright install --with-deps chromium
+          echo "UFA_HEADLESS_SHELL=$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -n 1)" >> "$GITHUB_ENV"
+          curl -fsSL https://registry.npmjs.org/agent-browser/-/agent-browser-0.27.0.tgz -o "$RUNNER_TEMP/agent-browser.tgz"
+          echo "62ef3bc80c75fc68cd70a45ec4ce981a67a4a95737580b67e8a4709afc28d875  $RUNNER_TEMP/agent-browser.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/agent-browser.tgz" -C "$RUNNER_TEMP" package/bin/agent-browser-linux-x64
+          echo "UFA_AGENT_BROWSER=$RUNNER_TEMP/package/bin/agent-browser-linux-x64" >> "$GITHUB_ENV"
+          chmod +x "$RUNNER_TEMP/package/bin/agent-browser-linux-x64"
       - name: The app's engine function and the page worker on the pinned pack and the cloud connection
         env:
           UFA_CLOUD_TEST_DSN: postgresql://worker@127.0.0.1:55432/ufa_pin_test
           UFA_CLOUD_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:55432/ufa_pin_test
-        run: python3 -m pytest -q -rs engine/tests/JOIN engine/tests/F102
+        run: python3 -m pytest -q -rs engine/tests/JOIN engine/tests/F102 engine/tests/REALPUBLISH
 
       - uses: actions/setup-node@v4
         with:
