@@ -83,7 +83,23 @@ def _emit(company_id, body):
         raise BadRequest(str(why)) from None
 
 
-OPS = {"command": _command, "turn": _turn, "test_model": _test_model, "records": _records, "emit": _emit}
+def _connect(company_id, body):
+    from engine.api.command import make_dispatcher
+    from engine.host.compose import connect_account
+
+    account = body.get("account")
+    if not isinstance(account, dict) or not isinstance(account.get("location_id"), str):
+        raise BadRequest("the request names no account")
+    dispatcher = make_dispatcher(company_id=company_id)
+    from ufa.core.contracts.records import ContractError
+
+    try:
+        return connect_account(dispatcher, company_id, account)
+    except ContractError as why:
+        raise BadRequest(str(why)) from None
+
+
+OPS = {"command": _command, "turn": _turn, "test_model": _test_model, "records": _records, "emit": _emit, "connect": _connect}
 
 
 def answer(raw):
