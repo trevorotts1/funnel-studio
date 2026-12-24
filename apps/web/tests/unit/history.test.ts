@@ -421,6 +421,10 @@ test('F83-A2: undo and redo send one F69 command each, turn off on F69 refusal a
   assert.equal(state.redo_available, false);
   assert.equal(state.error, 'There is nothing to redo.');
   assert.equal(state.busy, null);
+
+  // The same revision again changes nothing; a change made elsewhere does.
+  assert.equal(editorHistoryReducer(state, { type: 'set_revision', revision: state.revision }), state);
+  assert.equal(editorHistoryReducer(state, { type: 'set_revision', revision: 5 }).redo_available, true);
 });
 
 // ---------------------------------------------------------------------------

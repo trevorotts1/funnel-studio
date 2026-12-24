@@ -60,7 +60,7 @@ function routeElement(path: string, query: Query): React.ReactNode {
         />
       );
     case 'screen:quiz':
-      return <QuizPage params={Promise.resolve({ quiz: route.params.quiz_id })} />;
+      return <QuizPage params={Promise.resolve({ quiz: route.params.quiz_id })} searchParams={searchParams} />;
     case 'screen:brain':
       return <BrainPage searchParams={searchParams} />;
     case 'screen:pages':
