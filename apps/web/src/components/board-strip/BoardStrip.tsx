@@ -57,6 +57,8 @@ export const BOARD_STRIP_CSS = `
 }
 `;
 
+export const BOARD_STRIP_POLL_MS = 10_000;
+
 type Phase = 'idle' | 'loading' | 'ready' | 'error';
 
 export function BoardStrip({
@@ -82,18 +84,24 @@ export function BoardStrip({
     if (!usingLoad || !load) return;
     let active = true;
     setPhase('loading');
-    Promise.resolve()
-      .then(() => load())
-      .then((rows) => {
-        if (!active) return;
-        setLoaded(Array.isArray(rows) ? rows : []);
-        setPhase('ready');
-      })
-      .catch(() => {
-        if (active) setPhase('error');
-      });
+    const ask = () => {
+      Promise.resolve()
+        .then(() => load())
+        .then((rows) => {
+          if (!active) return;
+          setLoaded(Array.isArray(rows) ? rows : []);
+          setPhase('ready');
+        })
+        .catch(() => {
+          // A strip already drawn keeps what it holds until the next ask.
+          if (active) setPhase((current) => (current === 'ready' ? current : 'error'));
+        });
+    };
+    ask();
+    const timer = setInterval(ask, BOARD_STRIP_POLL_MS);
     return () => {
       active = false;
+      clearInterval(timer);
     };
   }, [usingLoad, load]);
 

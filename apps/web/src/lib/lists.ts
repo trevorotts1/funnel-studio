@@ -678,7 +678,7 @@ export async function fetchSignedInCompanyId(
 // Filtering and search (plain, case-insensitive over the list's own fields)
 // ---------------------------------------------------------------------------
 
-export type ListFilter = { campaign?: string; state?: string; source?: string };
+export type ListFilter = { campaign?: string; state?: string; source?: string; test?: string };
 
 // A plain row for the shared list part when another screen (F91) supplies its
 // own stored rows through the funnels-list slot.
@@ -753,11 +753,13 @@ export function filterListRows<T extends FunnelsListRow>(
   const campaign = options.filter?.campaign ?? '';
   const state = options.filter?.state ?? '';
   const source = options.filter?.source ?? '';
+  const test = options.filter?.test ?? '';
   return rows.filter((row) => {
     if (needle.length > 0 && !searchText(row).toLowerCase().includes(needle)) return false;
     if (campaign && rowCampaign(row) !== campaign) return false;
     if (state && rowStateValue(row) !== state) return false;
     if (source && rowSourceValue(row) !== source) return false;
+    if (test && !(isTestRow(row) && row.test_id === test)) return false;
     return true;
   });
 }

@@ -21,7 +21,12 @@ import { SESSION_HEADER } from '../../src/lib/auth/session';
 import type { BlockMap } from '../../src/lib/contract';
 import { BLOCK_TEXT } from '../../src/lib/blocks';
 import { previewHtml } from '../../src/lib/files';
+import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import ConversationPage from '../../src/app/c/[chatId]/page';
 import { StoredPicture } from '../../src/components/cards/StoredPicture';
+import { matchAppRoute } from '../../src/components/frame/access';
+import { pictureHref } from '../../src/lib/changes';
 import { setMemorySession } from '../../src/lib/auth/client';
 import { MESSAGE_CHANGE_WORDS, MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
 
@@ -675,7 +680,7 @@ test('F82-A4: asking for a new section and changing one put words in the agent b
     return refused();
   };
   const place = `${BLOCK_TEXT.new_section} between section 1 and section 2 of 2`;
-  const box = createElement(ThreadComposer, { chat_id: null, page_ref: 'solo:A', working_mode: 'do_it_for_me' });
+  const box = createElement(ThreadComposer, { chat_id: null, page_ref: 'solo:A', working_mode: 'do_it_for_me', campaign_run_id: null });
   await withScreen(createElement(Fragment, null, editor(3), box), answer, async ({ container, find, press, message, sent, requests }) => {
     const words = () => find((entry) => entry.localName === 'textarea')?.value;
     const before = [sent.length, requests.length];
@@ -849,4 +854,29 @@ test('F83-A2, A3 and A4: undo comes back after a change, an old revision is only
     assert.equal(find(labelled('Undo'))?.disabled, false, 'there is a change to undo now');
     assert.ok(container.textContent.includes('Saved as draft'));
   });
+});
+
+test('F79: a picture line opens the picture it names over its conversation, and closing takes it off the address', async () => {
+  const address = new URL(pictureHref('chat_demo_1', 'media_1'), 'https://app.example.test');
+  const replaced: string[] = [];
+  const router = { replace: (href: string) => void replaced.push(href) } as unknown as AppRouterInstance;
+  const screen = await ConversationPage({
+    params: Promise.resolve({ chatId: matchAppRoute(address.pathname)!.params.chat_id }),
+    searchParams: Promise.resolve(Object.fromEntries(address.searchParams)),
+  });
+  await withScreen(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(PathnameContext.Provider, { value: address.pathname }, screen),
+    ),
+    (url) =>
+      url === '/api/files/media_1' ? new Response('picture', { headers: { 'content-type': 'image/png' } }) : json({ ok: false }, 404),
+    async ({ find, press }) => {
+      const picture = find((entry) => entry.localName === 'img' && entry.getAttribute('data-picture-ref') === 'media_1');
+      assert.match(picture?.getAttribute('src') ?? '', /^blob:/);
+      await press('Close');
+      assert.deepEqual(replaced, ['/c/chat_demo_1']);
+    },
+  );
 });

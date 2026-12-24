@@ -305,7 +305,8 @@ say yes. A decided approval names the owner, the time and the place; a pending
 one carries none. The keeper closes a pending approval as `expired` about a
 minute after `expires_at`: the turn that asked is told and goes on, and nothing
 is carried out. A `publish` approval carries `publish_detail`: each page's
-id, name, address and split, and each version's name, look result in words
+id, name, live address (null while it is not known yet, never the draft
+preview link) and split, and each version's name, look result in words
 (`passed`, `round 2 of 3`, `blocked`, `not looked at`), failed look lines,
 phone-width (`narrow_picture_ref`) and desktop-width (`wide_picture_ref`)
 picture refs and measured checks. No other kind carries `publish_detail`.

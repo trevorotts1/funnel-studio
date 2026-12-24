@@ -162,7 +162,7 @@ export const publishDetailSchema = z.strictObject({
     z.strictObject({
       page_id: idSchema,
       page_name: lineSchema,
-      address: httpsUrlSchema,
+      address: httpsUrlSchema.nullable(), // the page's live address; null while it is not known yet
       split: lineSchema.nullable(),
       versions: z.array(approvalVersionSchema).min(1).max(2),
     }),
