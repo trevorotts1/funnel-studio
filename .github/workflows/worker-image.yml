@@ -1,0 +1,57 @@
+name: Worker image
+
+# Builds the worker image (engine/image) on GitHub, because no Mac runs Docker
+# for it. It holds no key and pushes nowhere: the image is kept three days as a
+# file on the run, and a named person puts it in Vercel's registry
+# (docs/RELEASING.md, "The engine pack"). This is not a check.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ufa-app/build, OPUS-LIVETEST]
+    paths: ['engine/**', '.github/workflows/worker-image.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build the worker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and check the pinned pack
+        run: |
+          set -euo pipefail
+          COMMIT="$(python3 -I -c 'import json; print(json.load(open("engine/pin.json"))["commit"])')"
+          mkdir "$RUNNER_TEMP/src"
+          curl -fsSL "https://github.com/trevorotts1/openclaw-onboarding/archive/${COMMIT}.tar.gz" | tar -xz --strip-components=1 -C "$RUNNER_TEMP/src"
+          python3 -I "$RUNNER_TEMP/src/86-ultimate-funnel-ai/scripts/build_pack.py" --repo-root "$RUNNER_TEMP/src" --out "$RUNNER_TEMP/dist" --commit "$COMMIT"
+          python3 -I engine/fetch_pack.py --source "$(ls "$RUNNER_TEMP"/dist/*.tar.gz)" --dest "$RUNNER_TEMP/pack"
+
+      - name: Build the image into a file
+        run: |
+          set -euo pipefail
+          # build.sh asks "vercel vcr build docker <context> <image> --push"; here the image goes into a file instead.
+          mkdir "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/vercel" <<'SH'
+          #!/usr/bin/env bash
+          exec docker buildx build --platform linux/amd64 --provenance=false \
+            --output "type=oci,dest=$RUNNER_TEMP/worker-image.tar,compression=zstd,force-compression=true" "$4"
+          SH
+          chmod +x "$RUNNER_TEMP/bin/vercel"
+          PATH="$RUNNER_TEMP/bin:$PATH" TMPDIR="$RUNNER_TEMP" engine/image/build.sh "$RUNNER_TEMP/pack" worker
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-image
+          path: ${{ runner.temp }}/worker-image.tar
+          retention-days: 3
+          compression-level: 0
