@@ -509,11 +509,12 @@ async function canGoOn(client: SupabaseClient, job: JobRow, now: () => Date): Pr
 // The owner's decision wakes its turn by itself, but it can come before the turn is saved
 // as waiting, and the waking can fail after the decision is saved. The next keeper makes
 // both good: what the decision sets going is set going once, however often it is asked.
-async function wakeDecidedTurn(client: SupabaseClient, jobs: JobStore, job: JobRow, now: () => Date): Promise<void> {
+async function wakeDecidedTurn(client: SupabaseClient, jobs: JobStore, job: JobRow, now: () => Date, events: ApprovalEventWriter): Promise<void> {
   const approvalId = job.payload.waiting_approval_id;
   if (typeof approvalId !== 'string') return;
   const approval = await new SupabaseApprovalsStore(client).get(job.company_id, approvalId);
   if (!approval || approval.status === 'pending') return;
+  await events.emit(approval); // not sent when the waking failed; the engine keeps the same event once
   await makeApprovalActionRunner(jobs, new SupabaseApprovalTurnStates(client), now)(approval);
 }
 
@@ -539,14 +540,17 @@ async function closeRunOutApprovals(client: SupabaseClient, jobs: JobStore, now:
 }
 
 // A yes whose waking failed after it was saved, asked from a screen with no turn waiting:
-// its action has no job yet. The job's key keeps the action to one run.
-async function carryOutForgottenYeses(client: SupabaseClient, jobs: JobStore, now: () => Date): Promise<void> {
+// its action has no job yet, and the chat and Command Center were not told. The job's key
+// keeps the action to one run.
+async function carryOutForgottenYeses(client: SupabaseClient, jobs: JobStore, now: () => Date, events: ApprovalEventWriter): Promise<void> {
   const run = makeApprovalActionRunner(jobs, new SupabaseApprovalTurnStates(client), now);
   for (const approval of await new SupabaseApprovalsStore(client).listOpenYeses(now())) {
     try {
       const started = await jobs.listJobs({ company_id: approval.company_id, run_id: approval.run_id, kind: 'light' });
       const key = approvalActionRequestKey(approval.approval_id);
-      if (!started.some((job) => job.request_key === key)) await run(approval);
+      if (started.some((job) => job.request_key === key)) continue;
+      await events.emit(approval); // first, so an event that failed is sent again by the next keeper
+      await run(approval);
     } catch {
       // The next keeper tries again.
     }
@@ -564,12 +568,13 @@ export async function wakeWaitingJobs(
   const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
   const jobs = options.jobs ?? createSupabaseJobStore({ client });
   const now = options.now ?? (() => new Date());
-  await closeRunOutApprovals(client, jobs, now, options.events ?? new EngineApprovalEventWriter()).catch(() => undefined);
-  await carryOutForgottenYeses(client, jobs, now).catch(() => undefined);
+  const events = options.events ?? new EngineApprovalEventWriter();
+  await closeRunOutApprovals(client, jobs, now, events).catch(() => undefined);
+  await carryOutForgottenYeses(client, jobs, now, events).catch(() => undefined);
   for (const job of await jobs.listJobs({ states: ['waiting'] })) {
     if (job.waiting_on === 'owner') continue;
     try {
-      if (job.waiting_on === 'approval') await wakeDecidedTurn(client, jobs, job, now);
+      if (job.waiting_on === 'approval') await wakeDecidedTurn(client, jobs, job, now, events);
       else if (await canGoOn(client, job, now)) await resumeWaitingJob(jobs, job.job_id, job.company_id, now());
     } catch {
       // One company's row that cannot be read holds up no other company; the next keeper looks again.

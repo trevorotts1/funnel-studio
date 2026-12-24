@@ -361,6 +361,20 @@ test('a decision made before the job is saved as waiting still wakes the turn, w
   }
 });
 
+// Company B's stored yes has no job either, so the keeper tells of that one too.
+const toldOwn = (h: { told: Row[] }) => h.told.filter((row) => row.company_id === A);
+
+test('a no whose waking failed is told by the keeper to the turn, the chat and Command Center', async () => {
+  const h = engineThatAsks();
+  const job = await queueTurn(h.jobs);
+  await h.keep(false);
+  Object.assign(h.db.tables.approvals[1], YES, { status: 'changes_requested' }); // saved, and nothing after it
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+  assert.deepEqual(toldOwn(h).map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'changes_requested']]);
+  assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 0);
+});
+
 const DAY = 24 * 60 * 60_000;
 
 test('an approval that runs out undecided is told to its turn, frees the chat and carries nothing out', async () => {
@@ -371,7 +385,7 @@ test('an approval that runs out undecided is told to its turn, frees the chat an
   h.later(Date.parse(APPROVAL.request.expires_at) - h.now().getTime()); // the owner may be deciding in this very second
   await h.keep(false);
   assert.equal((await h.jobs.getJob(job.job_id))?.state, 'waiting');
-  assert.equal(h.told.length, 0);
+  assert.equal(toldOwn(h).length, 0);
 
   h.later(60_000);
   await h.keep(false);
@@ -381,9 +395,9 @@ test('an approval that runs out undecided is told to its turn, frees the chat an
   assert.equal(details.status, 'expired');
   assert.match(message, /ran out\. It is not approved and nothing was done\./);
   assert.deepEqual(h.db.tables.approvals.map((row) => row.status), ['approved', 'expired', 'pending']);
-  assert.deepEqual(h.told.map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'expired']]);
+  assert.deepEqual(toldOwn(h).map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'expired']]);
   await h.keep(false);
-  assert.deepEqual([h.told.length, turnCalls(h)], [1, 2], 'closed once');
+  assert.deepEqual([toldOwn(h).length, turnCalls(h)], [1, 2], 'closed once');
   assert.equal((await h.jobs.listJobs({ company_id: A, kind: 'light' })).length, 0);
 
   const client = h.db as unknown as SupabaseClient;
@@ -406,7 +420,7 @@ test('closing an approval that ran out is finished by the next keeper when a par
   assert.equal(h.db.tables.approvals[1].status, 'pending');
   h.events.emit = emit;
   await h.keep(false);
-  assert.deepEqual([h.db.tables.approvals[1].status, h.told.length, turnCalls(h)], ['expired', 1, 2]);
+  assert.deepEqual([h.db.tables.approvals[1].status, toldOwn(h).length, turnCalls(h)], ['expired', 1, 2]);
 });
 
 test('a yes asked from a screen whose waking failed is set going by the keeper, once, and never after it ran out', async () => {
@@ -417,8 +431,13 @@ test('a yes asked from a screen whose waking failed is set going by the keeper, 
     { company_id: A, ...UNDECIDED, approval_id: 'approval_open' },
     { company_id: A, ...APPROVAL, ...YES, status: 'changes_requested', approval_id: 'approval_no' },
   ];
+  const emit = h.events.emit;
+  h.events.emit = async () => { throw new Error('the engine did not answer'); };
+  await h.keep(false);
+  h.events.emit = emit;
   await h.keep(false);
   await h.keep(false);
+  assert.deepEqual(h.told.map((row) => [row.company_id, row.approval_id, row.status]), [[A, 'approval_1', 'approved']], 'the chat and Command Center hear the yes');
   const light = await h.jobs.listJobs({ kind: 'light' });
   assert.deepEqual(light.map((job) => [job.company_id, job.payload.approval_id, job.payload.decided_by]), [[A, 'approval_1', OWNER]]);
   assert.equal(light[0].attempts, 1);
