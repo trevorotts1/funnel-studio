@@ -328,8 +328,13 @@ test('the box doors: chats, turns, owner links, waiting questions and moved camp
   assert.equal((await store.insertOwnerLink(link)).created, true);
   assert.equal((await store.consumeOwnerLink(link.link_hash, iso())).ok, true);
   assert.equal(await store.getCompanyOwner(who.companyId), who.userId);
-  await store.importCampaigns(who.companyId, [{ run_id: 'run-1', revision: 1, goal: 'Sell bread' }]);
-  await store.importCampaigns(who.companyId, [{ run_id: 'run-1', revision: 1, goal: 'Sell bread' }]);
+  const move = {
+    version: 1 as const, from: 'box' as const, to: 'app' as const, company_id: who.companyId, exported_at: iso(), digest: hash('move'),
+    campaigns: [{ run_id: 'run-1', revision: 1, goal: 'Sell bread' }],
+  };
+  await store.importCampaigns(who.companyId, move, iso());
+  await store.importCampaigns(who.companyId, move, iso());
+  assert.equal(await store.importedMove(who.companyId), move.digest);
   assert.equal((await store.exportCampaigns(who.companyId)).length, 1);
   assert.deepEqual(await store.listEvents(who.companyId), []);
 });
