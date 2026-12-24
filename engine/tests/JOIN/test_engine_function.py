@@ -476,6 +476,44 @@ class Engine(unittest.TestCase):
         self.assertEqual([e["body"]["approval"]["approval_id"] for e in kept], ["approval-1"])
         self.assertEqual(post(self.address, {**asked, "event_type": "card"})[0], 400)
 
+    def test_connect_keeps_the_one_account_convert_and_flow_confirmed_and_a_campaign_starts_on_it(self):
+        other, self.company = self.company, str(uuid.uuid4())
+        self.sql("INSERT INTO public.companies (company_id, company_name) VALUES (%s, 'New Company')", self.company)
+        self.store = self.command.make_dispatcher(company_id=self.company).store
+        theirs = self.sql("SELECT text FROM ufa.records WHERE client_id = %s ORDER BY seq", other)
+        StandInModel.script[:] = [("campaign__start", {"goal": "Sign up solo owners"}), "Your account is not connected."]
+        self.turn()
+        self.assertEqual(self.store.find(self.company, "campaign"), [])  # nothing starts before the account is known
+
+        def connect(company=self.company, **account):
+            return post(self.address, {"op": "connect", "company_id": company, "account": account})
+
+        first = {"location_id": "loc-new", "location_name": " New  Company ", "domain": "https://www.Example.com/", "timezone": "US/Eastern",
+                 "currency": None}
+        for bad in ({}, {"location_id": 7}, {"location_id": "two words"}):
+            self.assertEqual(connect(**bad)[0], 400)
+        self.assertEqual(connect(**first), (200, {"state": "done", "binding_id": "binding-loc-new", "revision": 1}))
+        [kept] = self.store.find(self.company, "binding")
+        self.assertEqual({name: kept[name] for name in ("client_id", "workspace_id", "location_id", "location_name", "domain", "timezone", "currency",
+                                                        "ad_account_id")},
+                         {"client_id": self.company, "workspace_id": self.company, "location_id": "loc-new", "location_name": "New Company",
+                          "domain": "www.example.com", "timezone": "US/Eastern", "currency": "USD", "ad_account_id": None})
+        self.assertIn("page.install", kept["permitted_operations"])
+        StandInModel.script[:] = [("campaign__start", {"goal": "Sign up solo owners"}), "Your campaign has started."]
+        self.turn("turn-2")
+        [campaign] = self.store.find(self.company, "campaign")
+        self.assertEqual(campaign["location_id"], "loc-new")
+
+        # The same account again brings the record up to date; what Convert & Flow leaves out or says badly stays as it was.
+        self.assertEqual(connect(location_id="loc-new", location_name="New Name", timezone="not a zone")[1]["revision"], 2)
+        [kept] = self.store.find(self.company, "binding")
+        self.assertEqual((kept["location_name"], kept["domain"], kept["timezone"]), ("New Name", "www.example.com", "US/Eastern"))
+        status, answer = connect(location_id="loc-other", location_name="Other")
+        self.assertEqual((status, answer["state"]), (200, "refused"), answer)
+        self.assertIn("New Name", answer["message"])
+        self.assertEqual(self.store.find(self.company, "binding"), [kept])
+        self.assertEqual(self.sql("SELECT text FROM ufa.records WHERE client_id = %s ORDER BY seq", other), theirs)
+
     def test_test_model_asks_the_connection_one_question(self):
         connection = {"connection_id": "conn-1", "connection_name": "Stand-in", "kind": "9router_style",
                       "address": self.model_address, "key_name": "MODEL_KEY", "model": "stand-in-model"}
