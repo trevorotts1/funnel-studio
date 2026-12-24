@@ -758,6 +758,10 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.ok(!('*' in allow));
   assert.ok('project.supabase.example.test' in allow);
   assert.deepEqual(allow['models.example.test'], [{ transform: [{ headers: { authorization: `Bearer ${MODEL_KEY}` } }] }]);
+  const look = JSON.parse(String(params.env?.UFA_LOOK_CONNECTION));
+  assert.deepEqual(Object.keys(look), ['kind', 'address', 'model'], 'the look can ask the chosen model');
+  assert.equal(look.address, 'https://models.example.test/v1');
+  assert.match(look.model, /^model-of-/);
   const env = JSON.stringify(params.env);
   for (const value of ['planted-location', 'planted-private-token', 'planted-signin-token']) assert.ok(env.includes(value));
   for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key', SIGNING_SECRET, 'planted-db-password']) assert.ok(!env.includes(value));

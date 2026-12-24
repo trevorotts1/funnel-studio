@@ -36,7 +36,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check -r engine/requirements.txt
 
       - name: Install Python test tools
-        run: python3 -m pip install --disable-pip-version-check pytest pyyaml
+        run: python3 -m pip install --disable-pip-version-check pytest pyyaml pillow==11.3.0
 
       - name: Start a throwaway PostgreSQL
         run: |

@@ -17,8 +17,10 @@ import importlib
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +30,7 @@ from engine.host.approvals import cloud_approvals_module
 from engine.host.conductor import ConductorError
 from engine.host.models import ModelConnections
 from engine.host.models.records import MemoryStore, new_state
+from engine.host.pageworker import look
 from engine.host.runner.files import RunnerFilesError, SupabaseStorageFiles
 from engine.host.store_conn import CloudStoreHost, install_cloud_dialect
 from engine.host.toolbox import SkillPack, ToolboxHost
@@ -83,11 +86,39 @@ class EngineHost(CloudStoreHost):
 
     def run_child(self, argv: Sequence[str], **given: Any) -> Dict[str, Any]:
         self._only_in_sandbox()
+        if self.sandbox and len(argv) > 1 and Path(str(argv[1])).name == "visual_repair.py":  # Skill 71's look
+            stopped = look.stopped()
+            if stopped:
+                return {"exit_code": 3, "output": stopped, "error_output": "", "timed_out": False}
+            reviewer = f"{shlex.quote(sys.executable)} -m engine.host.pageworker.look {{run_dir}} {{stage}} "
+            given["environment"] = {**(given.get("environment") or {}), **self._look_settings(),
+                                    "SKILL71_REVIEWER_CMD": reviewer + shlex.quote(str(Path(str(argv[1])).parent))}
         return self.base_host.run_child(argv, **given)
+
+    @staticmethod
+    def _look_settings() -> Dict[str, str]:
+        return {look.CONNECTION: os.environ.get(look.CONNECTION, "")}
 
     def start_skill71_worker(self, client_id: str, run_id: str, role: str, instructions: str) -> Dict[str, Any]:
         self._only_in_sandbox()
-        return {"session_id": None, "state": "unavailable", "line": "No page worker is connected to this command."}
+        if not self.sandbox or role != "reviewer":
+            return {"session_id": None, "state": "unavailable", "line": "No page worker is connected to this command."}
+        stopped = look.stopped()
+        if stopped:
+            return {"session_id": None, "state": "unavailable", "line": stopped}
+        # The look of one step page (ufa/adapters/skill49/look.py) names its folder on the last line and reads the scores at once.
+        folder = Path(instructions.rpartition("look_dir=")[2].strip()).resolve()
+        if not folder.is_relative_to(Path(self.base_host.run_folder(client_id, run_id)).resolve()):
+            return {"session_id": None, "state": "unavailable", "line": "The reviewer was given no look folder of this run."}
+        session = f"ufa-look-{uuid.uuid4().hex}"
+        done = self.base_host.run_child(
+            [sys.executable, "-m", "engine.host.pageworker.look", str(folder), "look-only",
+             str(Path(self.base_host.skill_folder(71)) / "scripts")],
+            environment={**self._look_settings(), "OPENCLAW_SESSION_ID": session}, folder=str(folder), timeout_seconds=900)
+        if done["exit_code"] != 0:
+            said = done["error_output"].strip().splitlines() or ["The reviewer did not finish the look."]
+            return {"session_id": None, "state": "unavailable", "line": said[-1][:300]}
+        return {"session_id": session, "state": "started", "line": "The reviewer looked at the page."}
 
     def model_connection(self, role: str) -> None:
         return None
