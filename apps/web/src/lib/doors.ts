@@ -148,7 +148,7 @@ export interface RateLimiter {
 }
 
 export type DoorsDeps = {
-  boxes: Pick<AuthStore, 'getPairedBox'>;
+  boxes: Pick<AuthStore, 'getPairedBox' | 'getCompanyRecord'>;
   store: DoorStore;
   jobs: JobStore;
   appAddress: string;
@@ -248,41 +248,20 @@ const sharedRateLimiter = new SlidingWindowRateLimiter();
 // queue the work.
 // ---------------------------------------------------------------------------
 
-// Until F111's health source is wired, liveness is read from the company's
-// jobs: a running job with a fresh heartbeat, or any row touched in the last
-// two minutes, means the keeper is working; work waiting with nothing touched
-// for two minutes means it is stopped.
-// shortcut: jobs-row freshness stands in for a keeper heartbeat; switch to
-// F111's health source when it lands.
-export async function defaultKeeperStatus(
-  deps: Pick<DoorsDeps, 'jobs'>,
-  companyId: string,
-  nowMs: number,
-): Promise<KeeperStatus> {
-  const jobs: JobRow[] = await deps.jobs.listJobs({ company_id: companyId });
-  if (jobs.length === 0) return { running: true, last_seen_at: null };
-  let latest = 0;
-  for (const job of jobs) {
-    const at = Date.parse(job.updated_at);
-    if (Number.isFinite(at) && at > latest) latest = at;
-  }
-  const freshBeat = jobs.some((job) => {
-    if (job.state !== 'running' || !job.heartbeat_at) return false;
-    const at = Date.parse(job.heartbeat_at);
-    return Number.isFinite(at) && nowMs - at <= KEEPER_STALE_MS;
-  });
-  const waiting = jobs.some((job) => job.state === 'queued' || job.state === 'waiting' || job.state === 'running');
-  const stale = latest === 0 || nowMs - latest > KEEPER_STALE_MS;
-  const seen = latest === 0 ? null : iso(latest);
-  if (freshBeat || !waiting || !stale) return { running: true, last_seen_at: seen };
-  return { running: false, last_seen_at: seen };
+// Every scheduled keeper run writes down its time, whatever work there is, and
+// Vercel wakes the keeper every minute. No run in two minutes means it is
+// stopped, for every company alike. Paused, it runs but starts no work.
+export async function defaultKeeperStatus(deps: Pick<DoorsDeps, 'jobs'>, nowMs: number): Promise<KeeperStatus> {
+  const last = await deps.jobs.lastKeeperBeat();
+  const paused = process.env.FUNNEL_STUDIO_PAUSED === '1';
+  return { running: !paused && last !== null && nowMs - Date.parse(last) <= KEEPER_STALE_MS, last_seen_at: last };
 }
 
 async function resolveKeeper(deps: DoorsDeps, companyId: string, nowMs: number): Promise<KeeperStatus> {
   try {
     const status = deps.keeperStatus
       ? await deps.keeperStatus(companyId)
-      : await defaultKeeperStatus(deps, companyId, nowMs);
+      : await defaultKeeperStatus(deps, nowMs);
     return { running: status.running !== false, last_seen_at: status.last_seen_at ?? null };
   } catch {
     return { running: true, last_seen_at: null };
@@ -1555,7 +1534,18 @@ async function authoriseDoorRequest(
       response: refuse('door_call_malformed', 'The call is not one of the six version 1 calls.', 400),
     };
   }
-  return { ok: true, box, call: parsed.data, nowMs };
+  const call = parsed.data;
+  // Campaigns move in before the app is turned on and out after it is turned off (Design 7), and
+  // Command Center's own event pull (the schedule door) only reads what is already stored.
+  const worksWhileOff =
+    call.call === 'transfer_campaign' || (call.call === 'read_events' && call.door === 'schedule');
+  if (!worksWhileOff && (await deps.boxes.getCompanyRecord(box.company_id))?.app_on !== true) {
+    return {
+      ok: false,
+      response: refuse('app_not_on', 'Funnel Studio is not turned on for your company yet.', 403),
+    };
+  }
+  return { ok: true, box, call, nowMs };
 }
 
 export type DoorHandler = (request: Request) => Promise<Response>;

@@ -65,17 +65,12 @@ export function contractTime(value: string): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-export function startOfUtcDay(ms: number): number {
-  const date = new Date(ms);
-  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-}
-
-// Today: same UTC day as now. Last 30 days: within thirty days of now and not
+// Today: since midnight on the viewer's own clock. Last 30 days: within thirty days of now and not
 // today. Older: everything else.
 export function chatAgeGroup(lastActivityAt: string, nowMs: number): ChatGroupId {
   const at = Date.parse(lastActivityAt);
   if (Number.isNaN(at)) return 'older';
-  if (at >= startOfUtcDay(nowMs)) return 'today';
+  if (at >= new Date(nowMs).setHours(0, 0, 0, 0)) return 'today';
   if (at >= nowMs - THIRTY_DAYS_MS) return 'last_30_days';
   return 'older';
 }

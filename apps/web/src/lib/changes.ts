@@ -1157,6 +1157,7 @@ function localResponse(body: unknown, status = 200): Response {
 }
 
 function readCookieSessionToken(request: Request): string | null {
+  if (request.headers.get('x-fs-frame') === '1') return null; // a framed request's cookie is never read
   const cookie = request.headers.get('cookie');
   if (!cookie) return null;
   for (const part of cookie.split(';')) {
@@ -1210,7 +1211,7 @@ async function authorise(request: Request, getDeps: () => ChangesDeps | null): P
       ),
     };
   }
-  let claims: { company_id: string; owner_id: string; role: 'owner' | 'member' };
+  let claims: { company_id: string; owner_id: string; role: 'owner' | 'member'; app_on?: boolean };
   try {
     const verified = await deps.verifier.verify(token);
     if (!verified.ok) throw new Error('invalid');
@@ -1220,6 +1221,9 @@ async function authorise(request: Request, getDeps: () => ChangesDeps | null): P
       ok: false,
       response: localResponse({ ok: false, refusal: 'invalid_session', message: 'The session is not valid.' }, 401),
     };
+  }
+  if (claims.app_on !== true) {
+    return { ok: false, response: localResponse({ ok: false, refusal: 'not_found', message: 'Not found.' }, 404) };
   }
   try {
     const session = validateSession({

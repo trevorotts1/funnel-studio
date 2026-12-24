@@ -39,7 +39,8 @@ import {
   ownerLinkHash,
   type DoorsDeps,
 } from '../../src/lib/doors';
-import { createInMemoryJobStore, createJob, utcSeconds, type JobRow } from '../../src/lib/jobs';
+import { createKeeperHandler } from '../../src/app/api/keeper/route-factory';
+import { SupabaseJobStore, createInMemoryJobStore, utcSeconds, type JobRow } from '../../src/lib/jobs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -126,6 +127,8 @@ function makeHarness(over: Partial<DoorsDeps> = {}) {
   });
   const keyA = newKeyPair();
   const keyB = newKeyPair();
+  boxes.addCompany({ company_id: COMPANY_A, company_name: 'Company A', app_on: true });
+  boxes.addCompany({ company_id: COMPANY_B, company_name: 'Company B', app_on: true });
   boxes.addBox({ id: 'box_a', company_id: COMPANY_A, public_key: keyA.publicKeyPem, box_address: CC_A });
   boxes.addBox({ id: 'box_b', company_id: COMPANY_B, public_key: keyB.publicKeyPem, box_address: CC_B });
   store.seedOwner(COMPANY_A, 'owner_a');
@@ -763,6 +766,31 @@ test('F97-A1: the same words sent twice with one request key make one chat and o
 // F97-A3 — no call exists that decides an approval (a test lists the routes).
 // ---------------------------------------------------------------------------
 
+test('F122-A4: with the company app off its paired box is refused and nothing is kept, but campaigns still move', async () => {
+  const h = makeHarness();
+  h.boxes.companies.find((row) => row.company_id === COMPANY_A)!.app_on = false;
+  const start = { version: 1, call: 'start_chat', request_key: 'req_off', door: 'claude-nine', chat_id: null, words: 'Build it.', page_ref: null };
+  const read = { version: 1, call: 'read_events', door: 'claude-nine', after: null, run_id: null };
+  for (const body of [start, { ...read, request_key: 'req_off_read' }]) {
+    const r = await callA(h, body);
+    assert.deepEqual([r.res.status, r.json?.refusal], [403, 'app_not_on']);
+  }
+  assert.equal(h.store.allTurns().length, 0);
+  assert.equal((await h.jobs.listJobs({ company_id: COMPANY_A })).length, 0);
+
+  // Moving campaigns in comes before the switch, and Command Center's event pull keeps reading.
+  const file = buildMove('box', 'app', COMPANY_A, []);
+  const moved = await callA(h, {
+    version: 1, call: 'transfer_campaign', request_key: 'req_off_move', door: 'chat', direction: 'import', run_id: 'none', move_file: file,
+  });
+  assert.equal(moved.res.status, 200);
+  assert.equal((await callA(h, { ...read, request_key: 'req_off_pull', door: 'schedule' })).res.status, 200);
+
+  // The same words with the same key work once the app is on.
+  h.boxes.companies.find((row) => row.company_id === COMPANY_A)!.app_on = true;
+  assert.equal((await callA(h, start)).res.status, 200);
+});
+
 test('F97-A3: the v1 routes hold only the six signed calls, and no call or route decides an approval', async () => {
   const routeFiles = walkFiles(v1Dir)
     .filter((file) => file.endsWith('/route.ts'))
@@ -1077,34 +1105,68 @@ test('F97-A6: with the keeper stopped each call says so in words and still queue
   const ok = await callA(running, { version: 1, call: 'read_chat', request_key: 'req_running_read', door: 'chat', chat_id: CHAT_A });
   assert.equal(ok.json?.keeper_running, true);
   assert.equal(ok.json?.notice, null);
+});
 
-  // The default detector: queued work untouched for over two minutes with no
-  // fresh heartbeat is stopped; a fresh job or a beating running job is not.
-  const staleJobs = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });
-  const stale = await createJob(
-    staleJobs,
-    { company_id: COMPANY_A, kind: 'turn', request_key: 'req_stale', chat_id: CHAT_A, payload: {} },
-    new Date(T0 - 5 * 60_000),
+test('F97-A6: the real detector says stopped for a company with no job and right after a call queued one, until the keeper runs', async () => {
+  const h = makeHarness({ keeperStatus: undefined });
+  seedChat(h, COMPANY_A, CHAT_A);
+  let calls = 0;
+  const read = async () => {
+    calls += 1;
+    const { json } = await callA(h, { version: 1, call: 'read_chat', request_key: `req_real_${calls}`, door: 'chat', chat_id: CHAT_A });
+    assert.equal(json?.ok, true);
+    assert.equal(json?.notice, json?.keeper_running ? null : KEEPER_STOPPED_WORDS);
+    return json?.keeper_running;
+  };
+  const keeper = createKeeperHandler(
+    { store: h.jobs, runner: async () => ({ state: 'done' }), timedEngine: false, now: () => new Date(h.clock.now) },
+    { schedulerToken: 'fixture-clock' },
   );
-  assert.equal(stale.job.state, 'queued');
-  const stoppedStatus = await defaultKeeperStatus({ jobs: staleJobs }, COMPANY_A, T0);
-  assert.equal(stoppedStatus.running, false);
-  assert.equal(stoppedStatus.last_seen_at, iso(T0 - 5 * 60_000));
-  // A fresh queued job means the keeper was just here (not stale yet).
-  const fresh = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });
-  await createJob(fresh, { company_id: COMPANY_A, kind: 'turn', request_key: 'req_fresh', chat_id: CHAT_A, payload: {} }, new Date(T0));
-  assert.equal((await defaultKeeperStatus({ jobs: fresh }, COMPANY_A, T0 + 10_000)).running, true);
-  // A running job with a fresh heartbeat means the keeper is working.
-  const beating = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });
-  const runningJob = await createJob(
-    beating,
-    { company_id: COMPANY_A, kind: 'turn', request_key: 'req_beat', chat_id: CHAT_A, payload: {} },
-    new Date(T0 - 60_000),
-  );
-  await beating.claimQueued(runningJob.job.job_id, COMPANY_A, 0, iso(T0), iso(T0 + 90_000), null);
-  assert.equal((await defaultKeeperStatus({ jobs: beating }, COMPANY_A, T0 + 10_000)).running, true);
-  // No jobs at all: nothing is known to be waiting, so no false alarm.
-  assert.equal((await defaultKeeperStatus({ jobs: createInMemoryJobStore() }, COMPANY_A, T0)).running, true);
+  const runKeeper = async () => {
+    const res = await keeper(new Request(`${APP}/api/keeper`, { method: 'POST', headers: { authorization: 'Bearer fixture-clock' } }));
+    assert.equal(res.status, 200);
+  };
+  const start = (key: string) =>
+    callA(h, { version: 1, call: 'start_chat', request_key: key, door: 'chat', chat_id: null, words: 'Work for later.', page_ref: null });
+
+  // No job at all and the keeper never ran.
+  assert.equal(await read(), false);
+  // The call that queues the first job says so too, and the job is there.
+  const first = await start('req_real_start');
+  assert.equal(first.json?.notice, KEEPER_STOPPED_WORDS);
+  assert.deepEqual((await h.jobs.listJobs({ company_id: COMPANY_A })).map((job) => job.state), ['queued']);
+  assert.equal(await read(), false, 'a job queued a moment ago does not hide it');
+
+  await runKeeper();
+  assert.equal(await read(), true);
+  h.clock.now += 2 * 60_000;
+  assert.equal(await read(), true, 'two minutes is still in time');
+  h.clock.now += 1_000;
+  assert.equal(await read(), false);
+  assert.equal((await start('req_real_again')).json?.notice, KEEPER_STOPPED_WORDS);
+
+  await runKeeper();
+  process.env.FUNNEL_STUDIO_PAUSED = '1';
+  try {
+    assert.equal(await read(), false, 'a paused keeper starts nothing, so it counts as stopped');
+  } finally {
+    delete process.env.FUNNEL_STUDIO_PAUSED;
+  }
+});
+
+test('F97-A6: the database keeps one time of the last keeper run', async () => {
+  let ran: string | null = null;
+  const client = {
+    rpc: async (name: string, args?: { p_beat_at: string }) => {
+      if (name === 'app_record_keeper_beat') ran = args?.p_beat_at.replace('Z', '+00:00') ?? null;
+      else assert.equal(name, 'app_last_keeper_beat');
+      return { data: name === 'app_last_keeper_beat' ? ran : null, error: null };
+    },
+  } as unknown as SupabaseClient;
+  const jobs = new SupabaseJobStore({ client });
+  assert.deepEqual(await defaultKeeperStatus({ jobs }, T0), { running: false, last_seen_at: null });
+  await jobs.recordKeeperBeat(iso(T0));
+  assert.deepEqual(await defaultKeeperStatus({ jobs }, T0 + 60_000), { running: true, last_seen_at: iso(T0) });
 });
 
 // ---------------------------------------------------------------------------

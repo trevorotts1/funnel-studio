@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import type { NetworkPolicy } from '@vercel/sandbox';
+import { CAF_NEEDS_SIGN_IN_LINE } from './caf-link';
 import { idSchema } from './contract/common';
 import { utcSeconds, type JobOutcome, type JobRow, type JobRunner, type JobRunContext } from './jobs';
 
@@ -510,6 +511,9 @@ export async function startSignInSandbox(input: StartSignInSandboxInput): Promis
 // The heavy-job runner (the keeper's JobRunner for a sandbox job)
 // ---------------------------------------------------------------------------
 
+// SIGN_IN_OVER in engine/host/compose.py: Skill 6 says the sign-in token is dead.
+export const SIGN_IN_OVER_EXIT_CODE = 77;
+
 export type RunnerJobSpec = {
   job_id: string;
   company_id: string;
@@ -773,6 +777,9 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
       if (stoppedByRequest) return { state: 'stopped' };
       if (leaseLost) return { state: 'running' };
       if (result.exitCode === 0) return { state: 'done' };
+      if (result.exitCode === SIGN_IN_OVER_EXIT_CODE) {
+        return { state: 'waiting', waiting_on: 'sign-in', reason: CAF_NEEDS_SIGN_IN_LINE };
+      }
       const text = await outputText(result);
       const reason = safeReason(
         text || `The sandbox job exited with code ${result.exitCode}.`,
