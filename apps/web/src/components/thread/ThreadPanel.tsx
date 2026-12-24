@@ -706,6 +706,7 @@ export function ThreadPanel({
             page_ref: openPageRef,
             working_mode: view.working_mode,
             on_sent: onSent,
+            campaign_run_id: view.chat?.campaign_run_ids[0] ?? null,
           })
         ) : (
           <div className="fs-thread-composer-missing" data-slot="composer">
