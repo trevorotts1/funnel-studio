@@ -299,12 +299,11 @@ and the plain notice in words:
 call fails and nothing is half done. With the keeper running the notice is
 `null`.
 
-The doors read the keeper's state through `DoorsDeps.keeperStatus` (production
-wiring can inject F111's health source). Until that source is wired,
-`defaultKeeperStatus` reads the company's own `jobs` rows: a running job with a
-fresh heartbeat, a row touched in the last two minutes, or no jobs at all means
-the keeper is not reported stopped; work waiting with nothing touched for over
-two minutes is reported stopped.
+Every scheduled keeper run writes down its time (`app_record_keeper_beat`,
+migration 0022), whatever work there is, and the doors read
+that one time (`defaultKeeperStatus`): no run in the last two minutes, none
+ever, or the kill switch on is reported stopped, also for a company with no job and
+for a call that just queued one. If the time cannot be read, no notice is given.
 
 ## Using the doors from other pieces
 
@@ -335,7 +334,8 @@ two minutes is reported stopped.
   client; its behaviour against the real database, the real keeper and the
   real engine's `events` and `records` tables is not proven here; that is
   Trevor's live testing.
-- The doors add no table and no migration. They use F64's `chats`, `turns`,
+- The doors add no table of their own; 0022 holds only the time of the last
+  keeper run. They use F64's `chats`, `turns`,
   `chat_campaign_links`, `pairing_codes` (one-time codes, under the owner-link
   hash prefix) and memberships, F98's `jobs`, and the engine store's `events`
   and `records` tables. The move file's `records` rows and the events rows are

@@ -1157,6 +1157,7 @@ function localResponse(body: unknown, status = 200): Response {
 }
 
 function readCookieSessionToken(request: Request): string | null {
+  if (request.headers.get('x-fs-frame') === '1') return null; // a framed request's cookie is never read
   const cookie = request.headers.get('cookie');
   if (!cookie) return null;
   for (const part of cookie.split(';')) {
