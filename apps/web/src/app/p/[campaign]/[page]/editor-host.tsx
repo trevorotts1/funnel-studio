@@ -10,7 +10,8 @@ import {
   makeEditorCommandRunner,
   type EditorCommandRunner,
 } from '../../../../components/editor/command-client';
-import { resolveEditorAddress } from '../../../../lib/preview';
+import { apiFetch } from '../../../../lib/auth/client';
+import { previewPath, resolveEditorAddress, type StoredChecks } from '../../../../lib/preview';
 import type { BlockMap } from '../../../../lib/contract';
 import { makeEditorSlots } from '../../editor-slots';
 import { usePublishApproval, useStoredPage } from '../../../../components/editor/use-stored-page';
@@ -33,6 +34,7 @@ export function EditorHost({
   const [blockMap, setBlockMap] = useState<BlockMap | null>(null);
   const [blockMapRefresh, setBlockMapRefresh] = useState(0);
   const [selectedBlock, setSelectedBlock] = useState<string | null>(null);
+  const [checks, setChecks] = useState<StoredChecks | null>(null);
 
   useEffect(() => {
     setShownRevision(revision);
@@ -77,6 +79,23 @@ export function EditorHost({
     };
   }, [pageRef, shownRevision, blockMapRefresh, runCommand]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setChecks(null);
+    void (async () => {
+      try {
+        const response = await apiFetch(`${previewPath({ campaign, page, revision: shownRevision })}&part=checks`);
+        const answer = response.ok ? ((await response.json()) as { checks?: StoredChecks }) : null;
+        if (!cancelled) setChecks(answer?.checks ?? null);
+      } catch {
+        // the checks panel says that none are stored
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [campaign, page, shownRevision, blockMapRefresh]);
+
   const handleRevision = useCallback((next: number) => {
     if (Number.isInteger(next) && next >= 1) setShownRevision(next);
   }, []);
@@ -86,6 +105,7 @@ export function EditorHost({
       campaign={campaign}
       page={page}
       revision={shownRevision}
+      checks={checks}
       block_map={blockMap}
       selected_block_id={selectedBlock}
       on_select_block={setSelectedBlock}

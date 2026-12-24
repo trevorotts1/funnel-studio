@@ -540,8 +540,8 @@ def test_a4_every_check_runs_on_pull_requests_and_none_may_fail():
         assert isinstance(doc.get("jobs"), dict) and doc["jobs"], path.name
         assert not may_fail_marks(doc), f"{path.name} marks a job or step may fail"
         on = on_config(doc)
-        if path.name == "release.yml":
-            assert "pull_request" not in on, "the release workflow never runs on a pull request"
+        if path.name in ("release.yml", "worker-image.yml"):  # these two make something; they check nothing
+            assert "pull_request" not in on, f"{path.name} never runs on a pull request"
             continue
         assert "pull_request" in on, f"{path.name} does not run on a pull request"
         trigger = on["pull_request"]

@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorFrame } from '../../../components/editor/EditorFrame';
 import { useStoredPage } from '../../../components/editor/use-stored-page';
 import { MapView } from '../../../components/map/MapView';
@@ -9,7 +9,14 @@ import { QuizStepView } from '../../../components/quiz/QuizStepView';
 import { apiFetch } from '../../../lib/auth/client';
 import { mapSchema, quizStepsSchema } from '../../../lib/contract/cards';
 import { runAppCommand } from '../../../lib/engine-client';
-import { extractQuizMap, extractQuizSteps, previewTarget } from '../../../lib/quiz';
+import { loadPreviewHtml, resolveEditorAddress } from '../../../lib/preview';
+import {
+  commandRefusal,
+  extractQuizMap,
+  extractQuizSteps,
+  previewTarget,
+  revisionAfterChange,
+} from '../../../lib/quiz';
 import type { QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
 import { makeEditorSlots } from '../../p/editor-slots';
 
@@ -22,8 +29,8 @@ function QuizPageFrame(props: React.ComponentProps<typeof EditorFrame>) {
 // S9 — the quiz step view with its inner parts: F80's editor frame and F85's map.
 // ICC-4: the host hands F84 the stored steps, map and previews, and asks the
 // steps route when the server first draw had none. It then reads the engine's
-// own step pages (with their block maps) and map, and sends every change
-// through /api/command.
+// own step pages (with their block maps), their stored HTML and the map, sends
+// every change through /api/command, and reads them again after each change.
 
 export type QuizStepViewHostProps = {
   quiz_id: string;
@@ -60,6 +67,20 @@ function quizMapFrom(value: unknown): QuizMap | null {
   return parsed.success ? parsed.data : null;
 }
 
+// The stored HTML of the frame and every step, by page: the words editor reads it.
+async function stepPreviews(steps: QuizSteps): Promise<Record<string, string>> {
+  const pages = [steps.frame.frame_page, ...steps.steps.map((step) => step.preview_page)];
+  const loaded = await Promise.all(
+    pages.map(async (page) => {
+      const address = resolveEditorAddress({ page_ref: page, revision: steps.revision });
+      return [page, await loadPreviewHtml(address, { fetchImpl: apiFetch })] as const;
+    }),
+  );
+  return Object.fromEntries(loaded.flatMap(([page, result]) => (result.ok ? [[page, result.html]] : [])));
+}
+
+type EngineQuiz = { steps: QuizSteps | null; map: QuizMap | null; previews: Record<string, string> | null; reads: number };
+
 function stepsPath(quizId: string): string {
   return `/q/${encodeURIComponent(quizId)}/steps`;
 }
@@ -77,8 +98,9 @@ export function QuizStepViewHost({
   quiz_installed = false,
 }: QuizStepViewHostProps) {
   const [fetched, setFetched] = useState<RouteQuizData | null>(null);
-  const [engine, setEngine] = useState<{ steps: QuizSteps | null; map: QuizMap | null } | null>(null);
-  const changedRef = useRef(false);
+  const [engine, setEngine] = useState<EngineQuiz | null>(null);
+  const changedRef = useRef(false); // a change the engine's map has not been read after
+  const turnRef = useRef(0); // the newest read or change: an answer from before it is dropped
 
   useEffect(() => {
     if (initial_steps && initial_map) return;
@@ -104,10 +126,11 @@ export function QuizStepViewHost({
     };
   }, [quiz_id, initial_steps, initial_map]);
 
-  const storedSteps = initial_steps ?? quizStepsFrom(fetched?.initial_steps);
+  const storedSteps = useMemo(() => initial_steps ?? quizStepsFrom(fetched?.initial_steps), [initial_steps, fetched]);
+  const storedMap = useMemo(() => initial_map ?? quizMapFrom(fetched?.initial_map), [initial_map, fetched]);
   const steps = engine?.steps ?? storedSteps;
-  const map = engine?.map ?? initial_map ?? quizMapFrom(fetched?.initial_map);
-  const mergedPreviews = previews ?? fetched?.previews ?? null;
+  const map = engine?.map ?? storedMap;
+  const mergedPreviews = engine?.previews ?? previews ?? fetched?.previews ?? null;
   const mergedDraft = initial_draft ?? fetched?.initial_draft;
   const mergedHistory = initial_history ?? fetched?.initial_history;
   const runId = campaign_run_id ?? fetched?.campaign_run_id ?? null;
@@ -115,37 +138,60 @@ export function QuizStepViewHost({
   const convertFlowUrl = convert_and_flow_url ?? fetched?.convert_and_flow_url ?? null;
   const installed = quiz_installed || (fetched?.quiz_installed ?? false);
 
+  const readEngine = useCallback(
+    async (revision: number): Promise<void> => {
+      const turn = ++turnRef.current;
+      const run = runId ? { run_id: runId } : {};
+      const [stepsAnswer, mapAnswer] = await Promise.all([
+        runAppCommand({ name: 'quiz.step_pages', input: { page: quiz_id, revision }, ...run }),
+        runAppCommand({ name: 'map.read', input: { target: previewTarget(quiz_id) }, ...run }),
+      ]);
+      const read = extractQuizSteps(stepsAnswer);
+      const newSteps = read && read.revision >= revision ? read : null;
+      const newMap = extractQuizMap(mapAnswer);
+      const newPreviews = newSteps ? await stepPreviews(newSteps) : null;
+      // An answer from before the owner's own change would put the old steps back.
+      if (turn !== turnRef.current) return;
+      if (newMap) changedRef.current = false;
+      setEngine((old) => ({
+        steps: newSteps ?? old?.steps ?? null,
+        map: newMap ?? old?.map ?? null,
+        previews: newPreviews ?? old?.previews ?? null,
+        reads: (old?.reads ?? 0) + (newPreviews ? 1 : 0),
+      }));
+    },
+    [quiz_id, runId],
+  );
+
   // A quiz id need not start with its campaign's run id, so every command names the run.
   const run_command = useCallback(
-    (command: unknown): Promise<unknown> => {
-      const sent = command as { name?: unknown };
-      if (typeof sent.name === 'string' && sent.name.startsWith('quiz.')) changedRef.current = true;
-      return runAppCommand(runId ? { run_id: runId, ...sent } : sent);
+    async (command: unknown): Promise<unknown> => {
+      const sent = command as { name?: unknown; input?: { revision?: unknown } };
+      const before = sent.input?.revision;
+      const change = typeof sent.name === 'string' && sent.name.startsWith('quiz.') && typeof before === 'number';
+      if (change) {
+        turnRef.current += 1;
+        changedRef.current = true;
+      }
+      const answer = await runAppCommand(runId ? { run_id: runId, ...sent } : sent);
+      if (change) void readEngine(commandRefusal(answer) === null ? revisionAfterChange(answer, before) : before);
+      return answer;
     },
-    [runId],
+    [runId, readEngine],
   );
 
   const storedRevision = storedSteps?.revision ?? null;
   useEffect(() => {
     if (storedRevision === null) return;
-    let cancelled = false;
-    const run = runId ? { run_id: runId } : {};
-    void Promise.all([
-      runAppCommand({ name: 'quiz.step_pages', input: { page: quiz_id, revision: storedRevision }, ...run }),
-      runAppCommand({ name: 'map.read', input: { target: previewTarget(quiz_id) }, ...run }),
-    ]).then(([stepsAnswer, mapAnswer]) => {
-      // An answer from before the owner's own change would put the old steps back.
-      if (cancelled || changedRef.current) return;
-      setEngine({ steps: extractQuizSteps(stepsAnswer), map: extractQuizMap(mapAnswer) });
-    });
+    void readEngine(storedRevision);
     return () => {
-      cancelled = true;
+      turnRef.current += 1;
     };
-  }, [quiz_id, storedRevision, runId]);
+  }, [storedRevision, readEngine]);
 
-  // ICC-4: the reducer reads its initial props once, so steps or a map that
-  // arrive later must remount the view; the same content never does.
-  const viewKey = JSON.stringify([quiz_id, steps, map]);
+  // ICC-4: the reducer reads the stored draft, words and history once, so a
+  // stored quiz that arrives later remounts the view; the engine's reads do not.
+  const viewKey = JSON.stringify([quiz_id, storedSteps, storedMap]);
 
   return (
     <QuizStepView
@@ -165,6 +211,7 @@ export function QuizStepViewHost({
         <QuizPageFrame
           page_ref={props.page_ref}
           revision={props.revision}
+          reload={engine?.reads ?? 0} // the engine writes a step's file only when its steps are read
           quiz_id={props.quiz_id}
           run_command={run_command}
           slots={makeEditorSlots()}

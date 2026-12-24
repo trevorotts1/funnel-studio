@@ -14,6 +14,7 @@ import {
   revisionSchema,
   type BlockMap,
 } from './contract';
+import { apiFetch } from './auth/client';
 import { SESSION_HEADER } from './auth/session-constants';
 import { NEW_CHAT_HREF, chatHref } from './chats';
 
@@ -222,7 +223,7 @@ export async function loadPreviewHtml(
       reason: error instanceof Error && error.message ? error.message : 'The page reference is not valid.',
     };
   }
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? apiFetch;
   let response: Response;
   try {
     response = await fetchImpl(path, previewRequestInit(options.sessionToken));
