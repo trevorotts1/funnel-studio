@@ -14,7 +14,12 @@ import { SESSION_HEADER } from '../../src/lib/auth/session';
 import type { BlockMap } from '../../src/lib/contract';
 import { BLOCK_TEXT } from '../../src/lib/blocks';
 import { previewHtml } from '../../src/lib/files';
+import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import ConversationPage from '../../src/app/c/[chatId]/page';
 import { StoredPicture } from '../../src/components/cards/StoredPicture';
+import { matchAppRoute } from '../../src/components/frame/access';
+import { pictureHref } from '../../src/lib/changes';
 import { setMemorySession } from '../../src/lib/auth/client';
 import { MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
 
@@ -507,5 +512,30 @@ test('SEEIT: a stored picture is asked for with the framed session and shown', a
     createElement(StoredPicture, { pictureRef: `${PAGE}:r3:live_phone`, alt: 'phone width look picture' }),
     () => json({ ok: false }, 404),
     async ({ find }) => assert.equal(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? null, null),
+  );
+});
+
+test('F79: a picture line opens the picture it names over its conversation, and closing takes it off the address', async () => {
+  const address = new URL(pictureHref('chat_demo_1', 'media_1'), 'https://app.example.test');
+  const replaced: string[] = [];
+  const router = { replace: (href: string) => void replaced.push(href) } as unknown as AppRouterInstance;
+  const screen = await ConversationPage({
+    params: Promise.resolve({ chatId: matchAppRoute(address.pathname)!.params.chat_id }),
+    searchParams: Promise.resolve(Object.fromEntries(address.searchParams)),
+  });
+  await withScreen(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(PathnameContext.Provider, { value: address.pathname }, screen),
+    ),
+    (url) =>
+      url === '/api/files/media_1' ? new Response('picture', { headers: { 'content-type': 'image/png' } }) : json({ ok: false }, 404),
+    async ({ find, press }) => {
+      const picture = find((entry) => entry.localName === 'img' && entry.getAttribute('data-picture-ref') === 'media_1');
+      assert.match(picture?.getAttribute('src') ?? '', /^blob:/);
+      await press('Close');
+      assert.deepEqual(replaced, ['/c/chat_demo_1']);
+    },
   );
 });

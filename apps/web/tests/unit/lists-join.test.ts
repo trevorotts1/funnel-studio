@@ -547,6 +547,20 @@ test('a pending publish approval puts the page\'s changes under "goes live", a d
   assert.deepEqual(words(await call()).map((line: unknown[]) => line[0]), [3]);
 });
 
+test('F79: work approved in chat stays off the bar when a later publish request is open, and Discard leaves it', async () => {
+  const { db, call } = changesWorld();
+  const page = (revision: number) => ({ object: { kind: 'page', id: PAGE, revision } });
+  db.tables.approvals.push(
+    { ...publishAsk(page(3)), approval_id: 'approval-2' },
+    { ...publishAsk(page(2)), status: 'approved', decided_by: { kind: 'owner', id: USER_A }, decided_at: T2, decided_in: 'app' },
+  );
+  assert.deepEqual(words(await call()).map((line: unknown[]) => line[0]), [3]);
+  const done = await call({ action: 'discard', chat_id: CHAT_A });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual(commands.map(({ command }) => command.inputs.undo_point), [2], 'the approved revision 2 is put back, not undone');
+  assert.deepEqual(db.tables.approvals.map((row: Row) => row.status), ['changes_requested', 'approved']);
+});
+
 test('undo sends one page.undo, its own revision is not a new change, and a second undo still works', async () => {
   const { call, undo } = changesWorld();
 
@@ -810,6 +824,28 @@ test('a quiz drafted, a test set up and a picture made are listed and counted, e
   );
   assert.equal((await call({ action: 'accept', chat_id: CHAT_A })).status, 200);
   assert.equal((await call()).body.overview.count, 0);
+});
+
+test('F79: a test line opens the Tests screen on the test it names, and on no other', async () => {
+  const { call } = changesWorld();
+  const [first] = engine[A].experiment;
+  engine[A].experiment = ['exp-1', 'exp-10'].map((experiment_id) => ({ ...first, experiment_id }));
+  engine[A].experiment_plan = [
+    stored(A, 'run-a', 'experiment_plan', 'run-a:exp-1:plan', 1, { experiment_id: 'exp-1', page_key: 'solo', frozen_at: T2 }),
+  ];
+  const line = (await call()).body.overview.lines.find((one: Row) => one.item_kind === 'experiment');
+  const address = new URL(line.href, APP);
+  assert.equal(matchAppRoute(address.pathname)?.slot, 'screen:tests');
+  const records = await (await get('tests')).json();
+  const drawn = async (query: Record<string, string>) => {
+    const { props } = await TestsPage({ searchParams: Promise.resolve(query) });
+    const html = renderToStaticMarkup(createElement(ListScreen, { ...props, company_id: A, records }));
+    return { shown: [...html.matchAll(/data-test-id="([^"]+)"/g)].map((found) => found[1]), html };
+  };
+  const named = await drawn(Object.fromEntries(address.searchParams));
+  assert.deepEqual(named.shown, ['exp-1']);
+  assert.match(named.html, /href="\/tests"[^>]*>Show all tests</);
+  assert.deepEqual((await drawn({})).shown, ['exp-1', 'exp-10']);
 });
 
 test('a line of version B opens version B of the page in the editor', async () => {

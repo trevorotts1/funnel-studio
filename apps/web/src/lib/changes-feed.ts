@@ -280,7 +280,9 @@ export function engineChangesFeed(client: SupabaseClient, thread: Pick<ThreadDep
             request.object.id === object &&
             (request.object.revision ?? revision) >= revision,
         );
-        return (found.find((ask) => ask.status === 'pending') ?? found[0])?.approval_id ?? null;
+        // A yes already given wins: a later request must not bring its changes back.
+        const by = (status: string) => found.find((ask) => ask.status === status);
+        return (by('approved') ?? by('pending') ?? found[0])?.approval_id ?? null;
       }
 
       const changes = new Map<string, ChangeRecord>();

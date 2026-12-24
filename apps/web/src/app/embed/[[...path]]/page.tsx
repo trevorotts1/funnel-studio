@@ -51,7 +51,9 @@ function routeElement(path: string, query: Query): React.ReactNode {
       // Command Center opens /embed?campaign=<id> for one campaign: its pages.
       return query.campaign ? <PagesPage searchParams={searchParams} /> : <HomePage />;
     case 'screen:conversation':
-      return <ConversationPage params={Promise.resolve({ chatId: route.params.chat_id })} />;
+      return (
+        <ConversationPage params={Promise.resolve({ chatId: route.params.chat_id })} searchParams={searchParams} />
+      );
     case 'screen:editor':
       return (
         <PageEditorRoute
