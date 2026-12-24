@@ -456,7 +456,7 @@ export async function resolvePageCaller(
     if (typeof claims.owner_id !== 'string' || !ID_PATTERN.test(claims.owner_id)) return { state: 'refused' };
     const role = claims.role === 'owner' ? 'owner' : claims.role === 'member' ? 'member' : null;
     if (!role) return { state: 'refused' };
-    // Off or frozen: load no records. Sign-in would send a signed-in person straight back here.
+    // Off or frozen: load no records. The frame's own switch covers the screen.
     if (claims.app_on !== true) return { state: 'unverified' };
     return { state: 'ok', company_id: claims.company_id, user_id: claims.owner_id, role };
   } catch {
