@@ -876,3 +876,20 @@ test('SEEIT: the real files and preview routes are given the engine reader, on t
     }
   }
 });
+
+test('F65-A1: files and previews answer not found for a company whose app is off', async () => {
+  const h = makeHarness();
+  const headers = sessionHeaders(TOKEN_A);
+  const path = `https://app.example.test/api/preview?campaign=run_a&page=page_a&revision=1`;
+  await h.storage.put(pageStoragePath(COMPANY_A, 'run_a', 'page_a', 1), new TextEncoder().encode('<p>Page</p>'), 'text/html');
+  assert.equal((await h.preview(new Request(path, { headers }))).status, 200, 'the page opens while the app is on');
+
+  h.verifier.tokens.get(TOKEN_A)!.app_on = false;
+  assert.equal((await h.preview(new Request(path, { headers }))).status, 404);
+  assert.equal((await h.preview(new Request('https://app.example.test/api/preview', { headers }))).status, 404);
+  assert.equal((await h.handlers.upload(uploadRequest({ token: TOKEN_A }))).status, 404);
+  const download = await h.handlers.download(new Request('https://app.example.test/api/files/file_a', { headers }), {
+    params: Promise.resolve({ fileId: 'file_a' }),
+  });
+  assert.equal(download.status, 404);
+});
