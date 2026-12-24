@@ -898,6 +898,17 @@ class TestResumeAfterCutOff(ConductorTestCase):
             self.assertEqual(len(replay_tool), 1)
             self.assertIn("Made the solo page, revision 1.", replay_tool[0]["content"])
 
+    def test_a6_a_command_refused_before_the_yes_is_run_when_it_is_sent_again(self):
+        engine, store = self._engine(), MemoryTurnStateStore()
+        call = {"name": "page.create", "arguments": {"page_key": "solo"}}
+        store.save(f"{COMPANY}:turn:turn_a6_refused", {"turn_id": "turn_a6_refused", "done": False, "outcome": None, "steps": [
+            {**call, "call_id": "c1", "result": {"state": "refused", "message": "There is no yes.", "details": {}}, "executed": True}]})
+        model = FakeModel([{"state": "done", "text": "", "tool_calls": [{**call, "id": "c1"}]},
+                           {"state": "done", "text": "Made it.", "tool_calls": []}])
+        outcome = Conductor(model=model, engine=engine, emit=[].append, state_store=store, clock=FixedClock()).run_turn(
+            self.request(turn_id="turn_a6_refused", owner_message="Make the solo page."))
+        self.assertEqual((outcome["state"], [sent["action"] for sent in engine.submitted]), ("done", ["page.create"]))
+
     def test_a6_finished_turn_repeated_returns_stored_outcome_without_running_again(self):
         engine = self._engine()
         store = MemoryTurnStateStore()

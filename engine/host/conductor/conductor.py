@@ -834,6 +834,8 @@ class Conductor:
         arguments: Mapping[str, Any],
     ) -> Optional[int]:
         wanted = canonical_json(arguments)
+        # A refused command did nothing, so after the owner's yes the same command may be sent again.
+        steps = [{} if step["result"].get("state") == "refused" else step for step in steps]
         for index, step in enumerate(steps):
             if (
                 step.get("call_id") == call_id

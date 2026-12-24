@@ -298,6 +298,87 @@ class Engine(unittest.TestCase):
         self.assertEqual((answer["action"], answer["state"]), ("approval.act", "refused"), done.stderr)  # this pack has no Skill 6
         self.assertEqual(answer["message"], "Skill 6's publish gate refused: Skill 6 is not on this machine.")
 
+    def page_plan(self, run_id, **changes):
+        soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"kind": "plan_build", "action": "page.build", "object": {"kind": "campaign", "id": run_id}, "plan": "One page for solo owners.",
+                "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "Nothing is live yet.", **changes}
+
+    def page_yes(self, run_id, approval_id, status="approved", **changes):
+        """One stored approval of this company, as the app keeps it."""
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in) "
+                 "VALUES (%s, %s, 'location-a', %s, %s::jsonb, %s, %s::jsonb, CASE WHEN %s THEN now() END, %s)",
+                 self.company, approval_id, run_id, json.dumps(self.page_plan(run_id, **changes)), status,
+                 *((json.dumps({"kind": "owner", "id": "owner-1"}), True, "app") if status != "pending" else (None, False, None)))
+
+    def test_the_owners_yes_to_a_page_plan_builds_it_once_and_nothing_is_built_without_it(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        inputs = tables.actions()["page.build"]["example"]["inputs"]
+
+        # No yes: the build is refused, the agent asks, and the ask says what is left for the agent.
+        StandInModel.script[:] = [("page__build", inputs), ("approval__ask", {"request": self.page_plan(run_id)})]
+        stopped = self.turn("turn-2", "make me a page")[1]
+        self.assertEqual((stopped["state"], stopped["waiting_on"]), ("waiting", "approval"), stopped)
+        self.assertIn("Nothing is built", json.dumps(StandInModel.asked[-1]["messages"]))
+        self.assertEqual(self.heavy_jobs(), [])
+        (state,), = self.sql("SELECT state FROM public.turn_states WHERE company_id = %s AND state -> 'outcome' ->> 'approval_id' = %s",
+                             self.company, stopped["approval_id"])
+        self.assertIn("promise_id", state["steps"][-1]["result"]["details"]["left"])
+
+        # The owner says yes. What decidedTurnState() in apps/web/src/lib/approvals.ts then writes:
+        self.sql("UPDATE public.approvals SET status = 'approved', decided_by = %s::jsonb, decided_at = now(), decided_in = 'app' "
+                 "WHERE company_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company)
+        state["steps"][-1]["result"]["details"]["status"] = "approved"
+        self.sql("UPDATE public.turn_states SET state = %s::jsonb WHERE company_id = %s AND state ->> 'turn_id' = 'turn-2'",
+                 json.dumps({**state, "done": False, "outcome": None}), self.company)
+
+        # The app's own job for that yes leaves the work to the agent, in the words apps/web/src/lib/job-runner.ts knows it by.
+        act = self.engine_command(run_id, "approval.act", {"approval_id": stopped["approval_id"]}, run_id, "act-plan", kind="campaign")
+        self.assertEqual(self.ask(act)["recovery_action"], "Ask the agent to do it with this yes.")
+        self.assertEqual(self.heavy_jobs(), [])
+
+        # A build the engine refuses uses nothing up; the same command that was refused before the yes is now carried out.
+        StandInModel.script[:] = [("page__build", {**inputs, "picture_limit": 1, "picture_approval_id": None}), ("page__build", inputs)]
+        built = self.turn("turn-2", "make me a page")[1]
+        self.assertEqual((built["state"], bool(built["long_job_id"])), ("done", True), built)
+        self.assertIn("A paid picture needs the owner's yes", json.dumps(StandInModel.asked[-1]["messages"]))
+        jobs = self.heavy_jobs()
+        self.assertEqual([job[0] for job in jobs], [built["long_job_id"]])
+        argv = jobs[0][1]["command"]
+        self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.build", stopped["approval_id"]))
+
+        # The yes is used: another page gets nothing from it, and the same page is the same job.
+        StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again.", ("page__build", inputs)]
+        self.assertEqual(self.turn("turn-3", "one more page")[1]["final_text"], "I need your yes again.")
+        self.assertEqual(self.turn("turn-4", "build it")[1]["long_job_id"], built["long_job_id"])
+        self.assertEqual(self.heavy_jobs(), jobs)
+
+        done, answer = self.sandbox(run_id, argv)  # this pack has no Skill 71, and the engine says so in its own Result
+        self.assertEqual((answer["action"], answer["failure_code"]), ("page.build", "missing_prerequisite"), done.stderr)
+
+    def test_a_yes_to_something_else_builds_nothing(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        self.page_yes("run-other", "apr_run", object={"kind": "campaign", "id": "run-other"})
+        self.page_yes(run_id, "apr_page", object={"kind": "page", "id": f"{run_id}:other:A"})
+        self.page_yes(run_id, "apr_action", action="page.publish")
+        self.page_yes(run_id, "apr_kind", kind="automation_write")
+        self.page_yes(run_id, "apr_late", expires_at="2026-01-01T00:00:00Z")
+        for number, action in enumerate(("page__build", "pages__plan")):
+            StandInModel.script[:] = [(action, inputs if number == 0 else {"promise_id": "promise-1"}), "I need your yes first."]
+            self.assertEqual(self.turn(f"turn-other-{number}")[1]["final_text"], "I need your yes first.")
+        self.assertEqual(self.heavy_jobs(), [])
+
+        self.page_yes(run_id, "apr_yes")
+        self.page_yes(run_id, "apr_newer", status="pending")  # the owner has not answered the newer plan
+        StandInModel.script[:] = [("page__build", inputs), "I am waiting for your yes."]
+        self.assertEqual(self.turn("turn-newer")[1]["final_text"], "I am waiting for your yes.")
+        self.assertEqual(self.heavy_jobs(), [])
+        self.sql("DELETE FROM public.approvals WHERE company_id = %s AND approval_id = 'apr_newer'", self.company)
+        StandInModel.script[:] = [("page__build", inputs)]  # the control: only that was in the way
+        self.assertTrue(self.turn("turn-control")[1]["long_job_id"])
+
     def test_only_the_rows_the_command_began_itself_are_taken_back(self):
         run_id = self.start()
         page = self.save_page(run_id)

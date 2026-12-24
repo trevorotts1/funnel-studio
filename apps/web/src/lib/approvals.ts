@@ -425,17 +425,21 @@ export function approvalActionRequestKey(approvalId: string): string {
 
 // The stored state of a turn that stopped on this approval, with the owner's
 // answer in place of "pending" and its ending taken off, so the resumed turn
-// goes on from here (engine/host/conductor/conductor.py).
+// goes on from here (engine/host/conductor/conductor.py). `left` is what the yes
+// itself does not say (engine/host/compose.py): then the agent does the work.
 export function decidedTurnState(state: Record<string, unknown>, approval: ApprovalRecord): Record<string, unknown> {
-  const answer =
-    approval.status === 'approved'
-      ? `The owner said yes to ${approval.request.action}. The engine is carrying it out now.`
-      : `The owner asked for changes to ${approval.request.action}. It is not approved.`;
+  const action = approval.request.action;
+  const answer = (left: unknown) => {
+    if (approval.status !== 'approved') return `The owner asked for changes to ${action}. It is not approved.`;
+    return Array.isArray(left) && left.length > 0
+      ? `The owner said yes to ${action}. Nothing is started yet: this is your work. Send ${action} now with all its inputs (the yes does not say ${left.join(', ')}). Your command carries this yes, and the yes works once.`
+      : `The owner said yes to ${action}. The engine is carrying it out now.`;
+  };
   const steps = (Array.isArray(state.steps) ? state.steps : []).map((step: unknown) => {
     const result = isObject(step) && isObject(step.result) ? step.result : null;
     const details = result && isObject(result.details) ? result.details : null;
     if (!isObject(step) || details?.approval_id !== approval.approval_id) return step;
-    return { ...step, result: { ...result, message: answer, details: { ...details, status: approval.status } } };
+    return { ...step, result: { ...result, message: answer(details.left), details: { ...details, status: approval.status } } };
   });
   return { ...state, steps, done: false, outcome: null };
 }
