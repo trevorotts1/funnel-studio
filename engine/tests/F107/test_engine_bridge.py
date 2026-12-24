@@ -552,6 +552,14 @@ class TestWriteGateYes(BridgeTestCase):
         self.assertIn("Follow-up: only drafted, not switched on; one person can go through it once only.",
                       self.module.approvals.display(COMPANY_A, approval_id)["lines"])
 
+    def test_a_long_plan_is_asked_and_shown_whole_and_one_character_more_is_refused(self):
+        plan = "\U0001F642" * 2499 + "."
+        approval_id = self.ask(plan_request(plan=plan))
+        self.assertIn(f"Plan: {plan}", self.module.approvals.display(COMPANY_A, approval_id)["lines"])
+        for patch in ({"plan": plan + "."}, {"plan": "One line.\n"}, {"audience": "x" * 301}, {"undo": "One line.\n"}):
+            result = self.module.handle(engine_command(request=plan_request(**patch)))
+            self.assertEqual((result["state"], result["failure_code"]), ("refused", "invalid_input"))
+
     def test_no_yes_an_old_yes_and_another_campaign_are_refused(self):
         approval_id = self.ask(plan_request())
         with self.assertRaisesRegex(Exception, "pending"):

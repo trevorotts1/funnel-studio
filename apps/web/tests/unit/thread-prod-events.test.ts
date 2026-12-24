@@ -14,7 +14,7 @@ import {
 } from '../../src/lib/thread';
 import {
   agentParagraphsForTurn,
-  questionIdFromEvents,
+  mergeThreadViews,
   stoppedCardsForEvents,
   toStoredCardEvents,
 } from '../../src/components/thread/view';
@@ -258,7 +258,12 @@ function seedStoredChat(db: FakeDb): void {
     chat_id: CHAT_A,
     run_id: RUN_A,
     sort_seq: 1,
-    payload: { door_call: 'start_chat', turn_id: TURN_OWNER, page_ref: null },
+    payload: {
+      door_call: 'start_chat',
+      turn_id: TURN_OWNER,
+      page_ref: null,
+      waiting_question: { question_id: 'q_evening', choices: ['Evening', 'Weekend'] },
+    },
     stop_requested: false,
     created_at: T0,
     updated_at: T1,
@@ -281,53 +286,56 @@ function seedStoredChat(db: FakeDb): void {
 
   const messageEvent = {
     event_id: 'message:evt_1',
-    kind: 'message',
     event_type: 'message',
-    company_id: COMPANY_A,
-    chat_id: CHAT_A,
-    turn_id: TURN_OWNER,
+    client_id: COMPANY_A,
     run_id: RUN_A,
     origin: origin(ORIGIN_A),
     occurred_at: T0,
-    created_at: T0,
-    role: 'agent',
-    text: 'Here is the first draft of the evening class page.',
+    body: {
+      chat_id: CHAT_A,
+      turn_id: TURN_OWNER,
+      created_at: T0,
+      role: 'agent',
+      text: 'Here is the first draft of the evening class page.',
+    },
   };
   const questionEvent = {
     event_id: 'card:question:evt_1',
-    kind: 'card',
-    event_type: 'card',
-    card_kind: 'question',
-    company_id: COMPANY_A,
-    chat_id: CHAT_A,
-    turn_id: TURN_OWNER,
+    event_type: 'question',
+    client_id: COMPANY_A,
     run_id: RUN_A,
     origin: origin(ORIGIN_A),
     occurred_at: T1,
-    created_at: T1,
-    record: { kind: 'question', id: 'q_evening' },
-    title: 'A question for you',
-    state: 'waiting_on_owner',
-    content: { text: 'Which class shall I build for?' },
-    payload: {
-      question_id: 'q_evening',
-      questions: [
-        {
-          question_id: 'q_evening',
-          prompt: 'Which class shall I build for?',
-          why: 'To pick the pictures',
-          choices: [
-            { label: 'Evening', suggested: false },
-            { label: 'Weekend', suggested: false },
-          ],
-          suggested_index: 0,
-          allow_custom: false,
-          custom_label: null,
-        },
-      ],
+    body: {
+      kind: 'card',
+      card_kind: 'question',
+      chat_id: CHAT_A,
+      turn_id: TURN_OWNER,
+      created_at: T1,
+      record: { kind: 'question', id: 'q_evening' },
+      title: 'A question for you',
+      state: 'waiting_on_owner',
+      content: { text: 'Which class shall I build for?' },
+      payload: {
+        question_id: 'q_evening',
+        questions: [
+          {
+            question_id: 'q_evening',
+            prompt: 'Which class shall I build for?',
+            why: 'To pick the pictures',
+            choices: [
+              { label: 'Evening', suggested: false },
+              { label: 'Weekend', suggested: false },
+            ],
+            suggested_index: 0,
+            allow_custom: false,
+            custom_label: null,
+          },
+        ],
+      },
+      pictures: [],
+      next_actions: [],
     },
-    pictures: [],
-    next_actions: [],
   };
   const pageEvent = {
     schema_version: '1.0',
@@ -434,8 +442,8 @@ function seedStoredChat(db: FakeDb): void {
   };
 
   const stored: Array<[number, Record<string, unknown>, string]> = [
-    [1, messageEvent, 'message'],
-    [2, questionEvent, 'card_event'],
+    [1, messageEvent, 'named_event'],
+    [2, questionEvent, 'named_event'],
     [3, pageEvent, 'card_event'],
     [4, stoppedEvent, 'card_event'],
     [5, outsideEvent, 'card_event'],
@@ -840,7 +848,6 @@ test('CHATJOIN: an agent message and question stored as the engine\'s named even
   );
   const { events } = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
   assert.deepEqual(agentParagraphsForTurn(events, ['turn_two']), ['Working on the heading.']);
-  assert.equal(questionIdFromEvents(events), 'q_1');
   assert.equal(events.at(-1)?.event_id, 'question:1');
 });
 
@@ -853,6 +860,27 @@ function blockMapCard(occurred_at: string): Record<string, unknown> {
     origin: { door: 'app' },
   });
 }
+
+test('ANSWERS: the question card stays through a poll that brings no new events', async () => {
+  const db = new FakeDb();
+  seedStoredChat(db);
+  const first = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  const poll = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A, { afterEventId: first.events.at(-1)?.event_id });
+  assert.deepEqual(poll.events, []);
+  assert.equal(mergeThreadViews(first, poll).question_id, 'q_evening');
+});
+
+test('ANSWERS: a stop with no question of its own does not bring an old question back', async () => {
+  const db = new FakeDb();
+  seedStoredChat(db);
+  const job = db.tables.jobs.find((row) => row.id === 'job_wait_1');
+  assert.ok(job);
+  job.payload = { ...(job.payload as Row), waiting_question: null };
+  const view = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  assert.ok(view.events.some((event) => event.card_kind === 'question'), 'the old question is still among the events');
+  assert.equal(view.active_job?.waiting_on, 'owner');
+  assert.equal(view.question_id, null);
+});
 
 test('CHATJOIN: viewing an older revision never puts it on the undo list', async () => {
   const db = new FakeDb();
