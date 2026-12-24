@@ -127,6 +127,7 @@ type Client = { box: Box; company: string; name: string; code: string; page: Pag
 test('WALK: one client from start to finish', async (t) => {
   const stack: Stack = await startStack(replyAsModel);
   let browser = null as Browser | null;
+  const calls: string[] = [];
   const clients: Client[] = stack.boxes.map((box, index) => ({ box, name: `Walk Bakery ${index + 1}`, refused: [] }) as unknown as Client);
   const [a, b] = clients;
 
@@ -143,7 +144,7 @@ test('WALK: one client from start to finish', async (t) => {
   const visibleText = (client: Client) => client.frame.locator('body').innerText();
   const shows = (client: Client, words: string, ms = 30_000) =>
     client.frame.getByText(words, { exact: false }).last().waitFor({ state: 'visible', timeout: ms }).catch(async () => {
-      assert.fail(`"${words}" is not on the screen.\nRefused: ${client.refused.slice(-6).join(' | ')}\nScreen: ${(await visibleText(client)).slice(-900)}`);
+      assert.fail(`"${words}" is not on the screen.\nRefused: ${client.refused.slice(-6).join(' | ')}\nScreen: ${(await visibleText(client)).slice(-900)}\nCALLS ${new Date().toISOString()}\n${calls.slice(-25).join('\n')}\nDB ${JSON.stringify(stack.rows(`select seq, event_id, kind, left(text, 700) as text from ufa.events where client_id = '${client.company}' order by seq desc limit 8`), null, 1)}`);
     });
   const openMenu = async (client: Client, label: string) => {
     const entry = NAV_ENTRIES.find((known) => known.label === label);
@@ -209,6 +210,11 @@ test('WALK: one client from start to finish', async (t) => {
       if (url.pathname.startsWith('/api/') && response.status() >= 400) {
         client.refused.push(`${response.request().method()} ${url.pathname} ${response.status()} ${(await response.text().catch(() => '')).slice(0, 160)}`);
       }
+    });
+    client.page.on('requestfinished', async (request) => {
+      if (!request.url().includes('/api/chats') && !request.url().includes('/api/thread')) return;
+      const answer = await request.response(); const text = await answer?.text().catch(() => '') ?? '';
+      calls.push(`${new Date().toISOString().slice(11, 23)} ${request.method()} ${request.url().slice(-120)} ${answer?.status()} ${Math.round(request.timing().responseEnd)}ms working=${/"working":(true|false)/.exec(text)?.[1]} events=${(text.match(/"event_id"/g) ?? []).length}`);
     });
     client.page.on('pageerror', (error) => client.refused.push(`page error: ${error.message}`));
     await client.page.goto(`${client.box.address}/walk/sign-in`);
