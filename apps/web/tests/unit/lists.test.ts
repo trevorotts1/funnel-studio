@@ -401,7 +401,7 @@ function registrationOutcome(opts: {
   eventSource?: string;
   eventAt: string;
   arrivedAt?: string;
-  contactLink?: string | null;
+  contactId?: string;
   client?: string;
   personal?: boolean;
 }): Row {
@@ -415,11 +415,11 @@ function registrationOutcome(opts: {
     record_type: 'outcome',
     outcome_key: opts.outcomeKey === undefined ? null : opts.outcomeKey,
     outcome_kind: 'registration',
-    unit_id: `unit-${opts.recordId}`,
+    unit_id: opts.contactId ?? `unit-${opts.recordId}`,
     arm: opts.arm === undefined ? 'A' : opts.arm,
     page_key: 'solo',
     audience_tag: 'solo',
-    event_source: opts.eventSource ?? 'caf',
+    event_source: opts.eventSource ?? 'convert_and_flow',
     first_source: opts.firstSource === undefined ? 'meta ad' : opts.firstSource,
     latest_source: opts.latestSource === undefined ? 'meta ad' : opts.latestSource,
     event_at: opts.eventAt,
@@ -427,7 +427,6 @@ function registrationOutcome(opts: {
     status: 'confirmed',
     value: null,
     environment: 'live',
-    contact_link: opts.contactLink === undefined ? 'https://crm.example.test/contacts/contact-1' : opts.contactLink,
   };
   if (opts.personal) {
     row.name = PLANTED_NAME;
@@ -448,7 +447,7 @@ function leadRecordsA(): Row[] {
       latestSource: 'meta ad',
       eventAt: '2026-12-22T14:00:00Z',
       arrivedAt: '2026-12-22T14:01:00Z',
-      contactLink: 'https://crm.example.test/contacts/contact-1',
+      contactId: 'contact-1',
       personal: true,
     }),
     registrationOutcome({
@@ -459,7 +458,7 @@ function leadRecordsA(): Row[] {
       latestSource: 'meta ad',
       eventAt: '2026-12-22T14:00:00Z',
       arrivedAt: '2026-12-22T14:05:00Z',
-      contactLink: 'https://crm.example.test/contacts/contact-1',
+      contactId: 'contact-1',
       personal: true,
     }),
     registrationOutcome({
@@ -470,7 +469,7 @@ function leadRecordsA(): Row[] {
       latestSource: 'google search',
       eventAt: '2026-12-22T15:30:00Z',
       arrivedAt: '2026-12-22T15:31:00Z',
-      contactLink: 'https://crm.example.test/contacts/contact-2',
+      contactId: 'contact-2',
     }),
     registrationOutcome({
       recordId: 'rec-3',
@@ -480,7 +479,7 @@ function leadRecordsA(): Row[] {
       latestSource: 'newsletter',
       eventAt: '2026-12-21T10:00:00Z',
       arrivedAt: '2026-12-21T10:01:00Z',
-      contactLink: null,
+      eventSource: 'meta',
     }),
     {
       ...registrationOutcome({ recordId: 'rec-4', outcomeKey: 'booking-1', eventAt: '2026-12-22T16:00:00Z' }),
@@ -503,7 +502,7 @@ function leadRecordB(): Row {
     firstSource: 'company B source',
     latestSource: 'company B source',
     eventAt: '2026-12-22T16:30:00Z',
-    contactLink: 'https://crm.example.test/contacts/contact-b-1',
+    contactId: 'contact-b-1',
     client: COMPANY_B,
     personal: true,
   });
@@ -656,7 +655,7 @@ test('F90-A1: Tests and Leads are built from stored records, latest revision and
     'sign-ups only, newest first, counted once by outcome key, source from the stored source',
   );
   assert.ok(leads.every((row) => row.company_id === COMPANY_A));
-  assert.equal(leads[0].contact_link, 'https://crm.example.test/contacts/contact-2');
+  assert.equal(leads[0].contact_link, 'https://app.convertandflow.com/v2/location/loc-1/contacts/detail/contact-2');
   assert.equal(leads[2].contact_link, null);
 
   assert.throws(() => buildListRows('tests', [...experimentRecordsA(), experimentRecord({ id: 'test-b', run: 'run-b', state: 'planned', pageKey: 'solo', client: COMPANY_B })], COMPANY_A), ListRefusal);
@@ -987,7 +986,7 @@ test('F90-A3: a lead row shows only campaign, version, source, time and the Conv
   assert.ok(firstRow.includes('>Version B<'));
   assert.ok(firstRow.includes('>google search<'));
   assert.ok(firstRow.includes('dateTime="2026-12-22T15:30:00Z"'));
-  assert.ok(firstRow.includes('href="https://crm.example.test/contacts/contact-2"'));
+  assert.ok(firstRow.includes('href="https://app.convertandflow.com/v2/location/loc-1/contacts/detail/contact-2"'));
   assert.ok(firstRow.includes('Open in Convert &amp; Flow'));
   assert.ok(firstRow.includes('target="_blank"'));
   assert.ok(firstRow.includes('rel="noopener noreferrer"'));
@@ -1002,6 +1001,41 @@ test('F90-A3: a lead row shows only campaign, version, source, time and the Conv
     assert.equal(json.includes(personal), false);
   }
   assert.equal(rows.some((row) => isLeadRow(row) && 'email' in row), false);
+});
+
+test('F90-A3: a sign-up line exactly as the engine stores it links to its contact in Convert & Flow', () => {
+  // Every field of the engine's assignment_outcome.json and no other, as its Counting.sign_up writes them.
+  const line = {
+    schema_version: '1.0',
+    client_id: COMPANY_A,
+    workspace_id: 'workspace-a',
+    location_id: 'location-a',
+    run_id: 'run-a',
+    record_id: 'registration:reg-1:confirmed',
+    record_type: 'outcome',
+    unit_id: 'contact-1',
+    experiment_id: null,
+    arm: 'A',
+    assigned_at: null,
+    consent: 'granted',
+    release_id: null,
+    page_key: 'solo',
+    audience_tag: 'solo',
+    event_source: 'convert_and_flow',
+    first_source: null,
+    latest_source: null,
+    provider_key: 'submission-1',
+    outcome_key: 'reg-1',
+    outcome_kind: 'registration',
+    event_at: '2026-12-22T14:00:00Z',
+    arrived_at: '2026-12-22T14:01:00Z',
+    status: 'confirmed',
+    value: null,
+    environment: 'live',
+  };
+  const linkOf = (record: Row) => (buildListRows('leads', [record], COMPANY_A) as LeadListRow[])[0].contact_link;
+  assert.equal(linkOf(line), 'https://app.convertandflow.com/v2/location/location-a/contacts/detail/contact-1');
+  assert.equal(linkOf({ ...line, event_source: 'meta' }), null, 'a visitor another system reported is no contact');
 });
 
 // ---------------------------------------------------------------------------
