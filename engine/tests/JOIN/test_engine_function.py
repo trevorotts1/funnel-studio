@@ -136,7 +136,7 @@ class MemoryFiles:
 class Question(unittest.TestCase):
     """What a turn says and asks, kept through the pinned pack's own event contract; only the disk is a stand-in."""
 
-    def test_a_question_is_stored_and_the_turn_waits_on_the_owner(self):
+    def pinned_pack(self):
         root = Path(tempfile.mkdtemp(prefix="ufa-question-"))
         self.addCleanup(shutil.rmtree, root, True)
         with tarfile.open(ARCHIVE) as pack:
@@ -146,6 +146,29 @@ class Question(unittest.TestCase):
         for name in [name for name in sys.modules if name.split(".")[0] == "ufa"]:
             del sys.modules[name]
         self.enterContext(mock.patch.object(sys, "path", [str(REPO), str(root / "86-ultimate-funnel-ai"), *sys.path]))
+        return root
+
+    def test_the_agent_cannot_make_the_engine_ask_a_web_address(self):
+        """F100-A7 on the pinned pack's own commands: `ads.match_page` reads a page through the same fetch as `offer.scan_page`."""
+        self.pinned_pack()
+        from engine.host.compose import EngineBridge, EngineHost, composed_dispatcher
+        from ufa.campaign.intake import website
+
+        host = EngineHost(company_id="company-1")
+        host.store_connection = mock.MagicMock()  # only the disk is a stand-in
+        dispatcher = composed_dispatcher(host, lambda: datetime.now(timezone.utc))
+        with mock.patch.object(dispatcher.store, "find", return_value=[]):
+            offered = {tool["name"] for tool in EngineBridge(dispatcher, {"company_id": "company-1", "turn_id": "turn-1"}).registry()}
+        self.assertLessEqual({"campaign.start", "page.build", "ads.match_page"}, offered)
+        self.assertLessEqual({"offer.scan_page", "approval.act"}, set(dispatcher._handlers))
+        with mock.patch.object(website, "urlopen", side_effect=OSError("no network in a test")) as asked:
+            read = website.scan_page("https://www.example.com/class", False, dispatcher.engine.intake.fetch)
+        asked.assert_not_called()
+        self.assertEqual(read["refused"], "The page could not be reached, so nothing was read.")
+        self.assertFalse({"offer.scan_page", "approval.act"} & offered)
+
+    def test_a_question_is_stored_and_the_turn_waits_on_the_owner(self):
+        root = self.pinned_pack()
         from engine.host.compose import EngineBridge
         from engine.host.conductor import Conductor, MemoryTurnStateStore
 

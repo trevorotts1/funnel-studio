@@ -35,7 +35,8 @@ from engine.host.toolbox import SkillPack, ToolboxHost
 FILES_BUCKET = "company-files"  # the name lib/sandbox.ts hands every job
 CONNECTION_FIELDS = ("connection_id", "company_id", "connection_name", "kind", "address", "key_name")
 CHAT_REF = re.compile(r"^studio:([0-9a-fA-F-]{36})$")
-OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
+# The agent never decides an approval and never picks a web address to read (F100-A7), so it is never offered these.
+OWNER_ONLY = ("approval.act", "offer.scan_page")
 JOB_LINE = "This takes a while, so it is being worked on now."
 
 
@@ -115,6 +116,13 @@ class EngineHost(CloudStoreHost):
         return self.base_host.fetch_file(client_id, run_id, path)
 
 
+def no_web_page(url: str, *given: Any) -> Any:
+    """The engine's page reader here: `ads.match_page` takes an address from the model too, so no address is asked (F100-A7)."""
+    from ufa.campaign.intake.website import FetchFailed  # type: ignore
+
+    raise FetchFailed("web pages are not read here")
+
+
 def composed_dispatcher(host: Any, clock: Any) -> Any:
     """The dispatcher of the pack's own composition, with the one Funnel Studio approval record in place of
     the box's; None for a pack made before it had a composition."""
@@ -124,7 +132,7 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
         if exc.name not in ("ufa", "ufa.studio", "ufa.studio.composition"):
             raise
         return None
-    engine = composition.compose(host, now=clock)
+    engine = composition.compose(host, now=clock, page_fetch=no_web_page)
     dispatcher, box = engine.dispatcher, engine.approvals
     bridge = cloud_approvals_module(host, now=clock, inner=box)
     for part in vars(engine).values():
