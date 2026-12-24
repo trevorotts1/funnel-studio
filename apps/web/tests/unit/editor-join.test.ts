@@ -14,6 +14,8 @@ import { SESSION_HEADER } from '../../src/lib/auth/session';
 import type { BlockMap } from '../../src/lib/contract';
 import { BLOCK_TEXT } from '../../src/lib/blocks';
 import { previewHtml } from '../../src/lib/files';
+import { StoredPicture } from '../../src/components/cards/StoredPicture';
+import { setMemorySession } from '../../src/lib/auth/client';
 import { MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
 
 // Fable's job 20: the real /p and /q hosts, mounted, with only fetch standing in.
@@ -317,4 +319,95 @@ test('with the engine unreachable the quiz still shows its stored steps', async 
       assert.ok(container.textContent.includes('Stored question'));
     },
   );
+});
+
+test('SEEIT: the words editor shows each step\'s stored words, and Preview walks the map of the changed quiz', async () => {
+  const stepHtml = (words: string) => `<html><body><h2>${words}</h2></body></html>`;
+  const quiz = (names: string[], revision: number) => {
+    const draft = { questions: names.map((id) => ({ id, question: `Question ${id}` })) };
+    const steps = quizStepsFromDraft(draft, QUIZ, revision);
+    assert.ok(steps);
+    return {
+      map: quizMapFromDraft(draft, QUIZ),
+      steps: {
+        ...steps,
+        steps: steps.steps.map((step) => {
+          const html = stepHtml(`Words of ${step.step_id} at ${revision}`);
+          const block = { block_id: `${step.step_id}_heading`, kind: 'heading', parent_id: null, start: 12, end: html.indexOf('</body>') };
+          return { ...step, block_map: { ...step.block_map, blocks: [block] } };
+        }),
+      },
+    };
+  };
+  let stored = quiz(['q1', 'q2'], 2);
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: QUIZ }),
+    (url, command) => {
+      if (url === `/q/${QUIZ}/steps`) {
+        return json({ ok: true, data: { initial_steps: stored.steps, initial_map: stored.map, campaign_run_id: RUN } });
+      }
+      if (url.startsWith('/api/preview')) {
+        const query = new URL(url, 'https://app.example.test').searchParams;
+        if (query.get('campaign') !== QUIZ || query.get('revision') !== String(stored.steps.revision)) return refused();
+        return new Response(previewHtml(stepHtml(`Words of ${query.get('page')} at ${query.get('revision')}`)));
+      }
+      if (command?.action === 'quiz.step_pages') return done(stored.steps);
+      if (command?.action === 'map.read') return done(stored.map);
+      if (command?.action === 'quiz.add_step') {
+        stored = quiz(['q1', 'made_by_engine', 'q2'], 3);
+        return done({ revision: 3 });
+      }
+      return refused();
+    },
+    async ({ find, press, sent }) => {
+      const words = () => {
+        const field = find((entry) => ['input', 'textarea'].includes(entry.localName)) as unknown as { value?: string } | undefined;
+        return field?.value ?? '';
+      };
+      assert.ok(words().includes('Words of q1 at 2'), 'the stored words can be changed');
+
+      await press('New step');
+      const reads = sent.filter((command) => command.action === 'quiz.step_pages').map((command) => command.inputs.revision);
+      assert.deepEqual(reads, [2, 3]);
+      const open = find((entry) => entry.getAttribute('aria-current') === 'true');
+      assert.equal(open?.getAttribute('data-step-id'), 'made_by_engine', 'the new step stays open under its real id');
+      assert.ok(words().includes('Words of made_by_engine at 3'));
+
+      await press('Preview');
+      const title = () => find((entry) => entry.className === 'fs-quiz-preview-title')?.textContent;
+      const titles = [title()];
+      for (let step = 0; step < 2; step += 1) {
+        const choice = find((entry) => entry.className === 'fs-quiz-choice');
+        assert.ok(choice, 'the step leads on');
+        await press(choice.textContent);
+        titles.push(title());
+      }
+      assert.deepEqual(titles, [
+        'Step 1 of 3: Question q1',
+        'Step 2 of 3: Question made_by_engine',
+        'Step 3 of 3: Question q2',
+      ]);
+    },
+  );
+});
+
+test('SEEIT: a stored picture is asked for with the framed session and shown', async () => {
+  setMemorySession({ token: 'framed-session' });
+  try {
+    await withScreen(
+      createElement(StoredPicture, { pictureRef: `${PAGE}:r3:live_phone`, alt: 'phone width look picture', openLarge: true }),
+      () => new Response('picture', { headers: { 'content-type': 'image/png' } }),
+      async ({ find, requests }) => {
+        assert.deepEqual(requests, [`GET /api/files/${encodeURIComponent(`${PAGE}:r3:live_phone`)}`]);
+        assert.match(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? '', /^blob:/);
+      },
+    );
+    await withScreen(
+      createElement(StoredPicture, { pictureRef: `${PAGE}:r3:live_phone`, alt: 'phone width look picture' }),
+      () => json({ ok: false }, 404),
+      async ({ find }) => assert.equal(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? null, null),
+    );
+  } finally {
+    setMemorySession(null);
+  }
 });

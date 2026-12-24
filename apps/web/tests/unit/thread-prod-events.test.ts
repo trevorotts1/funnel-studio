@@ -740,6 +740,10 @@ function seedEngineChat(db: FakeDb): void {
     engineRecord('page_revision', RUN_PAGE, 1, {
       design_record: { layout: 'Split hero', direction: 'Warm evening' },
       look_receipt: { status: 'passed', round: 1, average: 9, failing_lines: [] },
+      pictures: [
+        { view: 'phone', file: 'runs/company/run/solo/A/r1-390.png' },
+        { view: 'desktop', file: 'runs/company/run/solo/A/r1-1440.png' },
+      ],
     }),
     engineRecord('page_revision', RUN_PAGE, 2, {
       design_record: null,
@@ -778,6 +782,9 @@ test('CHATJOIN: the engine\'s own page cards land in the turn they were made in,
     layout_name: 'Split hero',
     art_direction: 'Warm evening',
     look: { look: 'passed' },
+    picture_ref: `${RUN_PAGE}:r1:phone`,
+    narrow_picture_ref: `${RUN_PAGE}:r1:phone`,
+    wide_picture_ref: `${RUN_PAGE}:r1:desktop`,
   });
   assert.equal(second.invalidPayload, false);
   assert.deepEqual((second.payload as { look: unknown }).look, {

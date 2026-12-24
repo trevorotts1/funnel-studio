@@ -12,6 +12,7 @@ import {
   Smartphone,
   Tablet,
 } from 'lucide-react';
+import { apiFetch } from '../../lib/auth/client';
 import {
   ASKING_LABEL,
   ASK_TO_PUBLISH_LABEL,
@@ -351,7 +352,10 @@ export function EditorFrame({
       revision: shownRevision,
     };
     dispatch({ type: 'preview_loading', revision: shownRevision });
-    void loadPreviewHtml(shown, { fetchImpl: fetchRef.current, sessionToken: tokenRef.current }).then((result) => {
+    void loadPreviewHtml(shown, {
+      fetchImpl: fetchRef.current ?? (tokenRef.current ? undefined : apiFetch), // the framed session rides as a header
+      sessionToken: tokenRef.current,
+    }).then((result) => {
       if (cancelled) return;
       if (result.ok) dispatch({ type: 'preview_loaded', html: result.html });
       else dispatch({ type: 'preview_failed', reason: result.reason });
