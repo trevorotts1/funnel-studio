@@ -480,6 +480,7 @@ async function auditKeyboard(
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      if (!node.checkVisibility()) continue; // an item of a closed menu still has a size
       // Tab stops once in a radio group, on the chosen or first one; arrow keys reach the rest.
       if (node instanceof HTMLInputElement && node.type === 'radio' && node.name) {
         const group = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
@@ -979,6 +980,7 @@ for (const width of WIDTHS) {
       await expect(frame.locator('[data-edge-label]')).toHaveCount(DEMO_MAP.connections.length);
 
       const world = frame.locator('.fs-map-world');
+      await expect(world).not.toHaveAttribute('data-zoom', '1'); // the map fits itself to the screen first
       const zoom = Number(await world.getAttribute('data-zoom'));
       await frame.locator('.fs-map-canvas').focus();
       await page.keyboard.press('+');
