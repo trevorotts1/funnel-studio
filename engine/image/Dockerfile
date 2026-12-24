@@ -16,8 +16,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # Skill 6's browser runtime: Playwright's Python client and one headless
 # Chromium with its system libraries. The version is Skill 71's own test pin.
+# procps is the ps command Skill 6 knows its own browser and its lock's owner by.
 RUN python -m pip install --no-cache-dir "playwright==1.64.0" \
     && python -m playwright install --with-deps chromium \
+    && apt-get install -y --no-install-recommends procps \
     && chmod -R a+rX /opt/ufa/browsers
 
 # The hosts start skill scripts with a clean environment, without the ENV above,
