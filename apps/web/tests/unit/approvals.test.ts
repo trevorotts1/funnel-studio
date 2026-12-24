@@ -1155,6 +1155,10 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
         state.filters.push([col, { $in: values }]);
         return api;
       },
+      like(col: string, pattern: string) {
+        state.filters.push([col, { $like: pattern }]);
+        return api;
+      },
       order(col: string, options?: { ascending?: boolean }) {
         state.orders.push({ col, ascending: options?.ascending ?? true });
         return api;
@@ -1183,6 +1187,10 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
       return state.filters.every(([col, value]) => {
         if (value && typeof value === 'object' && '$in' in (value as Record<string, unknown>)) {
           return ((value as { $in: unknown[] }).$in).includes(valueAt(row, col));
+        }
+        if (value && typeof value === 'object' && '$like' in (value as Record<string, unknown>)) {
+          // Only the form the reader sends: the text between two % signs must be in the column.
+          return String(valueAt(row, col)).includes((value as { $like: string }).$like.replace(/^%|%$/g, ''));
         }
         return valueAt(row, col) === value;
       });
@@ -1252,9 +1260,9 @@ function makeFakeSupabase(seed: Record<string, FakeRow[]>) {
     return api;
   }
 
-  // Engine tables (events, records) are in schema ufa; the app's own tables stay in public.
+  // Engine tables (events, records, commands) are in schema ufa; the app's own tables stay in public.
   const from = (engine: boolean) => (name: string) => {
-    assert.equal(engine, name === 'events' || name === 'records', `${name} is read in its own schema`);
+    assert.equal(engine, ['events', 'records', 'commands'].includes(name), `${name} is read in its own schema`);
     return builder(name);
   };
   const schema = (name: string) => {
@@ -1401,7 +1409,10 @@ test('F107-A4: a publish approval shows the split the engine stored for that pag
 test('F107-A4: after every ending of the real finish code the split reads as running, stopped or not settled', async () => {
   const kept = JSON.parse(readFileSync(join(repoRoot, 'engine/tests/F107/finish_records.json'), 'utf8')) as {
     company_id: string; location_id: string; run_id: string;
-    cases: Array<{ name: string; reads: string; records: Array<{ kind: string; record: Record<string, any> }> }>;
+    cases: Array<{
+      name: string; reads: string; records: Array<{ kind: string; record: Record<string, any> }>;
+      commands?: Array<{ request_key: string; run_id: string; command_text: string; result_state: string | null; result_text: string | null }>;
+    }>;
   };
   const reads: Record<string, string | null> = {
     running: 'Running now: version A gets 50 percent, version B gets 50 percent',
@@ -1420,7 +1431,14 @@ test('F107-A4: after every ending of the real finish code the split reads as run
       client_id: record.client_id, kind, record_id: record.record_id ?? record.experiment_id,
       revision: record.revision, seq: 100 + index, run_id: record.run_id, text: JSON.stringify(record),
     }));
-    const fake = makeFakeSupabase({ records: [...page, ...rows] });
+    // A begun command with no result of another action, another campaign and another test sits beside each and must change nothing.
+    const others = (entry.commands ?? []).map((row) => ({ ...row, result_state: null, result_text: null })).flatMap((row) => [
+      // An ask for the owner's yes to a split.finish names that action inside its request; it is not a split.finish.
+      { ...row, request_key: `${row.request_key}:ask`, command_text: JSON.stringify({ action: 'approval.ask', inputs: { experiment_id: 'experiment-1', request: { action: 'split.finish' } } }) },
+      { ...row, request_key: `${row.request_key}:run`, run_id: 'run-other' },
+      { ...row, request_key: `${row.request_key}:test`, command_text: row.command_text.replace('"experiment_id":"experiment-1"', '"experiment_id":"experiment-9"') },
+    ]);
+    const fake = makeFakeSupabase({ records: [...page, ...rows], commands: [...(entry.commands ?? []), ...others] });
     const source = new SupabasePublishRecordSource(fake.client as unknown as SupabaseClient);
     const pages = await source.loadPublishPages(kept.company_id, kept.location_id, kept.run_id);
     assert.deepEqual(pages.map((shown) => [shown.page_id, shown.split]), [[`${kept.run_id}:solo`, reads[entry.reads]]], entry.name);

@@ -217,7 +217,12 @@ class TheSplitAfterTheRealFinishCode(unittest.TestCase):
         for case in kept["cases"]:
             with self.subTest(case["name"]):
                 store = FakeStudioStore([{**row["record"], "kind": row["kind"]} for row in case["records"]])
-                split = _split(store, kept["company_id"], kept["location_id"], kept["run_id"], kept["page_key"])
+                # A begun command with no result of another action and of another test sits beside each and must change nothing.
+                others = [{"result_text": None, "command_text": row["command_text"].replace(*swap)} for row in case["commands"]
+                          for swap in (('"action":"split.finish"', '"action":"split.start"'),
+                                       ('"experiment_id":"experiment-1"', '"experiment_id":"experiment-9"'))]
+                split = _split(store, kept["company_id"], kept["location_id"], kept["run_id"], kept["page_key"],
+                               case["commands"] + others)
                 self.assertEqual(split, self.READS[case["reads"]])
 
     @unittest.skipUnless(ENGINE_SOURCE, "needs the engine's own source and tests (UFA_ENGINE_SOURCE)")
@@ -284,7 +289,7 @@ class FakeApprovalConnection:
         rows = []
         for row in cursor.fetchall():
             item = dict(zip(names, row))
-            if str(item.get("company_id")) == self.company_id:
+            if str(item.get("company_id", item.get("client_id"))) == self.company_id:
                 rows.append(item)
         return _FakeCursor(rows)
 
@@ -309,6 +314,12 @@ class FakeApprovalDatabase:
             "decided_by TEXT, decided_at TEXT, decided_in TEXT, publish_detail TEXT, "
             "created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')), "
             "UNIQUE (company_id, approval_id))"
+        )
+        # The engine store's own command log (ufa/core/store/dialect.py), which the publish detail reads split.finish from.
+        self.anchor.execute(
+            "CREATE TABLE commands (client_id TEXT NOT NULL, request_key TEXT NOT NULL, seq INTEGER NOT NULL, "
+            "run_id TEXT NOT NULL, digest TEXT NOT NULL, command_text TEXT NOT NULL, result_state TEXT, result_text TEXT, "
+            "PRIMARY KEY (client_id, request_key))"
         )
         self.anchor.execute(
             "CREATE VIEW approval_queue AS SELECT id, company_id, approval_id, location_id, run_id, request, "
@@ -500,6 +511,15 @@ class TestEngineAskWithTheEngineStore(BridgeTestCase):
         run = split("split_run", page_key="solo", page_ids={"A": "page_a", "B": "page_b"}, allocation="even",
                     control_traffic=50, variant_traffic=50)
         finish = split("split_finish", kept="A", stopped=True, page_id="page_a")
+        def begun(seq, company, campaign):    # a split.finish in the command log that was begun and has no result
+            self.database.anchor.execute(
+                "INSERT INTO commands VALUES (?, ?, ?, ?, 'digest', ?, NULL, NULL)",
+                (company, f"request-{seq}", seq, campaign,
+                 json.dumps({"action": "split.finish", "inputs": {"experiment_id": "experiment-1", "keep": "A"}},
+                            sort_keys=True, separators=(",", ":"))))
+
+        begun(1, COMPANY_B, RUN)              # another company's and another campaign's change nothing
+        begun(2, COMPANY_A, "run_other")
         planned = "Test planned between version A and version B; it starts only with its own yes"
         running = "Running now: version A gets 50 percent, version B gets 50 percent"
         for name, stored, expected in (
@@ -508,8 +528,13 @@ class TestEngineAskWithTheEngineStore(BridgeTestCase):
                 ("analysis closed, split still on", [experiment("closed_to_analysis"), run], running),
                 ("stopped", [experiment("closed_to_analysis"), run, finish], None),
                 ("promoted", [experiment("verified"), run], None),
-                ("another page", [experiment("collecting", "other"), run], None)):
+                ("another page", [experiment("collecting", "other"), run], None),
+                # Last: from here on this campaign's own command log holds one.
+                ("a split.finish that was begun and has no result", [experiment("collecting"), run],
+                 TheSplitAfterTheRealFinishCode.READS["not settled"])):
             with self.subTest(name):
+                if name.startswith("a split.finish"):
+                    begun(3, COMPANY_A, RUN)
                 self.store.stored = [*publication_records(), *stored]
                 pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
                 self.assertEqual([{**expected_page(), "split": expected}], pages)

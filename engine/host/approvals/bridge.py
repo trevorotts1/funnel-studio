@@ -239,7 +239,36 @@ SPLIT_NOT_SETTLED = ("Not settled: a finish of this test was begun and is not co
                      "or stopped; read the live page")
 
 
-def _split(store: Any, company_id: str, location_id: str, run_id: str, page_key: str) -> Optional[str]:
+# The other finisher, split.finish (ufa/experiments/native_split), stores no record unless the stop is confirmed, so
+# its own stored command is read: the engine store's `commands` rows, whose texts are JSON with sorted keys and no spaces.
+SPLIT_FINISH_COMMANDS_SQL = ("SELECT client_id, command_text, result_text FROM commands WHERE client_id = %s AND run_id = %s "
+                             "AND command_text LIKE %s ORDER BY seq")
+SPLIT_FINISH_COMMANDS = '%"action":"split.finish"%'
+
+
+def _stored_json(text: Any) -> Dict[str, Any]:
+    try:
+        parsed = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        parsed = None
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _split_finish_not_settled(commands: Any, experiment_id: Any) -> bool:
+    """A split.finish of this test that was begun and has no result, or whose result is neither done nor a refusal:
+    Skill 6 was asked to stop the split and nobody stored how far it came. A refusal sent nothing; a done either
+    stored the stop (`split_finish`) or only handed over the by-hand step. (`splitFinishNotSettled` in approvals.ts.)"""
+    for row in commands:
+        command = _stored_json(row["command_text"])
+        inputs = command.get("inputs")
+        if command.get("action") == "split.finish" and isinstance(inputs, dict) and inputs.get("experiment_id") == experiment_id:
+            if _stored_json(row["result_text"]).get("state") not in ("done", "refused"):
+                return True
+    return False
+
+
+def _split(store: Any, company_id: str, location_id: str, run_id: str, page_key: str,
+           commands: Any = ()) -> Optional[str]:
     """The split of one page, from its one open test (`storedSplit` in apps/web/src/lib/approvals.ts).
 
     A verified or restored test, or a stopped split, is over; a test closed to analysis still splits
@@ -260,7 +289,11 @@ def _split(store: Any, company_id: str, location_id: str, run_id: str, page_key:
 
     if body("split_finish").get("stopped") is True:
         return None
-    if tests[-1]["state"] == "unresolved" or body("test_finish").get("state") in FINISH_NOT_CONFIRMED:
+    finish = body("test_finish")
+    # Skill 6 answers failed only once its recipe ran and stopped part way; a refusal sent nothing.
+    failed_after_sending = finish.get("state") == "failed" and finish.get("child_state") != "refused"
+    if (tests[-1]["state"] == "unresolved" or finish.get("state") in FINISH_NOT_CONFIRMED or failed_after_sending
+            or _split_finish_not_settled(commands, tests[-1]["experiment_id"])):
         return SPLIT_NOT_SETTLED
     shares = body("split_run")
     if "control_traffic" in shares and "variant_traffic" in shares:
@@ -287,8 +320,17 @@ class StoredPublishPages:
     apps/web/src/lib/approvals.ts, so both doors show the owner the same detail.
     """
 
-    def __init__(self, store: Callable[[], Any]):
-        self.store = store
+    def __init__(self, store: Callable[[], Any], host: Any = None):
+        self.store, self.host = store, host
+
+    def _split_finish_commands(self, company_id: str, run_id: str) -> List[Dict[str, Any]]:
+        """The campaign's stored split.finish commands, oldest first, each with its result text (None while it has none)."""
+        connection = self.host.store_connection()
+        try:
+            found = connection.execute(SPLIT_FINISH_COMMANDS_SQL, (company_id, run_id, SPLIT_FINISH_COMMANDS)).fetchall()
+        finally:
+            connection.close()
+        return [row if isinstance(row, dict) else {"command_text": row[1], "result_text": row[2]} for row in found]
 
     def load_publish_pages(self, company_id: str, location_id: str, run_id: str) -> List[Dict[str, Any]]:
         pages: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -317,8 +359,9 @@ class StoredPublishPages:
                     bodies["page_revision"] = record["body"]
                 bodies["page_checks"] = checks.get(f"{record_id}:r{installed}") or {}
         shown = [(key, self._page(run_id, key, pages[key])) for key in sorted(pages)]
+        commands = self._split_finish_commands(company_id, run_id) if shown and self.host is not None else ()
         return [{**page, "address": page["address"] or _live_address(store, company_id, location_id, run_id, key),
-                 "split": _split(store, company_id, location_id, run_id, key)} for key, page in shown if page]
+                 "split": _split(store, company_id, location_id, run_id, key, commands)} for key, page in shown if page]
 
     @staticmethod
     def _page(run_id: str, page_key: str, versions: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -561,7 +604,7 @@ def cloud_approvals_module(host: Any, *, store: Any = None, now: Any = None,
         return None
     if store is None and isinstance(host, CloudStoreHost):
         store = lru_cache(maxsize=1)(lambda: _pinned_store(host, now or _utcnow))
-    publish_source = StoredPublishPages(store) if store is not None else None
+    publish_source = StoredPublishPages(store, host) if store is not None else None
     approvals = CloudApprovals(SupabaseApprovalStore(host), publish_source=publish_source, now=now)
     return CloudApprovalsModule(approvals, now=now, inner=inner, store=store)
 

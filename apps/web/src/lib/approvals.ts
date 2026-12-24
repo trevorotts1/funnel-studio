@@ -164,6 +164,32 @@ const SPLIT_KINDS = ['experiment', 'split_run', 'split_finish', 'test_finish'];
 
 // A finish that was begun and never confirmed: sent with no answer yet, no answer at all, or handed to the owner to do by hand.
 const FINISH_NOT_CONFIRMED = ['stopping', 'unknown', 'operator_required'];
+// The other finisher, split.finish (ufa/experiments/native_split), stores no record unless the stop is confirmed, so
+// its own stored command is read: the engine store's `commands` rows, whose texts are JSON with sorted keys and no spaces.
+const SPLIT_FINISH_COMMANDS = '%"action":"split.finish"%';
+
+function storedJsonObject(text: unknown): Record<string, unknown> {
+  try {
+    const parsed = typeof text === 'string' ? (JSON.parse(text) as unknown) : null;
+    return isObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+// A split.finish of this test that was begun and has no result, or whose result is neither done nor a refusal:
+// Skill 6 was asked to stop the split and nobody stored how far it came. A refusal sent nothing; a done either
+// stored the stop (`split_finish`) or only handed over the by-hand step.
+function splitFinishNotSettled(commands: readonly unknown[], experimentId: unknown): boolean {
+  return commands.some((row) => {
+    if (!isObject(row)) return false;
+    const command = storedJsonObject(row.command_text);
+    if (command.action !== 'split.finish' || !isObject(command.inputs) || command.inputs.experiment_id !== experimentId) {
+      return false;
+    }
+    return !['done', 'refused'].includes(String(storedJsonObject(row.result_text).state));
+  });
+}
 const SPLIT_NOT_SETTLED =
   'Not settled: a finish of this test was begun and is not confirmed, so the split may be running or stopped; read the live page';
 
@@ -241,7 +267,13 @@ function storedLiveAddress(rows: readonly unknown[], locationId: string, runId: 
 // The split of one page, from its one open test. A verified or restored test, or a stopped split, is over;
 // a test closed to analysis still splits visitors until a finish stops it, and a finish Skill 6 refused leaves it running.
 // An unresolved test, or a finish that is not confirmed, is neither: nobody knows until the live page is read.
-function storedSplit(rows: readonly unknown[], locationId: string, runId: string, pageKey: string): string | null {
+function storedSplit(
+  rows: readonly unknown[],
+  commands: readonly unknown[],
+  locationId: string,
+  runId: string,
+  pageKey: string,
+): string | null {
   const latest = latestRecords(rows, SPLIT_KINDS, locationId, runId);
   const open = [...latest]
     .filter(([key]) => key.startsWith('experiment|'))
@@ -255,7 +287,15 @@ function storedSplit(rows: readonly unknown[], locationId: string, runId: string
     return isObject(body) ? body : {};
   };
   if (bodyOf('split_finish').stopped === true) return null;
-  if (open.state === 'unresolved' || FINISH_NOT_CONFIRMED.includes(String(bodyOf('test_finish').state))) {
+  const finish = bodyOf('test_finish');
+  // Skill 6 answers failed only once its recipe ran and stopped part way; a refusal sent nothing.
+  const failedAfterSending = finish.state === 'failed' && finish.child_state !== 'refused';
+  if (
+    open.state === 'unresolved' ||
+    FINISH_NOT_CONFIRMED.includes(String(finish.state)) ||
+    failedAfterSending ||
+    splitFinishNotSettled(commands, open.experiment_id)
+  ) {
     return SPLIT_NOT_SETTLED;
   }
   const { control_traffic: a, variant_traffic: b } = bodyOf('split_run');
@@ -294,12 +334,14 @@ export function storedMeasuredChecks(value: unknown): Array<{ check_name: string
 
 // Reads stored page publication records (the engine's `records` rows) and
 // copies their fields into the publish detail unchanged. Records of another
-// company are refused; records of another location are skipped.
+// company are refused; records of another location are skipped. `commands` are
+// the campaign's stored split.finish commands (the engine's `commands` rows).
 export function publishPagesFromStoredRecords(
   rows: readonly unknown[],
   companyId: string,
   locationId: string,
   runId: string,
+  commands: readonly unknown[] = [],
 ): StoredPublishPage[] {
   type Latest = { revision: number; body: Record<string, unknown> };
   const latest = new Map<string, Latest>();
@@ -444,7 +486,7 @@ export function publishPagesFromStoredRecords(
       page_id: `${runId}:${page.pageKey}`,
       page_name: pageName,
       address,
-      split: storedSplit(rows, locationId, runId, page.pageKey),
+      split: storedSplit(rows, commands, locationId, runId, page.pageKey),
       versions,
     });
     if (!parsed.success) {
@@ -466,10 +508,20 @@ export class SupabasePublishRecordSource implements PublishRecordSource {
       .eq('run_id', runId)
       .in('kind', [...PAGE_PUBLICATION_KINDS, ...SPLIT_KINDS, DESTINATION_KIND])
       .order('seq', { ascending: true });
-    if (error) {
+    const finishes = await this.client
+      .schema(ENGINE_SCHEMA).from('commands')
+      .select('command_text, result_text')
+      .eq('client_id', companyId)
+      .eq('run_id', runId)
+      .like('command_text', SPLIT_FINISH_COMMANDS)
+      .order('seq', { ascending: true });
+    // Without the commands nobody can say a split is running, so the detail is refused, not guessed.
+    if (error || finishes.error) {
       throw new ApprovalsError('publish_records_missing', 409, 'The stored page records are not available.');
     }
-    return publishPagesFromStoredRecords(Array.isArray(data) ? data : [], companyId, locationId, runId);
+    return publishPagesFromStoredRecords(
+      Array.isArray(data) ? data : [], companyId, locationId, runId, Array.isArray(finishes.data) ? finishes.data : [],
+    );
   }
 }
 
