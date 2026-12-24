@@ -106,7 +106,7 @@ workflow sets `continue-on-error`.
 | `checks.yml` | one job: web unit tests (`npm run test:unit`), the pipeline tests (`supabase/config`) and the engine's Python tests (`engine/tests`), the production build (`npm run build`), and the phase's one browser test (`apps/web/tests/browser/funnel-studio.spec.ts` through `playwright.config.ts`, on Chromium installed in the job) |
 | `walls.yml` (F94) | the throwaway PostgreSQL migration apply, the company-wall test and the store unit test |
 | `secret-search.yml` | the secret search over the added lines of the pull request |
-| `engine-pin.yml` (F95, added with that piece) | the engine-pin check; it carries the same pull-request trigger and no may-fail marking |
+| `engine-pin.yml` (F95, added with that piece) | the engine-pin check; it carries the same pull-request trigger and no may-fail marking. It has the throwaway database and the pinned pack, so the `F95` and `JOIN` tests that `checks.yml` lists as skipped all run here |
 
 `checks.yml` carries the browser-test step from the start, so no later piece
 edits it. The check-only pull request is the only thing that starts these
