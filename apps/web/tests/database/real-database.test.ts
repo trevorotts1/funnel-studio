@@ -2,11 +2,11 @@
 // service). The unit tests' stand-in database answers for itself, so a wrong column, a missing grant or a rule that
 // refuses a row shows only here. Every call goes through the app's code, with the arguments that code sends.
 //
-//   DB_PG_BIN=<folder with initdb> DB_POSTGREST=<program> node --import tsx --test tests/database/real-database.test.ts
+//   DB_PG_BIN=<folder with initdb> DB_POSTGREST=<program> [UFA_PACK_ARCHIVE=<the pinned pack>] node --import tsx --test tests/database/real-database.test.ts
 import test, { after, afterEach, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
@@ -15,22 +15,30 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+import { makeCommandHandler } from '../../src/app/api/command/route-factory';
 import { makeSupabaseChatsStore } from '../../src/app/api/chats/route-factory';
 import { makeSupabaseLibraryStore } from '../../src/app/api/library/route-factory';
 import { readStoredQuiz } from '../../src/app/q/[quiz]/quiz-data';
 import { createSupabaseConnectRecordStore, createSupabaseSecretVault } from '../../src/components/connect/supabase-adapters';
+import { blockMapFromAnswer, toEngineCommand } from '../../src/components/editor/command-client';
 import { readCampaignPresence } from '../../src/components/home/campaign-presence';
 import { makeSupabaseScreenPrefsStore } from '../../src/components/more/server';
-import { makeSupabaseEventsStore } from '../../src/components/steps/events-server';
-import { SupabaseApprovalsStore, SupabaseApprovalTurnStates, SupabasePublishRecordSource } from '../../src/lib/approvals';
+import { makeEventsHandlers, makeSupabaseEventsStore } from '../../src/components/steps/events-server';
+import { createApprovalsDeps, makeApprovalsHandlers, SupabaseApprovalsStore, SupabaseApprovalTurnStates, SupabasePublishRecordSource } from '../../src/lib/approvals';
+import { SESSION_HEADER, type SessionClaims } from '../../src/lib/auth/session';
 import { SupabaseAuthStore, SupabaseSessionVerifier } from '../../src/lib/auth/supabase-store';
+import { buildSectionCommand, buildStyleCommand } from '../../src/lib/blocks';
 import { CAF_NOT_LINKED_LINE, CAF_SECRET_NAMES, SupabaseCafLinkStore } from '../../src/lib/caf-link';
 import { makeSupabaseChangesStore } from '../../src/lib/changes';
-import { engineChangesFeed } from '../../src/lib/changes-feed';
-import { SupabaseDoorStore } from '../../src/lib/doors';
+import { decideThroughApprovals, engineChangesFeed } from '../../src/lib/changes-feed';
+import {
+  DOOR_BOX_HEADER, DOOR_SIGNATURE_HEADER, DOOR_TIME_HEADER, DOORS_ROUTE, doorSigningText, makeDoorHandler, SupabaseDoorStore,
+} from '../../src/lib/doors';
+import { wordChangeCommandFor } from '../../src/lib/edit';
 import { SupabaseFileRecordStore } from '../../src/lib/files';
-import { closeJobLogins } from '../../src/lib/job-runner';
-import { SupabaseJobStore } from '../../src/lib/jobs';
+import { undoCommand } from '../../src/lib/history';
+import { closeJobLogins, createProductionJobRunner } from '../../src/lib/job-runner';
+import { finishJob, SupabaseJobStore } from '../../src/lib/jobs';
 import { readLiveEventsAfter } from '../../src/lib/live';
 import { createStore, type StoreSession } from '../../src/lib/store';
 import { SupabaseOversightStore } from '../../src/lib/support';
@@ -44,6 +52,7 @@ const DAY = '2026-12-23';
 const dir = mkdtempSync(join(tmpdir(), 'dbreal-'));
 const children: ChildProcess[] = [];
 let sql: (statement: string, user?: string) => string;
+let workerLogin: string;
 let server: SupabaseClient; // the server key
 let person: (who: StoreSession) => SupabaseClient; // a signed-in person's own token
 
@@ -94,6 +103,7 @@ before(async () => {
   const psql = (user: string, ...args: string[]) =>
     execFileSync(join(bin, 'psql'), ['-h', HOST, '-p', String(pg), '-U', user, '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-qAt', ...args], { encoding: 'utf8', env }).trim();
   sql = (statement, user = 'postgres') => psql(user, '-c', statement);
+  workerLogin = `postgresql://worker@${HOST}:${pg}/postgres`;
   await until('the database', () => sql('select 1'));
 
   psql('postgres', '-f', join(HERE, 'supabase.sql'));
@@ -107,7 +117,10 @@ before(async () => {
        run_id text, text text not null, primary key (client_id, kind, record_id, revision));
      create table ufa.events (client_id text not null, event_id text not null, run_id text not null, kind text not null, seq integer not null,
        given_text text not null, text text not null, primary key (client_id, event_id));
+     create table ufa.commands (client_id text not null, request_key text not null, seq integer not null, run_id text not null,
+       digest text not null, command_text text not null, result_state text, result_text text, primary key (client_id, request_key));
      alter table ufa.records enable row level security; alter table ufa.events enable row level security;
+     alter table ufa.commands enable row level security;
      select public.app_live_attach_events(); select public.app_engine_walls();`,
     'worker',
   );
@@ -471,10 +484,13 @@ test('approvals: ask, wait, decide, and the turn that waited hears it', async ()
   assert.deepEqual(await new SupabaseApprovalTurnStates(server).decided(decided.updated!, new Date()), ['turn-1']);
   assert.equal((await store.decide(who.companyId, 'approval-1', 'changes_requested', { kind: 'owner', id: who.userId }, iso(), 'chat')).existing?.status, 'approved');
 
-  const changes = makeSupabaseChangesStore(mine, who);
+  // The bar decides through F107's one decision, as app/api/changes/route.ts connects it; the engine's event writer needs the pack.
+  const deps = createApprovalsDeps({ verifier: new SupabaseSessionVerifier(server), authStore: new SupabaseAuthStore(server), appAddress: 'https://app.example.test', client: server });
+  const changes = makeSupabaseChangesStore(mine, who, null, decideThroughApprovals(() => ({ ...deps, approvalEvents: null })));
   assert.equal((await changes.listApprovals(['approval-1', 'approval-2'])).length, 2);
   const input = { approval_id: 'approval-2', decision: 'approved' as const, decided_by: who.userId, decided_at: iso() };
   assert.equal((await changes.decideApproval(input)).decided_in, 'app');
+  assert.equal((await new SupabaseJobStore({ client: server }).listJobs({ company_id: who.companyId, kind: 'light' })).length, 1, 'the yes sets its action going');
   assert.equal((await store.list(who.companyId)).filter(({ status }) => status === 'approved').length, 2);
 });
 
@@ -555,4 +571,157 @@ test('support and the admin page: caps, the log, and a frozen company', async ()
   assert.equal((await store.freezeCompany(who.companyId, account, Date.now())).already_frozen, true);
   assert.deepEqual((await person(who).from('chats').select('id')).data, []);
   assert.equal((await store.listCompanies()).some(({ company_id }) => company_id === who.companyId), true);
+});
+
+// F93-A3 on the real engine: the box door, the app, then the door again. What is asserted is what the pinned engine stored
+// (engine/tests/F93/engine_server.py names the stand-ins); the unit test of the same name walks the app's side alone.
+test('F93-A3: one campaign through the door, the app and the door again is one record, one chain and one yes', {
+  skip: !process.env.UFA_PACK_ARCHIVE && 'engine-pin.yml runs it, with the pinned pack in UFA_PACK_ARCHIVE',
+  timeout: 300_000,
+}, async (t) => {
+  const APP = 'https://app.example.test';
+  const secret = randomBytes(16).toString('hex');
+  const settings = { APP_ADDRESS: APP, UFA_ENGINE_SECRET: secret, NEXT_PUBLIC_SUPABASE_URL: 'https://db.example.test', SUPABASE_SERVICE_ROLE_KEY: 'not-used' };
+  const realFetch = globalThis.fetch;
+  const engine = spawn('python3', [join(HERE, '../../../../engine/tests/F93/engine_server.py')], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, UFA_WORKER_DB_URL: workerLogin, UFA_ENGINE_SECRET: secret },
+  });
+  t.after(async () => {
+    globalThis.fetch = realFetch;
+    for (const name of Object.keys(settings)) delete process.env[name];
+    engine.kill();
+    if (engine.exitCode === null && engine.signalCode === null) await once(engine, 'exit');
+  });
+  const [ready] = await Promise.race([once(engine.stdout!, 'data'), once(engine, 'exit').then(() => assert.fail('the engine did not start'))]);
+  const engineAddress = String(ready).trim();
+  Object.assign(process.env, settings);
+  // Vercel answers the app's own address; here that address is the engine server.
+  globalThis.fetch = (input, init) => realFetch(String(input).startsWith(`${APP}/api/engine`) ? engineAddress : input, init);
+  const plant = async (body: object) =>
+    (await realFetch(`${engineAddress}/plant`, { method: 'POST', body: JSON.stringify({ company_id: who.companyId, ...body }) })).json() as Promise<Record<string, string>>;
+
+  const who = await company();
+  await new SupabaseOversightStore(server).updateCompany(who.companyId, { app_on: true });
+  const keys = generateKeyPairSync('ed25519');
+  const boxes = new SupabaseAuthStore(server);
+  const box = await boxes.createPairedBox({
+    id: randomUUID(), company_id: who.companyId, public_key: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(), box_address: 'https://box.example.test', paired_at: iso(), owner_user_id: who.userId,
+  });
+  await createSupabaseConnectRecordStore(person(who), server).saveModelConnections(who.companyId, [{
+    connection_id: 'model-1', company_id: who.companyId, connection_name: 'Stand-in', kind: '9router_style', address: 'https://model.example.test/v1',
+    model: 'stand-in', key_name: 'MODEL_KEY_1', chosen: true, healthy: true, last_passed_at: iso(),
+  }]);
+  await createSupabaseSecretVault(server).put(who.companyId, 'MODEL_KEY_1', 'stand-in');
+  const { location_id } = await plant({});
+
+  const jobs = new SupabaseJobStore({ client: server });
+  const door = makeDoorHandler(() => ({ boxes, store: new SupabaseDoorStore(server), jobs, appAddress: APP }));
+  const call = async (body: Record<string, unknown>) => {
+    const words = { version: 1, door: 'chat', request_key: randomUUID(), ...body };
+    const timestamp = iso();
+    const signature = sign(null, Buffer.from(doorSigningText({ box_id: box.id, timestamp, call: words })), keys.privateKey).toString('base64url');
+    const answer = await door(new Request(`${APP}${DOORS_ROUTE}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [DOOR_BOX_HEADER]: box.id, [DOOR_TIME_HEADER]: timestamp, [DOOR_SIGNATURE_HEADER]: signature },
+      body: JSON.stringify(words),
+    }));
+    const said = (await answer.json()) as Record<string, any>;
+    assert.equal(answer.status, 200, JSON.stringify(said));
+    return said;
+  };
+  // The keeper's part: take the queued turn, run it with the app's own runner, store how it ended.
+  const runner = createProductionJobRunner({ client: server, jobs, fetchImpl: globalThis.fetch });
+  assert.ok(runner);
+  const runTurn = async (jobId: string) => {
+    const taken = await claim(who, jobId);
+    assert.ok(taken);
+    const outcome = await runner(taken, { now: () => new Date(), heartbeat: async () => taken, shouldStop: async () => false });
+    assert.equal(outcome.state, 'done', JSON.stringify(outcome));
+    await finishJob(jobs, jobId, who.companyId, taken.attempts, outcome);
+  };
+
+  // 1. The box door starts the campaign.
+  const first = await call({ call: 'start_chat', chat_id: null, words: 'Make me a page for the evening class.', page_ref: null });
+  await runTurn(first.job_id);
+  const started = row(`select run_id from ufa.records where client_id = '${who.companyId}' and kind = 'campaign'`).run_id as string;
+  const { page, html } = await plant({ run_id: started });
+
+  // 2. The app changes the words, a section and a picture, takes the last change back, and asks for one yes.
+  const claims: SessionClaims = { owner_id: who.userId, company_id: who.companyId, role: 'owner', app_on: true, expires_at: iso(Date.now() + 3_600_000) };
+  const verifier = { verify: async () => ({ ok: true as const, claims }) };
+  const session = { [SESSION_HEADER]: 'owner', 'content-type': 'application/json' };
+  const command = makeCommandHandler(() => verifier);
+  const origin = `studio:${first.chat_id}`;
+  const opened = await makeEventsHandlers(() => ({ verifier, storeFor: (owner) => makeSupabaseEventsStore(person(owner), owner) }))
+    .get(new Request(`${APP}/api/events?chat_id=${first.chat_id}`, { headers: session })); // the open chat is what links it to its campaign
+  assert.equal(opened.status, 200, await opened.clone().text());
+  const send = async (sent: unknown) => {
+    const answer = await command(new Request(`${APP}/api/command`, {
+      method: 'POST', headers: session, body: JSON.stringify({ command: { ...toEngineCommand(sent), run_id: started, origin } }),
+    }));
+    const said = (await answer.json()) as Record<string, any>;
+    assert.equal(said.state, 'done', JSON.stringify(said));
+    return said;
+  };
+  const blocksAt = async (revision: number) => {
+    const map = blockMapFromAnswer(await send({ name: 'page.block_map', input: { page, revision } }), { page, revision });
+    assert.ok(map);
+    return { map, of: (kind: string) => map.blocks.find((block) => block.kind === kind)! };
+  };
+  const built = <T,>(made: { ok: true; command: T } | { ok: false }) => (assert.ok(made.ok), made.command);
+  const one = await blocksAt(1);
+  const heading = one.map.blocks.find((block) => html.slice(block.start, block.end).includes('Start today') && block.kind === 'heading')!;
+  await send(built(wordChangeCommandFor({
+    page_ref: page, revision: 1, block_map: one.map, block_id: heading.block_id, offset: html.indexOf('Start today', heading.start), old_text: 'Start today', new_text: 'Start tonight',
+  })));
+  await send(built(buildSectionCommand('down', { page_ref: page, revision: 2, block_id: (await blocksAt(2)).of('section').block_id })));
+  await send(built(buildStyleCommand({ page_ref: page, revision: 3, block_id: (await blocksAt(3)).of('picture').block_id }, 'corner', 24)));
+  await send(built(undoCommand(page, 4)));
+
+  await plant({ run_id: started, installed: 5 });
+  const asked = await send({
+    action: 'approval.ask',
+    inputs: { request: {
+      kind: 'publish', action: 'page.publish', object: { kind: 'page', id: page, revision: 5 }, plan: 'Put the page live.', audience: 'Neighbours', amount: null,
+      expires_at: iso(Date.now() + 86_400_000), undo: 'The page can be put back.',
+    } },
+  });
+  const approvalId = asked.details.approval_id as string;
+  const approvals = makeApprovalsHandlers(() => createApprovalsDeps({ verifier, authStore: boxes, appAddress: APP, client: server }));
+  for (const replayed of [false, true]) {
+    const answer = await approvals.decide(
+      new Request(`${APP}/api/approvals/${approvalId}/decision`, { method: 'POST', headers: session, body: JSON.stringify({ approval_id: approvalId, decision: 'approve' }) }),
+      { params: Promise.resolve({ approvalId }) },
+    );
+    const said = (await answer.json()) as Record<string, any>;
+    assert.deepEqual([answer.status, said.approval?.status, said.replayed], [200, 'approved', replayed], JSON.stringify(said));
+  }
+
+  // 3. The door again, in the same chat.
+  const again = await call({ call: 'start_chat', chat_id: first.chat_id, words: 'Show me where the page stands.', page_ref: null });
+  assert.equal(again.chat_id, first.chat_id);
+  await runTurn(again.job_id);
+  const chat = await call({ call: 'read_chat', chat_id: first.chat_id });
+  assert.deepEqual(chat.chat.campaign_run_ids, [started]);
+  assert.equal(chat.latest_agent_words, 'The page has five saved versions.');
+
+  // What the engine stored: one campaign, one unbroken chain with the undo written as a new revision, one approval, one run of its yes.
+  const mine = `client_id = '${who.companyId}'`;
+  assert.equal(row(`select count(distinct record_id)::int n from ufa.records where ${mine} and kind = 'campaign'`).n, 1);
+  assert.deepEqual(row(`select array_agg(revision order by revision) r, array_agg(distinct record_id) p from ufa.records where ${mine} and kind = 'page_revision'`), { r: [1, 2, 3, 4, 5], p: [page] });
+  assert.deepEqual(
+    row(`select array_agg((command_text::jsonb)->>'action' order by seq) a from ufa.commands where ${mine} and (command_text::jsonb)->>'action' like 'page.%' and (command_text::jsonb)->>'action' not in ('page.block_map', 'page.check')`).a,
+    ['page.change_text', 'page.move_section_down', 'page.set_style', 'page.undo_revision'],
+  );
+  assert.equal(row(`select count(*)::int n from public.approvals where company_id = '${who.companyId}'`).n, 1);
+  assert.equal(row(`select count(*)::int n from public.jobs where company_id = '${who.companyId}' and payload->>'approval_id' = '${approvalId}'`).n, 1);
+  const { events } = await call({ call: 'read_events', after: null, run_id: started });
+  assert.equal(events.length, row(`select count(*)::int n from ufa.events where ${mine}`).n, 'the door reads every event the engine stored');
+  // Every step and message belongs to the one chat; the yes is told once, to the company rather than to a chat.
+  assert.deepEqual(
+    events.filter((event: any) => event.origin?.ref !== origin).map((event: any) => [event.event_type, event.body.approval?.status]),
+    [['approval', 'approved']],
+  );
+  assert.equal(location_id, row(`select location_id from public.approvals where company_id = '${who.companyId}'`).location_id);
 });

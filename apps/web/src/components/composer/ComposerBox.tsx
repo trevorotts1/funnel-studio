@@ -69,6 +69,24 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+export function useLinkedTools(given?: LinkedTools, load?: () => Promise<LinkedTools>): LinkedTools {
+  const [loaded, setLoaded] = useState<LinkedTools>({});
+  useEffect(() => {
+    if (given || !load) return;
+    let mounted = true;
+    load().then(
+      (tools) => {
+        if (mounted) setLoaded(tools);
+      },
+      () => {}, // a failed read keeps "link it first"
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [given, load]);
+  return given ?? loaded;
+}
+
 export const COMPOSER_CSS = `
 .fs-composer { width: 100%; max-width: var(--fs-home-box); margin: 0 auto; min-width: 0; position: relative; }
 .fs-composer-form, .fs-composer { display: flex; flex-direction: column; gap: var(--fs-space-sm); }

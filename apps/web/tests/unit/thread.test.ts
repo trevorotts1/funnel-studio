@@ -691,10 +691,11 @@ test('F75-A4: undo after a turn lists exactly the later revisions and queues one
   const commands = jobsAfter.map((job) => appCommandSchema.parse(job.payload.command));
   assert.deepEqual(
     commands.map((command: any) => `${command.name}:${command.input.page}:${command.input.revision}:${command.input.block_id}`),
+    // Newest first; the first undo of page one saves revision 5, so the next one names 5.
     [
-      'page.undo_revision:page_one:3:page',
-      'page.undo_revision:page_two:1:page',
       'page.undo_revision:page_one:4:page',
+      'page.undo_revision:page_two:1:page',
+      'page.undo_revision:page_one:5:page',
     ],
   );
   for (const job of jobsAfter) {
@@ -815,6 +816,31 @@ test('F75-A4: new chat from here copies up to that turn with the same campaign l
   assert.equal(again.json.chat.chat_id, newChatId);
   assert.equal((await h.store.listChats(COMPANY_A)).length, 2);
   assert.equal(t1.length > 0, true);
+});
+
+test('F75-A4: new chat from here copies the answers the agent gave as stored events, each after its question', async () => {
+  const h = makeHarness();
+  const first = await sendViaRoute(h.route, TOKEN_OWNER_A, { text: 'Which offer sells best?', request_key: 'req_ncfa_1' });
+  const oldChatId = first.json.chat.chat_id as string;
+  const second = (await h.store.insertTurn({
+    company_id: COMPANY_A, chat_id: oldChatId, role: 'owner', text: 'And the next one?', page_ref: null, request_key: 'req_ncfa_2',
+    edited_from_id: null, origin_tag: `studio:${oldChatId}`, created_at: '2026-12-23T08:02:00Z',
+  })).turn.id;
+  const said = (event_id: string, turn_id: string, text: string) =>
+    h.events.add({ event_id, chat_id: oldChatId, turn_id, kind: 'message', role: 'agent', text, created_at: '2026-12-23T08:01:00Z' });
+  said('message:1', first.json.turn.turn_id, 'The spring class.');
+  said('message:2', first.json.turn.turn_id, 'It sold out twice.');
+  said('message:3', second, 'The evening class.');
+
+  const copied = await post(h.route, TOKEN_OWNER_A, { action: 'new_chat_from_here', chat_id: oldChatId, turn_id: second });
+  const turns = await h.store.listTurns(copied.json.chat.chat_id, COMPANY_A);
+  assert.deepEqual(turns.map((turn) => [turn.role, turn.text]), [
+    ['owner', 'Which offer sells best?'],
+    ['agent', 'The spring class.\n\nIt sold out twice.'],
+    ['owner', 'And the next one?'],
+    ['agent', 'The evening class.'],
+  ]);
+  assert.equal((await h.store.listTurns(oldChatId, COMPANY_A)).length, 2, 'the old chat is unchanged');
 });
 
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { ReactNode } from 'react';
 import './globals.css';
 import { AppFrameRouter } from '../components/frame/AppFrameRouter';
+import { BoardStripSlot } from '../components/board-strip/BoardStripSlot';
 import { SetupPill } from '../components/more/SetupPill';
 import { ChatListSlot, DockedAgentSlot } from './c/frame-slots';
 import { TOKEN_CSS } from '../components/ui/tokens';
@@ -27,6 +28,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             'chat-list': <ChatListSlot />,
             'setup-pill': <SetupPill />,
             'docked-agent': <DockedAgentSlot />,
+            'board-strip': <BoardStripSlot />,
           }}
         >
           {children}

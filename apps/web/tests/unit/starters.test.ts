@@ -361,6 +361,21 @@ test('F74-A2: choosing a starter or way only fills the box; back and remove tag 
   assert.equal(homeReducer(start, { type: 'prev_page' }).page, 0);
 });
 
+test('F74-A2: words the owner typed stay through a starter, a way, a picked ad and back', () => {
+  const words = 'Use my grandmother story';
+  let state = homeReducer(initialHomeState(), { type: 'edit_text', text: words });
+  for (const action of [
+    { type: 'select_starter', id: 'make_page' },
+    { type: 'select_way', id: 'from_ad' },
+    { type: 'pick_ad', name: 'Spring Offer Ad', ad_id: 'cr_1' },
+  ] as const) {
+    state = homeReducer(state, action);
+    assert.equal(state.text, words, action.type);
+  }
+  assert.deepEqual([state.selected_starter_id, state.selected_way_id, state.ad_id], ['make_page', 'from_ad', 'cr_1']);
+  assert.equal(homeReducer(state, { type: 'back' }).text, words);
+});
+
 test('F74-A2: the screen shows the starters, then the ways with a back arrow, ready sentence and removable tag', () => {
   const initial = renderHome();
   assert.ok(initial.includes(HOME_HEADING));

@@ -8,6 +8,7 @@ import {
   LIST_LABELS,
   LIST_LOAD_ERRORS,
   LIST_NO_MATCH,
+  LIST_HREFS,
   filterListRows,
   isLeadRow,
   isListKind,
@@ -315,6 +316,8 @@ export function FunnelsList({
   const [campaign, setCampaign] = useState(initial_filter?.campaign ?? '');
   const [second, setSecond] = useState(initial_filter?.state ?? initial_filter?.source ?? '');
 
+  const test = initial_filter?.test; // from the address, so it goes when the address does
+
   const options = listFilterOptions(rows);
   const genericUsesSource = kind === null && options.states.length === 0 && options.sources.length > 0;
   const usesSource = kind === 'leads' || genericUsesSource;
@@ -334,7 +337,7 @@ export function FunnelsList({
 
   const effectiveFilter: ListFilter = usesSource
     ? { campaign, source: second }
-    : { campaign, state: second };
+    : { campaign, state: second, test };
   const shown = filterListRows(rows, { query, filter: effectiveFilter });
 
   const empty = kind ? LIST_EMPTY[kind] : { title: `No ${lower} yet`, description: 'Items will show here.' };
@@ -404,6 +407,11 @@ export function FunnelsList({
               ))}
             </select>
           </div>
+        ) : null}
+        {test ? (
+          <a className="fs-btn" href={LIST_HREFS.tests}>
+            Show all tests
+          </a>
         ) : null}
       </div>
 

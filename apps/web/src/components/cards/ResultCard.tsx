@@ -7,6 +7,7 @@ import {
   emptyWords,
   pageOpenHref,
   toPageCardView,
+  type AdCardPayload,
   type ApprovalDecider,
   type ApprovalRecord,
   type ApprovalViewer,
@@ -127,7 +128,12 @@ function Body({ event, info, props }: BodyProps) {
       return <TableBody payload={payload as TableCardPayload} />;
     case 'report':
       return <ReportBody payload={payload as ReportCardPayload} />;
+    case 'ad': {
+      const { text, lines = [] } = payload as AdCardPayload;
+      return <PlainText text={[...(text ? [text] : []), ...lines].join('\n') || info.plainText} />;
+    }
     case 'audience':
+    case 'audience_plan':
       return (
         <AudienceBody
           event_id={event.event_id}

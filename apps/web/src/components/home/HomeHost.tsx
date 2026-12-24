@@ -4,6 +4,7 @@ import * as React from 'react';
 import { defaultLoadAds } from '../../lib/ads';
 import { apiFetch } from '../../lib/auth/client';
 import { fetchChats } from '../../lib/chats';
+import { loadLinkedTools } from '../composer/linked-tools';
 import { AdPicker } from '../picker/AdPicker';
 import { HomeScreen, type HomeScreenProps } from './HomeScreen';
 
@@ -20,6 +21,7 @@ export function HomeHost({ has_campaign = false, ...rest }: Omit<HomeScreenProps
       {...rest}
       has_campaign={has_campaign}
       load_has_campaign={companyHasCampaign}
+      load_linked_tools={loadLinkedTools}
       ad_picker={(p) => (
         <AdPicker
           open={p.open}

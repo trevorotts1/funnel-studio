@@ -66,7 +66,7 @@ function refuse(refusal: string, message: string, status: number): Response {
   return jsonResponse({ ok: false, refusal, message }, status);
 }
 
-function readCommand(body: unknown): Checked | null {
+export function readCommand(body: unknown): Checked | null {
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) return null;
   const sent = parsed.data.command;
@@ -105,7 +105,11 @@ function campaignOf(campaigns: EngineRecord[], runId: string | undefined, target
   );
 }
 
-async function engineCommand(session: StoreSession, command: Checked): Promise<Record<string, unknown> | null> {
+export async function engineCommand(
+  session: StoreSession,
+  command: Checked,
+  options: { fetchImpl?: typeof fetch } = {},
+): Promise<Record<string, unknown> | null> {
   const { action, inputs } = command;
   const named = namedTarget(command);
   const common = {
@@ -136,9 +140,9 @@ async function engineCommand(session: StoreSession, command: Checked): Promise<R
   const seen: unknown = inputs.revision ?? inputs.request?.object.revision;
   const needsPage = named?.kind === 'page' && seen === undefined;
   const [campaigns, bindings, pages] = await Promise.all([
-    readEngineRecords(session, ['campaign']),
-    readEngineRecords(session, ['binding']),
-    needsPage ? readEngineRecords(session, ['page_revision']) : [],
+    readEngineRecords(session, ['campaign'], options),
+    readEngineRecords(session, ['binding'], options),
+    needsPage ? readEngineRecords(session, ['page_revision'], options) : [],
   ]);
   const campaign = campaignOf(campaigns, command.run_id, named);
   if (!campaign) return null;
