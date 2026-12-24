@@ -36,6 +36,8 @@ class Outside(real.Played):
         host, path = self.headers["Host"].split(":")[0], self.path.split("?")[0]
         if host == LIBRARY:
             return self.say(*page_author.picture(path))
+        if host in page_author.FONTS:
+            return self.say(*page_author.typeface(host, self.path))
         if host != MODEL:
             return super().answer(body)
         messages = json.loads(body)["messages"]
@@ -66,6 +68,8 @@ class ClientPage(real.RealPublish):
         join.StandInModel.script[:] = [(name, inputs), "I have sent it."]
         status, outcome = self.turn(turn, run_id=run_id)
         self.assertEqual(status, 200, outcome)
+        if outcome.get("long_job_id"):  # the turn ends there: the job goes on without it
+            return {"state": "running"}
         return json.loads(join.StandInModel.asked[-1]["messages"][-1]["content"]) if outcome["state"] == "done" else outcome
 
     def owner_says_yes(self):
@@ -103,7 +107,7 @@ class ClientPage(real.RealPublish):
         for number, some in enumerate((said, {"page_pictures": pictures})):
             answers = {"answers": [{"name": name, "value": value} for name, value in some.items()]}
             self.agent_sends(f"turn-ask-{number}", run_id, "offer__answer", answers)
-            self.assertIn(next(iter(some.values())), self.owner_says_yes()["plan"])
+            self.assertIn(json.dumps(next(iter(some.values()))), self.owner_says_yes()["plan"], "the owner reads the exact words")
             self.assertEqual(self.agent_sends(f"turn-answer-{number}", run_id, "offer__answer", answers)["state"], "done")
 
         self.agent_sends("turn-plan-2", run_id, "approval__ask", plan)

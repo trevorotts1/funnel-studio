@@ -11,6 +11,7 @@ import re
 import sys
 from functools import cache
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image, ImageDraw
 
@@ -183,6 +184,18 @@ def picture(name):
     kind = name.rpartition(".")[2]
     drawn.save(kept, kind)
     return kept.getvalue(), f"image/{kind}"
+
+
+FONTS = ("fonts.googleapis.com", "fonts.gstatic.com")
+
+
+def typeface(host, path):
+    """Google Fonts: every family it is asked for is answered with one real typeface, Source Sans 3 (SIL Open Font License)."""
+    if host == FONTS[1]:
+        return (Path(__file__).parent / "source-sans-3-latin.woff2").read_bytes(), "font/woff2"
+    families = [one.split(":")[0] for one in parse_qs(urlsplit(path).query).get("family", [])]
+    return "".join(f'@font-face {{ font-family: "{one}"; font-weight: 200 900; src: url(https://{FONTS[1]}/face.woff2) format("woff2"); }}\n'
+                   for one in families).encode(), "text/css"
 
 
 def letters_of(shown, pack):

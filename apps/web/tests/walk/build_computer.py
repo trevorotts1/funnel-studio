@@ -50,6 +50,8 @@ class Outside(real.Played):
         host, path = self.headers["Host"].split(":")[0], self.path.split("?")[0]
         if host == PICTURES:
             return self.say(*page_author.picture(path))
+        if host in page_author.FONTS:
+            return self.say(*page_author.typeface(host, self.path))
         if host not in NAMES:
             return super().answer(body)
         headers = {name: value for name, value in self.headers.items() if name.lower() not in ("host", "connection", "content-length")}
