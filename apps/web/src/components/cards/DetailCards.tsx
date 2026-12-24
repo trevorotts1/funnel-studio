@@ -21,6 +21,7 @@ import {
   type VersionsListPayload,
 } from '../../lib/cards';
 import { StoredPicture } from './StoredPicture';
+import { markReportRead } from '../../lib/setup';
 
 // S4 — the remaining result cards, each built only from its stored payload.
 
@@ -299,6 +300,7 @@ export function TableBody({ payload }: { payload: TableCardPayload }) {
 }
 
 export function ReportBody({ payload }: { payload: ReportCardPayload }) {
+  React.useEffect(markReportRead, []);
   return (
     <div className="flex flex-col gap-1" data-report-card="true">
       <p className="m-0 text-[13px] font-semibold text-[color:var(--fs-ink)]">{payload.title}</p>
