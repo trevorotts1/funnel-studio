@@ -128,7 +128,7 @@ class ClientPage(real.RealPublish):
 
         # The time of the first computer ends while the second file is written. The first is with the company's files by then.
         first, second = "copy/internal-manuscript.md", "copy/public-copy.md"
-        wants = lambda messages: str(messages[-1]["content"]).rpartition("## Expected outputs")[2].split("\n")  # noqa: E731
+        wants = lambda messages: ["", *str(messages[-1]["content"]).split("## Expected outputs")[1:]][-1].split("\n")  # noqa: E731, a review has no such part
         self.silent = lambda messages: f"- {second}" in wants(messages)
 
         def first_file_is_home():
