@@ -125,6 +125,15 @@ const AUDIENCE_PAYLOAD: AudienceCardPayload = {
   ],
 };
 
+// The engine's own card contents (card_event.json, phase_one_content).
+const AUDIENCE_PLAN_CONTENT = {
+  audiences: [
+    { name: 'Solo owners', tag: 'solo', reason: 'Half of the buyers.' },
+    { name: 'Creators', tag: 'creators', reason: 'They ask for it most.' },
+  ],
+};
+const AD_CONTENT = { text: 'Two ads are written.', lines: ['Learn in one evening', 'Book your seat'] };
+
 const REPORT_PAYLOAD: ReportCardPayload = {
   title: 'Weekly report',
   summary: 'Stored summary.',
@@ -137,6 +146,8 @@ const PAYLOAD_FOR: Record<CardKind, unknown> = {
   quiz: QUIZ_PAYLOAD,
   table: TABLE_PAYLOAD,
   audience: AUDIENCE_PAYLOAD,
+  audience_plan: AUDIENCE_PLAN_CONTENT,
+  ad: AD_CONTENT,
   report: REPORT_PAYLOAD,
   approval: FIX.approval,
   numbers: FIX.tile_data,
@@ -158,6 +169,8 @@ const FINISHED_MARKERS: Record<CardKind, string[]> = {
   quiz: ['Which cake are you', 'Waiting for yes', 'Look: blocked', 'Headline contrast failed.'],
   table: ['Pages by state', 'Creators page'],
   audience: ['Solo owners', 'Creators', 'Keep', 'Change', 'Drop', 'Confirm the set'],
+  audience_plan: ['Solo owners', 'Half of the buyers.', 'Creators', 'Keep', 'Change', 'Drop', 'Confirm the set'],
+  ad: ['Two ads are written.', 'Learn in one evening', 'Book your seat'],
   report: ['Weekly report', 'Sign-ups rose.'],
   approval: ['Publish the page for solo owners', 'https://www.example.com/solo', 'Look: passed', 'Look: round 2 of 3'],
   numbers: ['Outcome ledger (F36)', 'not counted', 'Solo owners'],
@@ -308,6 +321,13 @@ test('F77-A1: an unknown card kind is plain text, never dropped, never guessed, 
 // ---------------------------------------------------------------------------
 
 test('F77-A2: every card kind and every state is drawn from a sample event, with state in words', () => {
+  // The kinds of the engine's card_event.json; its question is drawn by the question card (F78).
+  const engineKinds = [
+    'ad', 'audience_plan', 'page', 'quiz', 'report', 'picture', 'stopped', 'block_map', 'history_list',
+    'versions_list', 'map', 'links', 'tile_data', 'tile_request', 'quiz_steps', 'design',
+  ];
+  assert.deepEqual(engineKinds.filter((kind) => !isKnownCardKind(kind)), []);
+
   for (const kind of CARD_KINDS) {
     assert.equal(isKnownCardKind(kind), true);
 

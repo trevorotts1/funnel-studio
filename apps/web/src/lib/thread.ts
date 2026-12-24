@@ -1037,7 +1037,7 @@ function linkedRunsFor(rows: readonly StoredEngineEvent[], chatId: string, linke
 // The engine's own events and records never name a chat turn (its contract allows
 // no extra field), so what it made belongs to the owner turn it was made during.
 // Engine times are whole seconds, so a turn counts from the start of its second.
-function turnIdAt(turns: readonly TurnRecord[], at: unknown): string | null {
+export function turnIdAt(turns: readonly TurnRecord[], at: unknown): string | null {
   const ms = typeof at === 'string' ? Date.parse(at) : Number.NaN;
   if (!Number.isFinite(ms)) return null;
   let found: TurnRecord | null = null;
@@ -1088,7 +1088,8 @@ function isScreenRead(event: Record<string, unknown>): boolean {
 const PAGE_CARD_STATES: Record<string, string> = { live: 'live', waiting_on_owner: 'waiting_for_yes' };
 
 // The engine's page and quiz cards name their stored record; the card on screen
-// needs that record's name, layout and look.
+// needs that record's name, layout and look. Its audience card also needs to know
+// whether the owner has confirmed the set since.
 async function withRecordPayloads(
   client: SupabaseClient,
   companyId: string,
@@ -1098,6 +1099,9 @@ async function withRecordPayloads(
     if (event.payload !== undefined) return null;
     const page = event.card_kind === 'page' ? enginePageOf(event) : null;
     if (page) return { kind: 'page_revision', id: page.page, revision: page.revision };
+    if (event.card_kind === 'audience_plan' && isRecord(event.record) && typeof event.record.id === 'string') {
+      return { kind: 'audience_set', id: event.record.id, revision: event.record.revision };
+    }
     const record = event.card_kind === 'quiz' && isRecord(event.record) ? event.record : null;
     if (record?.kind !== 'quiz' || typeof record.id !== 'string') return null;
     return { kind: 'quiz', id: record.id, revision: record.revision ?? 'newest' };
@@ -1112,21 +1116,27 @@ async function withRecordPayloads(
     .schema(ENGINE_SCHEMA).from('records')
     .select('client_id, kind, record_id, revision, text')
     .eq('client_id', companyId)
-    .in('kind', ['page_revision', 'quiz'])
+    .in('kind', ['page_revision', 'quiz', 'audience_set'])
     .in('record_id', [...ids])
     .order('revision', { ascending: true });
-  if (error) throw new Error('page and quiz records could not be read');
+  if (error) throw new Error('page, quiz and audience records could not be read');
   const bodies = new Map<string, Record<string, unknown>>();
+  const confirmedAt = new Map<string, number>();
   for (const row of Array.isArray(data) ? data : []) {
-    if (row.client_id !== companyId) throw new Error('page or quiz record belongs to another company');
+    if (row.client_id !== companyId) throw new Error('page, quiz or audience record belongs to another company');
     const envelope: unknown = JSON.parse(row.text);
     if (!isRecord(envelope) || !isRecord(envelope.body)) continue;
     bodies.set(`${row.kind}|${row.record_id}|${row.revision}`, envelope.body);
     bodies.set(`${row.kind}|${row.record_id}|newest`, envelope.body);
+    if (row.kind === 'audience_set' && envelope.body.status === 'confirmed') confirmedAt.set(row.record_id, Number(row.revision));
   }
   return events.map((event) => {
     const record = recordOf(event);
     if (!record) return event;
+    if (record.kind === 'audience_set') {
+      if (!isRecord(event.content)) return event;
+      return { ...event, payload: { ...event.content, confirmed: (confirmedAt.get(record.id) ?? 0) >= Number(record.revision ?? 1) } };
+    }
     const body = bodies.get(`${record.kind}|${record.id}|${record.revision}`) ?? {};
     const isQuiz = record.kind === 'quiz';
     const holder = isQuiz && isRecord(body.design) ? body.design : body;

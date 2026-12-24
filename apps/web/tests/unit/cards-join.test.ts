@@ -35,7 +35,7 @@ const STOPPED = card('evt_stopped', 'stopped', {
   content: { stopped: ['Writing the headline'], finished: [], could_not_stop: [] },
 });
 
-function draw(events: ThreadEvent[], viewer: ApprovalViewer | null): string {
+function draw(events: ThreadEvent[], viewer: ApprovalViewer | null, request_key = 'req_1'): string {
   const view: ThreadView = {
     ...emptyThreadView(),
     chat: {
@@ -57,7 +57,7 @@ function draw(events: ThreadEvent[], viewer: ApprovalViewer | null): string {
         role: 'owner',
         text: 'Make a page.',
         page_ref: null,
-        request_key: 'req_1',
+        request_key,
         edited_from_id: null,
         origin_tag: `studio:${CHAT_ID}`,
         created_at: '2026-12-23T12:00:00Z',
@@ -90,4 +90,19 @@ test('CARDS: a question card reads as its words, never as stored JSON, and a sto
   assert.ok(cardsOf(html).includes('Which class shall I build for?'));
   assert.ok(!html.includes('question_id'));
   assert.equal(html.split('Writing the headline').length - 1, 1);
+});
+
+test("F77-A3: the engine's audience card asks for keep, change or drop until the owner's stored message confirms it", () => {
+  const plan = card('card:1', 'audience_plan', {
+    record: { kind: 'audience_plan', id: 'set:run_1', revision: 1 },
+    title: 'Your audiences',
+    state: 'draft',
+    content: { audiences: [{ name: 'Solo owners', tag: 'solo', reason: 'Half of the buyers.' }] },
+  });
+  const asking = cardsOf(draw([plan], null));
+  assert.match(asking, /Solo owners.*Half of the buyers\..*Keep.*Change.*Drop.*Confirm the set/);
+  assert.equal(asking.includes('{&quot;'), false, 'no stored JSON on the card');
+  const reloaded = cardsOf(draw([plan], null, 'audience-confirm:card:1'));
+  assert.match(reloaded, /Set confirmed/);
+  assert.equal(reloaded.includes('Confirm the set'), false);
 });

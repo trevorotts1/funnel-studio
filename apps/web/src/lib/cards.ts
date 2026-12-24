@@ -63,6 +63,8 @@ export const CARD_KINDS = [
   'quiz',
   'table',
   'audience',
+  'audience_plan',
+  'ad',
   'report',
   'approval',
   'numbers',
@@ -90,6 +92,8 @@ export const CARD_KIND_WORDS: Record<CardKind, string> = {
   quiz: 'Quiz',
   table: 'Table',
   audience: 'Audience set',
+  audience_plan: 'Audience set',
+  ad: 'Ads',
   report: 'Report',
   approval: 'Approval',
   numbers: 'Numbers',
@@ -111,6 +115,8 @@ export const CARD_EMPTY_WORDS: Record<CardKind, string> = {
   quiz: 'No quiz yet.',
   table: 'No table rows yet.',
   audience: 'No audiences in this set.',
+  audience_plan: 'No audiences in this set.',
+  ad: 'No ads yet.',
   report: 'No report yet.',
   approval: 'No approval request.',
   numbers: 'No numbers yet.',
@@ -221,11 +227,35 @@ export type QuizCardPayload = z.infer<typeof quizCardPayloadSchema>;
 export const audienceRowSchema = z.object({
   row_key: idSchema,
   audience_name: lineSchema,
+  reason: lineSchema.optional(),
 });
 export const audienceCardPayloadSchema = z.object({
   rows: z.array(audienceRowSchema),
+  confirmed: z.boolean().optional(),
 });
 export type AudienceCardPayload = z.infer<typeof audienceCardPayloadSchema>;
+
+// The engine's own audience card (card_event.json, card_kind audience_plan), read as the same table.
+export const audiencePlanPayloadSchema = z
+  .object({
+    audiences: z.array(z.object({ name: lineSchema, tag: idSchema.optional(), reason: lineSchema })),
+    confirmed: z.boolean().optional(),
+  })
+  .transform(({ audiences, confirmed }): AudienceCardPayload => ({
+    rows: audiences.map(({ name, tag, reason }, index) => ({
+      row_key: tag ?? `audience_${index + 1}`,
+      audience_name: name,
+      reason,
+    })),
+    confirmed,
+  }));
+
+// The engine's ad card: the stored words of the ads.
+export const adCardPayloadSchema = z.object({
+  text: z.string().min(1).optional(),
+  lines: z.array(lineSchema).optional(),
+});
+export type AdCardPayload = z.infer<typeof adCardPayloadSchema>;
 
 export const tableCardPayloadSchema = z.object({
   caption: lineSchema.optional(),
@@ -259,6 +289,8 @@ export const CARD_PAYLOAD_SCHEMAS: Record<CardKind, z.ZodType> = {
   quiz: quizCardPayloadSchema,
   table: tableCardPayloadSchema,
   audience: audienceCardPayloadSchema,
+  audience_plan: audiencePlanPayloadSchema,
+  ad: adCardPayloadSchema,
   report: reportCardPayloadSchema,
   approval: approvalSchema,
   numbers: tileDataSchema,
@@ -582,8 +614,17 @@ export const AUDIENCE_CHOICE_WORDS: Record<AudienceChoice, string> = {
   drop: 'Drop',
 };
 
+const AUDIENCE_CONFIRM_PREFIX = 'audience-confirm:';
+
 export function audienceConfirmationKey(eventId: string): string {
-  return `audience-confirm:${eventId}`;
+  return `${AUDIENCE_CONFIRM_PREFIX}${eventId}`;
+}
+
+// The audience cards the owner's stored messages have already confirmed.
+export function confirmedAudienceEventIds(messages: readonly { request_key: string | null }[]): string[] {
+  return messages.flatMap(({ request_key }) =>
+    request_key?.startsWith(AUDIENCE_CONFIRM_PREFIX) ? [request_key.slice(AUDIENCE_CONFIRM_PREFIX.length)] : [],
+  );
 }
 
 export function buildAudienceConfirmation(

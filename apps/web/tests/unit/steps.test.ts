@@ -174,6 +174,10 @@ class MemoryEventsStore implements EventsStore {
     this.addLink(chatId, runId);
   }
 
+  async listTurns() {
+    return [];
+  }
+
   async listEvents(): Promise<StoredEventRow[]> {
     this.listEventsCalls += 1;
     return this.rows
@@ -1290,6 +1294,38 @@ test('ANSWERS: the question the engine stores as a named event reaches the quest
   assert.equal(card?.questions[0].prompt, 'Which class?');
   assert.deepEqual(card?.questions[0].choices.map((choice) => choice.label), ['Morning', 'Evening']);
   assert.equal(findQuestionCardInEvents(events, 'q_2'), null, "another chat's question stays out");
+});
+
+test("F76-A2: the engine's own steps, which name no turn, count only in the owner turn they were made during", async () => {
+  const db = new FakeSupabase();
+  db.seed('chats', { id: CHAT_ROW_A, company_id: COMPANY_A, title: 'Own chat' });
+  // The first turn is stored within the second the engine stamps on its step.
+  const turns = [
+    ['turn_1', 'owner', '2026-12-23T12:00:00.900Z'],
+    ['turn_1_answer', 'agent', '2026-12-23T12:00:20Z'],
+    ['turn_2', 'owner', '2026-12-23T12:05:00Z'],
+  ];
+  turns.forEach(([id, role, created_at], index) =>
+    db.seed('turns', { id, company_id: COMPANY_A, chat_id: CHAT_ROW_A, seq: index + 1, role, text: 'Words', created_at }));
+  const made: Array<[string, string, StepState]> = [
+    ['s1', '2026-12-23T12:00:00Z', 'now'],
+    ['s2', '2026-12-23T12:00:30Z', 'done'],
+    ['s3', '2026-12-23T12:05:01Z', 'now'],
+  ];
+  made.forEach(([event_id, occurred_at, state], index) => {
+    const step = stepEvent({ event_id, run_id: RUN_LINKED, occurred_at, state, step: 'page.words', line: `Line ${event_id}`, origin: origin(`studio:${CHAT_ROW_A}`) });
+    assert.equal('turn_id' in step, false, "the engine's step contract has no turn");
+    db.seed('events', { client_id: COMPANY_A, event_id, run_id: RUN_LINKED, kind: 'step_event', seq: index + 1, text: JSON.stringify(step) });
+  });
+  const verifier = new StandInVerifier();
+  verifier.register(TOKEN_A, COMPANY_A, USER_A);
+  const { get } = makeEventsHandlers(() => ({ verifier, storeFor: (session) => makeSupabaseEventsStore(db as unknown as SupabaseClient, session) }));
+  const fetchRoute = ((path: string) => get(new Request(`${APP}${path}`, { headers: { [SESSION_HEADER]: TOKEN_A } }))) as typeof fetch;
+  const { events } = await fetchChatEvents({ chat_id: CHAT_ROW_A }, fetchRoute);
+  const first = summarizeSteps(events, `studio:${CHAT_ROW_A}`, 'turn_1');
+  const second = summarizeSteps(events, `studio:${CHAT_ROW_A}`, 'turn_2');
+  assert.deepEqual([first.headline, first.mine.map((step) => step.event_id)], ['Done in 2 steps', ['s1', 's2']]);
+  assert.deepEqual([second.headline, second.mine.map((step) => step.event_id)], ['Working, step 1', ['s3']]);
 });
 
 test('F76 store: company from the verified session, filters on every query, rogue rows refused', async () => {
