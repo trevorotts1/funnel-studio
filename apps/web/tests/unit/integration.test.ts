@@ -916,6 +916,7 @@ function makeCrossWorld() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const authStore = new MemoryAuthStore();
+  authStore.addCompany({ company_id: COMPANY, company_name: 'Company', app_on: true });
   authStore.addBox({ id: 'box_a', company_id: COMPANY, public_key: publicKeyPem, box_address: CC_A, owner_user_id: OWNER });
   authStore.addMembership(COMPANY, OWNER, 'owner');
   const approvals = makeApprovalWorld(log, threads, authStore);

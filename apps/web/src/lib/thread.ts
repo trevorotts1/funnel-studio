@@ -1742,7 +1742,7 @@ export async function sendOwnerMessage(
       request_key: requestKey,
       chat_id: chat.id,
       run_id: firstRun,
-      payload: { turn_id: turn.id, chat_id: chat.id, origin_tag: originTag },
+      payload: { turn_id: turn.id, chat_id: chat.id, origin_tag: originTag, asked_by: ctx.userId },
     },
     nowDate,
   );

@@ -462,7 +462,7 @@ export class MemoryCafLinkStore implements CafLinkStore {
       company_id: companyId,
       secret_name: secretName,
       job_id: jobId,
-      read_by: reader,
+      reader,
       read_at: this.nowIso(),
     });
     return value;
