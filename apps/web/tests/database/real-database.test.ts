@@ -117,7 +117,10 @@ before(async () => {
        run_id text, text text not null, primary key (client_id, kind, record_id, revision));
      create table ufa.events (client_id text not null, event_id text not null, run_id text not null, kind text not null, seq integer not null,
        given_text text not null, text text not null, primary key (client_id, event_id));
+     create table ufa.commands (client_id text not null, request_key text not null, seq integer not null, run_id text not null,
+       digest text not null, command_text text not null, result_state text, result_text text, primary key (client_id, request_key));
      alter table ufa.records enable row level security; alter table ufa.events enable row level security;
+     alter table ufa.commands enable row level security;
      select public.app_live_attach_events(); select public.app_engine_walls();`,
     'worker',
   );

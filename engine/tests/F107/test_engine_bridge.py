@@ -8,7 +8,9 @@ when the pack happens to be importable.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,7 +29,8 @@ from engine.host.approvals import (  # noqa: E402
     SupabaseApprovalStore,
     cloud_approvals_module,
 )
-from engine.host.approvals.bridge import StoredPublishPages  # noqa: E402
+from engine.host.approvals.bridge import StoredPublishPages, _split  # noqa: E402
+from engine.host.approvals.records import approval_display  # noqa: E402
 from engine.host.conductor import Conductor, MemoryTurnStateStore  # noqa: E402
 from engine.host.store_conn import CloudStoreHost  # noqa: E402
 
@@ -115,10 +118,17 @@ def stored_record(kind, version, body, *, location_id=LOCATION, page="solo", suf
             "body": {"page_key": page, "version": version, **body}}
 
 
+def destination(address, destination_id="destination-1", location_id=LOCATION):
+    """Where the page lives (ufa/core/contracts/schemas/destination.json): a record with no body."""
+    return {"client_id": COMPANY_A, "location_id": location_id, "run_id": RUN, "kind": "destination", "revision": 1,
+            "destination_id": destination_id, "pages": [{"page_key": "solo", "address": address, "state": "draft"},
+                                                        {"page_key": "other", "address": "https://www.example.com/other"}]}
+
+
 def publication_records():
     """The same stored page as publicationRows() in apps/web/tests/unit/approvals.test.ts."""
     checks = [{"check_name": "Page checks", "passed": True, "detail": None}]
-    current = {"funnel_name": "Solo owners page", "preview_address": "https://www.example.com/solo", "pictures": []}
+    current = {"funnel_name": "Solo owners page", "preview_address": "https://app.example.com/preview/page_a", "pictures": []}
     return [
         stored_record("page_revision", "A", {
             "pictures": [{"view": "phone", "media_id": "media_page_a_phone"}, {"view": "desktop", "file": "media_page_a_desktop"}],
@@ -135,6 +145,7 @@ def publication_records():
         stored_record("skill06_current", "B", current),
         stored_record("skill06_current", "A", current, location_id="location_other", page="other"),
         stored_record("page_revision", "A", {}, page="not_installed"),
+        destination("https://www.example.com/solo"),
     ]
 
 
@@ -185,6 +196,42 @@ class StoredPublishPagesTests(unittest.TestCase):
         self.assertEqual(version["wide_picture_ref"], f"{page}:r3:live_desktop")
         self.assertEqual(version["measured_checks"], checks)
         self.assertEqual(shown([])["wide_picture_ref"], f"{page}:r3:desktop")
+
+
+class TheSplitAfterTheRealFinishCode(unittest.TestCase):
+    """F107-A4: finish_records.json holds what the pack's own split and finish code leave in the store after each
+    ending (finish_records.py runs that code). The same file is read in apps/web/tests/unit/approvals.test.ts."""
+    HERE = Path(__file__).resolve().parent
+    KEPT = json.loads((HERE / "finish_records.json").read_text(encoding="utf-8"))
+    ENGINE_SOURCE = os.environ.get("UFA_ENGINE_SOURCE")
+    READS = {
+        "running": "Running now: version A gets 50 percent, version B gets 50 percent",
+        "stopped": None,
+        "not settled": "Not settled: a finish of this test was begun and is not confirmed, so the split may be running "
+                       "or stopped; read the live page",
+    }
+
+    def test_every_ending_of_a_finish_reads_as_running_stopped_or_not_settled(self):
+        kept = self.KEPT
+        self.assertEqual({case["reads"] for case in kept["cases"]}, set(self.READS))
+        for case in kept["cases"]:
+            with self.subTest(case["name"]):
+                store = FakeStudioStore([{**row["record"], "kind": row["kind"]} for row in case["records"]])
+                # A begun command with no result of another action and of another test sits beside each and must change nothing.
+                others = [{"result_text": None, "command_text": row["command_text"].replace(*swap)} for row in case["commands"]
+                          for swap in (('"action":"split.finish"', '"action":"split.start"'),
+                                       ('"experiment_id":"experiment-1"', '"experiment_id":"experiment-9"'))]
+                split = _split(store, kept["company_id"], kept["location_id"], kept["run_id"], kept["page_key"],
+                               case["commands"] + others)
+                self.assertEqual(split, self.READS[case["reads"]])
+
+    @unittest.skipUnless(ENGINE_SOURCE, "needs the engine's own source and tests (UFA_ENGINE_SOURCE)")
+    def test_the_kept_records_are_what_the_real_finish_code_writes(self):
+        made = subprocess.run(
+            [sys.executable, str(self.HERE / "finish_records.py"), self.ENGINE_SOURCE, self.KEPT["engine_commit"]],
+            capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(made.returncode, 0, made.stderr[-2000:])
+        self.assertEqual(json.loads(made.stdout), self.KEPT)
 
 
 class FakeApprovalError(Exception):
@@ -242,7 +289,7 @@ class FakeApprovalConnection:
         rows = []
         for row in cursor.fetchall():
             item = dict(zip(names, row))
-            if str(item.get("company_id")) == self.company_id:
+            if str(item.get("company_id", item.get("client_id"))) == self.company_id:
                 rows.append(item)
         return _FakeCursor(rows)
 
@@ -267,6 +314,12 @@ class FakeApprovalDatabase:
             "decided_by TEXT, decided_at TEXT, decided_in TEXT, publish_detail TEXT, "
             "created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')), "
             "UNIQUE (company_id, approval_id))"
+        )
+        # The engine store's own command log (ufa/core/store/dialect.py), which the publish detail reads split.finish from.
+        self.anchor.execute(
+            "CREATE TABLE commands (client_id TEXT NOT NULL, request_key TEXT NOT NULL, seq INTEGER NOT NULL, "
+            "run_id TEXT NOT NULL, digest TEXT NOT NULL, command_text TEXT NOT NULL, result_state TEXT, result_text TEXT, "
+            "PRIMARY KEY (client_id, request_key))"
         )
         self.anchor.execute(
             "CREATE VIEW approval_queue AS SELECT id, company_id, approval_id, location_id, run_id, request, "
@@ -444,15 +497,70 @@ class TestEngineAskWithTheEngineStore(BridgeTestCase):
         self.assertEqual(json.loads(self.stored_approvals()[0]["publish_detail"]), {"pages": [expected_page()]})
         self.assertEqual(self.store.emitted[0]["body"]["approval"]["publish_detail"], {"pages": [expected_page()]})
 
-    def test_a_published_address_wins_and_a_page_without_one_is_refused(self):
-        self.store.stored.append(stored_record("skill06_publish", "A", {"address": "https://live.example.com/solo"}, suffix=":r1"))
-        pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
-        self.assertEqual([page["address"] for page in pages], ["https://live.example.com/solo"])
-        self.store.stored = [stored_record("skill06_current", "A", {"funnel_name": "No address"})]
+    def test_a_publish_ask_shows_the_split_the_engine_stored_for_that_page(self):
+        """The same cases as 'a publish approval shows the split' in apps/web/tests/unit/approvals.test.ts."""
+        def experiment(state, page="solo"):   # ufa/core/contracts/schemas/experiment.json: a record with no body
+            return {"client_id": COMPANY_A, "location_id": LOCATION, "run_id": RUN, "kind": "experiment", "revision": 1,
+                    "experiment_id": "experiment-1", "state": state,
+                    "route": {"destination_id": "destination-1", "page_key": page}}
+
+        def split(kind, **body):              # the bodies ufa/experiments/native_split/split.py stores
+            return {"client_id": COMPANY_A, "location_id": LOCATION, "run_id": RUN, "kind": kind, "revision": 1,
+                    "record_id": f"{RUN}:experiment-1", "body": {"experiment_id": "experiment-1", **body}}
+
+        run = split("split_run", page_key="solo", page_ids={"A": "page_a", "B": "page_b"}, allocation="even",
+                    control_traffic=50, variant_traffic=50)
+        finish = split("split_finish", kept="A", stopped=True, page_id="page_a")
+        def begun(seq, company, campaign):    # a split.finish in the command log that was begun and has no result
+            self.database.anchor.execute(
+                "INSERT INTO commands VALUES (?, ?, ?, ?, 'digest', ?, NULL, NULL)",
+                (company, f"request-{seq}", seq, campaign,
+                 json.dumps({"action": "split.finish", "inputs": {"experiment_id": "experiment-1", "keep": "A"}},
+                            sort_keys=True, separators=(",", ":"))))
+
+        begun(1, COMPANY_B, RUN)              # another company's and another campaign's change nothing
+        begun(2, COMPANY_A, "run_other")
+        planned = "Test planned between version A and version B; it starts only with its own yes"
+        running = "Running now: version A gets 50 percent, version B gets 50 percent"
+        for name, stored, expected in (
+                ("planned", [experiment("planned")], planned),
+                ("running", [experiment("collecting"), run], running),
+                ("analysis closed, split still on", [experiment("closed_to_analysis"), run], running),
+                ("stopped", [experiment("closed_to_analysis"), run, finish], None),
+                ("promoted", [experiment("verified"), run], None),
+                ("another page", [experiment("collecting", "other"), run], None),
+                # Last: from here on this campaign's own command log holds one.
+                ("a split.finish that was begun and has no result", [experiment("collecting"), run],
+                 TheSplitAfterTheRealFinishCode.READS["not settled"])):
+            with self.subTest(name):
+                if name.startswith("a split.finish"):
+                    begun(3, COMPANY_A, RUN)
+                self.store.stored = [*publication_records(), *stored]
+                pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
+                self.assertEqual([{**expected_page(), "split": expected}], pages)
+
+    def test_a_publish_ask_shows_the_live_address_or_says_it_is_not_known(self):
+        """The same cases as 'the live address or says it is not known' in apps/web/tests/unit/approvals.test.ts."""
+        live = "https://www.example.com/solo"
+        drafts = [r for r in publication_records() if r["kind"] != "destination"]
+        published = stored_record("skill06_publish", "A", {"address": "https://live.example.com/solo"}, suffix=":r1")
+        for name, stored, expected in (
+                ("stored on the destination", [destination(live)], live),
+                ("read back from an earlier publish", [destination(live), published], "https://live.example.com/solo"),
+                ("a destination with no address yet", [destination(None)], None),
+                ("another location", [destination(live, location_id="location_other")], None),
+                ("two destinations that disagree", [destination(live), destination(live + "2", "destination-2")], None),
+                ("no destination", [], None)):
+            with self.subTest(name):
+                self.store.stored = [*drafts, *stored]
+                pages = self.module.approvals.publish_source.load_publish_pages(COMPANY_A, LOCATION, RUN)
+                self.assertEqual([page["address"] for page in pages], [expected])
         page = {"kind": "page", "id": f"{RUN}:solo:A"}
-        refused = self.module.handle(engine_command(request=plan_request(kind="publish", object=page)))
-        self.assertEqual((refused["state"], refused["failure_code"]), ("refused", "missing_prerequisite"))
-        self.assertEqual(self.stored_approvals(), [])
+        asked = self.module.handle(engine_command(request=plan_request(kind="publish", object=page)))
+        self.assertEqual(asked["state"], "done")
+        shown = " ".join(approval_display(self.store.emitted[0]["body"]["approval"])["goes_live"])
+        self.assertIn("at a live address that is not known yet.", shown)
+        self.assertNotIn("/preview/", shown)
 
 
 class FakeEngineStore:

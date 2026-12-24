@@ -873,6 +873,11 @@ test('F79-A2 the confirmation sheet shows every go-live item with its approval o
   assert.ok(html.includes('Make a page live') && html.includes('AM Eastern'), 'plain words and Eastern time');
   assert.ok(html.includes('https://www.example.com/solo'), 'the exact address it goes live on');
   assert.ok(html.includes('Solo owners page'));
+  const unknown = JSON.parse(JSON.stringify(overview)) as typeof overview;
+  for (const item of goLiveSheet(unknown).items) for (const page of item.approval.publish_detail?.pages ?? []) page.address = null;
+  const unknownHtml = renderBar({ chat_id: CHAT_A, overview: unknown, initial_view: 'accept_sheet', initial_open: true });
+  assert.ok(unknownHtml.includes('The live address is not known yet.'), 'an address nobody knows yet is said so');
+  assert.ok(!unknownHtml.includes('Goes live at'));
   assert.ok(html.includes('Even split, 50 percent each'));
   assert.ok(html.includes('Version A: Look: passed'));
   assert.ok(html.includes('Version B: Look: round 2 of 3'));

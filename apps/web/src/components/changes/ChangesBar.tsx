@@ -178,7 +178,7 @@ function ApprovalWordsView({ item }: { item: GoLiveItem }) {
           {words.pages.map((page, index) => (
             <div key={`${page.page_name}-${index}`} className="fs-changes-sheet-page">
               <p className="fs-changes-sheet-page-name">{page.page_name}</p>
-              <p className="fs-changes-sheet-page-line">Goes live at {page.address}</p>
+              <p className="fs-changes-sheet-page-line">{page.address ? `Goes live at ${page.address}` : 'The live address is not known yet.'}</p>
               {page.split ? <p className="fs-changes-sheet-page-line">{page.split}</p> : null}
               <ul className="fs-changes-sheet-page-versions">
                 {page.versions.map((version, versionIndex) => (
