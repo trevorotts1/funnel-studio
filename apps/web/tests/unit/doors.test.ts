@@ -126,6 +126,8 @@ function makeHarness(over: Partial<DoorsDeps> = {}) {
   });
   const keyA = newKeyPair();
   const keyB = newKeyPair();
+  boxes.addCompany({ company_id: COMPANY_A, company_name: 'Company A', app_on: true });
+  boxes.addCompany({ company_id: COMPANY_B, company_name: 'Company B', app_on: true });
   boxes.addBox({ id: 'box_a', company_id: COMPANY_A, public_key: keyA.publicKeyPem, box_address: CC_A });
   boxes.addBox({ id: 'box_b', company_id: COMPANY_B, public_key: keyB.publicKeyPem, box_address: CC_B });
   store.seedOwner(COMPANY_A, 'owner_a');
@@ -762,6 +764,31 @@ test('F97-A1: the same words sent twice with one request key make one chat and o
 // ---------------------------------------------------------------------------
 // F97-A3 — no call exists that decides an approval (a test lists the routes).
 // ---------------------------------------------------------------------------
+
+test('F122-A4: with the company app off its paired box is refused and nothing is kept, but campaigns still move', async () => {
+  const h = makeHarness();
+  h.boxes.companies.find((row) => row.company_id === COMPANY_A)!.app_on = false;
+  const start = { version: 1, call: 'start_chat', request_key: 'req_off', door: 'claude-nine', chat_id: null, words: 'Build it.', page_ref: null };
+  const read = { version: 1, call: 'read_events', door: 'claude-nine', after: null, run_id: null };
+  for (const body of [start, { ...read, request_key: 'req_off_read' }]) {
+    const r = await callA(h, body);
+    assert.deepEqual([r.res.status, r.json?.refusal], [403, 'app_not_on']);
+  }
+  assert.equal(h.store.allTurns().length, 0);
+  assert.equal((await h.jobs.listJobs({ company_id: COMPANY_A })).length, 0);
+
+  // Moving campaigns in comes before the switch, and Command Center's event pull keeps reading.
+  const file = buildMove('box', 'app', COMPANY_A, []);
+  const moved = await callA(h, {
+    version: 1, call: 'transfer_campaign', request_key: 'req_off_move', door: 'chat', direction: 'import', run_id: 'none', move_file: file,
+  });
+  assert.equal(moved.res.status, 200);
+  assert.equal((await callA(h, { ...read, request_key: 'req_off_pull', door: 'schedule' })).res.status, 200);
+
+  // The same words with the same key work once the app is on.
+  h.boxes.companies.find((row) => row.company_id === COMPANY_A)!.app_on = true;
+  assert.equal((await callA(h, start)).res.status, 200);
+});
 
 test('F97-A3: the v1 routes hold only the six signed calls, and no call or route decides an approval', async () => {
   const routeFiles = walkFiles(v1Dir)
