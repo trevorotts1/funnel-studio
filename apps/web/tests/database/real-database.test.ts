@@ -322,14 +322,22 @@ test('the box doors: chats, turns, owner links, waiting questions and moved camp
   assert.equal((await store.appendTurn({ ...turn, turn_id: randomUUID() })).created, false);
   await store.linkChatRun(who.companyId, chat.chat_id, 'run-1');
   assert.deepEqual(await store.listChatRunIds(who.companyId, chat.chat_id), ['run-1']);
-  await job(who, 'turn', { chat_id: chat.chat_id, state: 'waiting', waiting_on: 'owner', payload: { question_id: 'q1', choices: ['Yes', 'No'] } });
+  await job(who, 'turn', { chat_id: chat.chat_id, state: 'waiting', waiting_on: 'owner', payload: { waiting_question: { question_id: 'q1', choices: ['Yes', 'No'] } } });
   assert.deepEqual(await store.getWaitingQuestion(who.companyId, chat.chat_id), { question_id: 'q1', choices: ['Yes', 'No'] });
+  await store.clearWaitingQuestion(who.companyId, chat.chat_id);
+  assert.equal(sql(`select state from public.jobs where chat_id = '${chat.chat_id}'`), 'done');
   const link = { link_id: randomUUID(), company_id: who.companyId, box_id: randomUUID(), link_hash: hash('link'), created_at: iso(), expires_at: iso(Date.now() + 60_000), used_at: null };
   assert.equal((await store.insertOwnerLink(link)).created, true);
   assert.equal((await store.consumeOwnerLink(link.link_hash, iso())).ok, true);
   assert.equal(await store.getCompanyOwner(who.companyId), who.userId);
-  await store.importCampaigns(who.companyId, [{ run_id: 'run-1', revision: 1, goal: 'Sell bread' }]);
-  await store.importCampaigns(who.companyId, [{ run_id: 'run-1', revision: 1, goal: 'Sell bread' }]);
+  assert.equal(await store.importedMove(who.companyId), null);
+  const move = {
+    version: 1 as const, from: 'box' as const, to: 'app' as const, company_id: who.companyId, exported_at: iso(),
+    campaigns: [{ run_id: 'run-1', revision: 2, goal: 'Sell bread' }], digest: hash('move'),
+  };
+  await store.importCampaigns(who.companyId, move, iso());
+  await store.importCampaigns(who.companyId, move, iso());
+  assert.equal(await store.importedMove(who.companyId), move.digest);
   assert.equal((await store.exportCampaigns(who.companyId)).length, 1);
   assert.deepEqual(await store.listEvents(who.companyId), []);
 });
