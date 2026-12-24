@@ -515,7 +515,10 @@ test('WALK: one client from start to finish', async (t) => {
     await step('the owner sees the finished page in the app', null, async () => {
       for (const [version, words] of [['A', PAGE_WORDS], ['B', B_WORDS]]) {
         await openMenu(a, 'Pages');
-        await a.frame.locator(`[data-row-id*="${campaign.run}:solo:${version}"] a`).first().click({ timeout: 10_000 });
+        // Once a picture of the card is there it is a link too: to itself, in a new tab. The page opens with Open.
+        const card = a.frame.locator(`[data-row-id*="${campaign.run}:solo:${version}"]`);
+        await card.locator('[data-look-pictures] a').nth(1).waitFor({ timeout: 30_000 });
+        await card.getByRole('link', { name: 'Open', exact: true }).click({ timeout: 10_000 });
         await a.frame.frameLocator('iframe[data-preview-frame]').getByText(words, { exact: false }).first().waitFor({ timeout: 30_000 }).catch(async () => {
           assert.fail(`version ${version} is not shown at ${a.frame.url()}\nRefused: ${a.refused.join(' | ')}\nScreen: ${(await visibleText(a)).slice(-600)}`);
         });
