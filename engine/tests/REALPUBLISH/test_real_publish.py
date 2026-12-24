@@ -39,6 +39,8 @@ AGENT_BROWSER, SHELL = os.environ.get("UFA_AGENT_BROWSER"), os.environ.get("UFA_
 CAF = "gohigh" + "level"
 APP, INTERNAL, SERVICES = f"app.{CAF}.com", "backend.lead" + "connectorhq.com", "services.lead" + "connectorhq.com"
 MINT, STUDIO, STORE, PREVIEW = "securetoken.googleapis.com", "studio.example.test", "store.example.test", "pages.example.test"
+LIVE = "www.example.com"  # the page domain of the example account
+PUBLIC = "93.184.216.34"  # its public address, which the page reader checks before it connects
 SIGNING = "planted-signing-secret-for-this-test"
 WORDS = ("Solo owners sign up here for a quiet planning morning. Bring your notes, your calendar and the one question you keep "
          "putting off. We read your week together, take out what does not pay, and write the next ten days down on one page. ")
@@ -89,6 +91,9 @@ class Played(BaseHTTPRequestHandler):
             return self.app(path, json.loads(body) if body else None)
         if host == PREVIEW:
             return self.preview(test.state["pages"][path.rsplit("/", 1)[1]])
+        if host == LIVE:  # a visitor gets a page here once the owner has clicked Publish
+            page = next((p for p in test.state["pages"].values() if p["id"] in test.clicked and p["seo"].get("canonical") == f"https://{LIVE}{path}"), None)
+            return self.preview(page) if page else self.say("<p>Not here.</p>", "text/html", 404)
         if host == SERVICES:  # the one thing Skill 44 writes here: a tag on a contact
             if self.command == "POST":
                 test.tags += json.loads(body)["tags"]
@@ -182,7 +187,7 @@ class RealPublish(join.Engine):
         with tarfile.open(join.ARCHIVE) as pack:
             pack.extractall(cls.image / "pack", filter="data")
 
-        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW)) + ",IP:127.0.0.1"
+        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW, LIVE)) + ",IP:127.0.0.1"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=played", "-addext",
                         "subjectAltName=" + names, "-keyout", str(box / "key.pem"), "-out", str(box / "ca.pem")], check=True, capture_output=True)
         server = join.ThreadingHTTPServer(("127.0.0.1", 0), Played)
@@ -221,8 +226,14 @@ class RealPublish(join.Engine):
             f"PLAYWRIGHT_BROWSERS_PATH={str(box / 'browsers')!r}, TMPDIR={str(box)!r})\n"
             "real = socket.getaddrinfo\n"
             "def getaddrinfo(host, port, *a, **k):\n"
+            f"    if host == {LIVE!r}:\n"
+            f"        return real({PUBLIC!r}, port, *a, **k)\n"
             f"    return real(host, port, *a, **k) if host in ('127.0.0.1', 'localhost', '::1', None) else real('127.0.0.1', {port}, *a, **k)\n"
-            "socket.getaddrinfo = getaddrinfo\n")
+            "socket.getaddrinfo = getaddrinfo\n"
+            "connect = socket.create_connection\n"
+            "def create_connection(address, *a, **k):\n"
+            f"    return connect(('127.0.0.1', {port}) if address[0] == {PUBLIC!r} else address, *a, **k)\n"
+            "socket.create_connection = create_connection\n")
         cls.base_env = {
             "PATH": os.pathsep.join([str(tool.parent), str(Path(sys.executable).parent), os.environ["PATH"]]), "TMPDIR": str(box), "HOME": str(box / "home"),
             "PYTHONPATH": os.pathsep.join(map(str, (site, cls.image, cls.image / "pack/86-ultimate-funnel-ai", os.environ.get("PYTHONPATH", "")))),
@@ -239,7 +250,7 @@ class RealPublish(join.Engine):
 
     def setUp(self):
         super().setUp()
-        self.asked, self.tags = [], []
+        self.asked, self.tags, self.clicked = [], [], set()
         binding = self.store.find(self.company, "binding")[0]
         self.state = {"location_id": "location-a", "location_name": binding["location_name"], "preview_host": PREVIEW, "funnels": {}, "pages": {}}
         self.enterContext(mock.patch.object(Played, "test", self))
@@ -344,6 +355,37 @@ class RealPublish(join.Engine):
         self.assertIn("Your yes is good and every check passed", answer["message"], answer)
         self.assertIn(f"/page-builder/{a['page_id']} and click Publish", answer["recovery_action"], answer)
         self.skill_6s_gate(run_id, approval_id, a, b)
+        self.the_owners_click(run_id, approval_id, page, a["page_id"])
+
+    def the_owners_click(self, run_id, approval_id, page, page_id):
+        """The agent sends page.publish again with the same yes: too early, then with the page live, then once more."""
+        inputs = {"page_key": "solo", "version": "A", "revision": 1, "page_id": page_id}
+
+        def agent_sends(turn):
+            before = len(self.heavy_jobs())
+            join.StandInModel.script[:] = [("page__publish", inputs), "Sent."]
+            self.turn(turn, "I published it.")
+            return len(self.heavy_jobs()) - before
+
+        def the_job_answers():
+            job_id, login, done = self.carry_out(run_id)
+            self.finish(job_id, login)
+            return self.answered("page.publish", done)
+
+        self.assertEqual(agent_sends("turn-early"), 1)
+        early = the_job_answers()
+        self.assertEqual((early["state"], early["failure_code"]), ("refused", "unavailable"), early)
+        self.assertIn(("GET", LIVE, "/solo-a"), self.asked)
+
+        self.clicked.add(page_id)
+        self.assertEqual(agent_sends("turn-live"), 1)
+        live = the_job_answers()
+        self.assertEqual((live["state"], live["details"]["address"]), ("done", f"https://{LIVE}/solo-a"), live)
+        self.assertEqual(self.store.get(self.company, "skill06_publish", f"{page}:r1")["body"]["approval_id"], approval_id)
+
+        self.assertEqual(agent_sends("turn-used"), 0)
+        used = self.ask({**self.engine_command(run_id, "page.publish", inputs, page, "publish-used"), "approval_refs": [approval_id]})
+        self.assertEqual((used["state"], used["failure_code"]), ("refused", "not_authorized"), used)
 
     def skill_6s_gate(self, run_id, approval_id, a, b):
         """Skill 6's own gate, on this same yes and a real read-back, with one thing changed at a time."""

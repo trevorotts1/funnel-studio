@@ -827,6 +827,33 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).sandbox_seconds, 30, 'its time counts to the daily limit');
 });
 
+test("the sandbox may also reach the company's own page domain, from its stored account only, and nothing more", async () => {
+  const hostsWith = async (domain: string | null, stored = true) => {
+    const h = harness(() => ({}));
+    const record = (client_id: string, kind: string, record_id: string, revision: number, body: Row) =>
+      h.db.tables.records.push({ client_id, kind, record_id, run_id: kind === 'campaign' ? record_id : null, revision, text: JSON.stringify({ client_id, ...body }) });
+    record(A, 'campaign', RUN, 4, { run_id: RUN, location_id: 'loc_1' });
+    record(A, 'campaign', 'run_other', 1, { run_id: 'run_other', location_id: 'loc_2' });
+    if (stored) {
+      record(A, 'binding', 'binding-loc_1', 2, { location_id: 'loc_1', domain });
+      record(A, 'binding', 'binding-loc_1', 1, { location_id: 'loc_1', domain: 'old.example.test' });
+    }
+    record(A, 'binding', 'binding-loc_2', 1, { location_id: 'loc_2', domain: 'other-account.example.test' });
+    record(B, 'binding', 'binding-loc_1', 9, { location_id: 'loc_1', domain: 'company-b.example.test' });
+    const payload = { command: ['python3', '--canonical', 'https://from-the-job.example.test/solo'], domain: 'from-the-job.example.test' };
+    const job = await queue(h.jobs, 'heavy', 'heavy_1', payload, { run_id: RUN });
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+    return Object.keys((h.sandboxes[0].networkPolicy as { allow: Row }).allow).sort();
+  };
+  const usual = await hostsWith(null, false);
+  const own = [...usual, 'pages.company-a.example.test', 'www.pages.company-a.example.test'].sort();
+  assert.deepEqual(await hostsWith('pages.company-a.example.test'), own);
+  assert.deepEqual(await hostsWith('www.pages.company-a.example.test'), own);
+  // An account with no page domain, or with one that is no public web name, opens nothing extra.
+  for (const domain of [null, '', 'localhost', '10.0.0.1', '*.example.test', 'www.*']) assert.deepEqual(await hostsWith(domain), usual, String(domain));
+});
+
 // One running page job of company A with the owner's yes to publish its page.
 function writeGate() {
   const { db } = harness(() => ({}));
@@ -1282,6 +1309,23 @@ test('F75-A3: a queued message starts after the running turn although nobody ope
   await h.keep(false);
   assert.deepEqual(h.calls.map((call) => call.body.owner_message), ['The evening class.', 'And a thank-you page.'], 'in order and once');
   assert.ok(h.db.tables.queued_messages[0].consumed_at);
+});
+
+test('F75-A4: work the running turn made after a message was queued stays with the running turn', async () => {
+  const h = harness(() => ({ state: 'done' }));
+  const at = '2026-12-23T18:02:00Z'; // after the message was typed, before the running turn ended
+  h.db.tables.queued_messages = [
+    { id: '66666666-6666-4666-8666-666666666666', company_id: A, chat_id: CHAT, text: 'And a thank-you page.', page_ref: null, request_key: 'req_3', turn_id: null, created_at: '2026-12-23T18:01:00Z', consumed_at: null },
+  ];
+  const record = (kind: string, id: string, body: Row): Row => ({
+    client_id: A, kind, record_id: id, run_id: RUN, revision: 1, seq: 1, text: JSON.stringify({ ...SCOPE, kind, record_id: id, revision: 1, body }),
+  });
+  h.db.tables.records.push(record('page_revision', PAGE, {}), record('page_history', `${PAGE}:r1`, { revision: 1, at, change_kind: 'change', description: 'Made the page' }));
+  const deps = chatDeps(h);
+  const view = await loadThreadView(deps, asOwner, CHAT); // nothing runs any more, so the queued message becomes a turn
+  assert.deepEqual(view.turns.map((turn) => turn.text), ['Make me a page.', 'The evening class.', 'And a thank-you page.'], 'the messages keep their order');
+  assert.deepEqual((await previewUndoAfter(deps, asOwner, CHAT, TURN_2)).revisions, [], 'nothing was made after the running turn');
+  assert.deepEqual((await previewUndoAfter(deps, asOwner, CHAT, TURN_1)).revisions.map((revision) => revision.turn_id), [TURN_2]);
 });
 
 test('F75-A4: confirmed undos are carried out one after another by the runner, and are not offered again', async () => {
