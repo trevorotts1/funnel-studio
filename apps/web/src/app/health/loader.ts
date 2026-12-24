@@ -19,6 +19,8 @@ export type HealthLoaderDeps = {
   store: JobStore | null;
   now?: () => Date;
   supportIds?: readonly string[];
+  // The page has already checked a named support account with its second sign-in step.
+  namedSupport?: boolean;
 };
 
 export async function loadHealthPageModel(
@@ -28,13 +30,15 @@ export async function loadHealthPageModel(
   if (!deps.verifier || !deps.store) {
     return { state: 'unavailable', message: 'Health is not available right now.' };
   }
-  const found = await authenticateRequest(request, deps.verifier, { allowCookie: true });
-  if (!found.ok) return { state: 'signed_out' };
-  const allowed = canOpenHealthPage(
-    { owner_id: found.claims.owner_id, role: found.claims.role },
-    { supportIds: deps.supportIds ?? [] },
-  );
-  if (!allowed) return { state: 'forbidden' };
+  if (!deps.namedSupport) {
+    const found = await authenticateRequest(request, deps.verifier, { allowCookie: true });
+    if (!found.ok) return { state: 'signed_out' };
+    const allowed = canOpenHealthPage(
+      { owner_id: found.claims.owner_id, role: found.claims.role },
+      { supportIds: deps.supportIds ?? [] },
+    );
+    if (!allowed) return { state: 'forbidden' };
+  }
   try {
     const snapshot = await loadHealthSnapshot(deps.store, (deps.now ?? (() => new Date()))());
     return { state: 'ready', snapshot, alerts: alertsForSnapshot(snapshot) };

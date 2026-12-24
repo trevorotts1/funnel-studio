@@ -31,7 +31,7 @@ from engine.host.conductor import Conductor, ConductorError, MemoryTurnStateStor
 REQUIRED_DEPS = ("model", "engine", "emit")
 OPTIONAL_DEPS = ("state_store", "queue_long_work", "clock")
 ALLOWED_DEPS = REQUIRED_DEPS + OPTIONAL_DEPS
-PACK_DIR_ENV = "UFA_PACK_DIR"
+PACK_DIR_ENV = "UFA_PACK_ROOT"
 
 # In-memory stand-in so two calls in one warm process can resume a turn; the
 # runner passes F95's durable state store for restarts between processes.
@@ -57,6 +57,7 @@ def _failed_outcome(reason: str, request: Any) -> Dict[str, Any]:
         "commands_run": 0,
         "approval_id": None,
         "question_id": None,
+        "choices": None,
         "long_job_id": None,
         "final_text": None,
     }

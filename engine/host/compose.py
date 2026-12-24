@@ -58,6 +58,8 @@ def company_files() -> Optional[SupabaseStorageFiles]:
 class EngineHost(CloudStoreHost):
     """The engine's host in the cloud, for one company."""
 
+    move_side = "app"  # a campaign moved in from the box is this side's to write (F116)
+
     def __init__(self, *, dsn: Optional[str] = None, company_id: Optional[str] = None, pack_root: Any = "",
                  workspace: Any = None, sandbox: bool = False, files: Any = None) -> None:
         self._folder = None if workspace is not None else tempfile.TemporaryDirectory(prefix="ufa-engine-")
@@ -320,15 +322,16 @@ class EngineBridge:
                            request_key="turn:" + digest(*self.turn, self.run_id, name, dict(inputs)))
 
     def emit(self, event: Mapping[str, Any]) -> Dict[str, Any]:
-        """Keep one of the turn's own events: a question as the engine's card, the agent's words as a named event."""
+        """Keep one of the turn's own events as a named event: the engine's card contract has no place for a chat's question."""
         common = {"event_id": event["event_id"], "occurred_at": event["occurred_at"], "origin": event["origin"]}
         run_id = event.get("run_id") or self.run_id
         if event["event_type"] == "card":
-            kept = {key: event[key] for key in ("card_kind", "record", "title", "state", "pictures", "next_actions")}
-            return emit_event(self.store, "card_event", {**self.scope(run_id), **common, **kept, "event_type": "card",
-                                                         "content": {**event["content"], **event["payload"]}})
-        body = {key: event[key] for key in ("chat_id", "turn_id", "role", "text", "created_at")}
-        return emit_event(self.store, "named_event", {**self.scope(run_id), **common, "event_type": event["event_type"], "body": body})
+            event_type, fields = "question", ("chat_id", "turn_id", "created_at", "kind", "card_kind", "record", "title", "state",
+                                              "content", "payload", "pictures", "next_actions")
+        else:
+            event_type, fields = event["event_type"], ("chat_id", "turn_id", "role", "text", "created_at")
+        return emit_event(self.store, "named_event", {**self.scope(run_id), **common, "event_type": event_type,
+                                                      "body": {key: event[key] for key in fields}})
 
 
 def emit_event(store: Any, kind: str, event: Mapping[str, Any]) -> Dict[str, Any]:
