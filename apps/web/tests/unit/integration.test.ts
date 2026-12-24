@@ -52,6 +52,7 @@ import {
 } from '../../src/lib/doors';
 import { wordChangeCommandFor } from '../../src/lib/edit';
 import { undoCommand } from '../../src/lib/history';
+import { PARTS, foldedSlots } from '../../src/lib/parts';
 import {
   createInMemoryJobStore,
   finishJob,
@@ -1020,6 +1021,7 @@ function campaignRecordFor(revision: number): DoorCampaign {
   };
 }
 
+// The app's side alone, on a stand-in engine; tests/database/real-database.test.ts walks it on the pinned one.
 test('F93-A3: a campaign through the door, then the app (words, moved section, restyled picture, undo), then the door again shows one record, one revision chain and one approval per decision', async () => {
   const world = makeCrossWorld();
 
@@ -1579,8 +1581,14 @@ test('F93-A4: docs/FUNNEL-STUDIO-SCREENS.md lists every part of S0 to S11 as bui
     assert.ok(text.includes(phrase), `the screens document lists the seen part "${phrase}"`);
   }
 
-  // S8 is honest about its build state; nothing claims the app is released.
-  assert.match(text, /S8[^#]*not built in this build branch/i);
+  // The build state follows the parts list: a screen it opens is never called missing, and nothing claims a release.
+  const folded = foldedSlots(PARTS);
+  const heading = (screen: string) => new RegExp(`^## ${screen} [^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm').exec(text)?.[1] ?? '';
+  for (const part of PARTS.filter((entry) => folded.has(entry.slot))) {
+    assert.equal(/not built in this|folded (here|into)/i.test(heading(part.screen)), false, `${part.screen} ${part.label} is in the build, so the document may not call it missing`);
+  }
+  const strip = text.split('\n').find((line) => line.startsWith('| Board strip')) ?? '';
+  assert.equal(strip.split('|')[2]?.trim(), existsSync(join(srcDir, 'components/board-strip')) ? 'Built' : 'Not built', 'the board strip row follows the source');
   assert.equal(/ready for clients/i.test(text), false, 'the screens document never says the app is ready for clients');
 });
 
