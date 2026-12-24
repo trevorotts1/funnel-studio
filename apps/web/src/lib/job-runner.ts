@@ -23,6 +23,7 @@ import { readEngineRecords } from './engine-records';
 import {
   createSupabaseJobStore,
   easternDay,
+  REASON_DATABASE_BUSY,
   resumeWaitingJob,
   TIMED_ENGINE_PREFIX,
   utcSeconds,
@@ -381,8 +382,18 @@ function scramVerifier(password: string): string {
   return `SCRAM-SHA-256$4096:${salt.toString('base64')}$${stored}:${part('Server Key').toString('base64')}`;
 }
 
+// The database gave up waiting: for a lock (0015_job_logins.sql's own words, or PostgreSQL's
+// lock, deadlock and time limits) or, in Supabase's data service, for a free connection.
+const BUSY_WORDS = 'the tables of the job logins are busy';
+const BUSY_CODES = ['55P03', '40P01', '57014', 'PGRST003'];
+
 // A login the database itself limits to this job's company and time (0015_job_logins.sql).
-async function openJobLogin(client: SupabaseClient, job: JobRow, seconds: number): Promise<{ login: string; password: string }> {
+// Null when the database is busy: nothing was made, and it can be asked again.
+async function openJobLogin(
+  client: SupabaseClient,
+  job: JobRow,
+  seconds: number,
+): Promise<{ login: string; password: string } | null> {
   const password = randomBytes(32).toString('base64url');
   const { data, error } = await client.rpc('app_open_job_login', {
     p_job_id: job.job_id,
@@ -390,6 +401,7 @@ async function openJobLogin(client: SupabaseClient, job: JobRow, seconds: number
     p_seconds: Math.ceil(seconds),
     p_verifier: scramVerifier(password),
   });
+  if (error && (error.message === BUSY_WORDS || BUSY_CODES.includes(error.code))) return null;
   if (error || typeof data !== 'string' || !data) throw new Error("The job's own database login could not be made.");
   return { login: data, password };
 }
@@ -423,6 +435,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
   const startedAt = rt.now().getTime();
   let login: string | null = null;
+  let databaseBusy = false;
   const runInSandbox = createSandboxJobRunner({
     image: process.env.UFA_SANDBOX_IMAGE || undefined,
     // shortcut: a longer build is carried on from its stored steps by the next keeper;
@@ -435,9 +448,13 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       supabase: [rt.supabaseUrl, database.host],
     }),
     readJobSecrets: async (row) => {
-      const handed = await caf.handOverForJob(row, 'keeper');
       const own = await openJobLogin(rt.client, row, timeLimitSeconds);
+      if (!own) {
+        databaseBusy = true;
+        throw new Error(REASON_DATABASE_BUSY); // ends the start before a sign-in is read or a sandbox made
+      }
       login = own.login;
+      const handed = await caf.handOverForJob(row, 'keeper');
       return {
         ...handed,
         UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
@@ -458,6 +475,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   } finally {
     if (login) await closeJobLogins(rt.client, login).catch(() => undefined);
   }
+  if (databaseBusy) return { state: 'queued', reason: REASON_DATABASE_BUSY };
   const seconds = Math.ceil((rt.now().getTime() - startedAt) / 1000);
   // A count that could not be written must not turn finished work into a failed job.
   await rt.jobs

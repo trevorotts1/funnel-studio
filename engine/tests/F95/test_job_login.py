@@ -175,6 +175,17 @@ class TestJobLogin(unittest.TestCase):
                 waiting.result(timeout=10)
         self.assertNotIn(login.name, self.logins())
 
+    def test_a_busy_database_gives_up_in_the_words_the_keeper_waits_on_and_leaves_nothing(self):
+        with self.pg.connect(ADMIN_DSN) as busy:
+            busy.execute("SELECT 1 FROM ufa.records")  # an engine transaction longer than the 2 seconds
+            with self.assertRaises(self.pg.errors.RaiseException) as caught:
+                open_login(ADMIN_DSN, self.jobs[self.a])
+        words = caught.exception.diag.message_primary
+        self.assertIn(f"'{words}'", (REPO_ROOT / "apps/web/src/lib/job-runner.ts").read_text())
+        self.assertEqual(self.logins(), [])
+        self.assertEqual(self.admin.execute("SELECT count(*) FROM job_private.logins").fetchone()[0], 0)
+        self.assertEqual(self.seen(self.connect(open_login(ADMIN_DSN, self.jobs[self.a])))[0], {self.a})  # the next keeper
+
     def test_only_the_keeper_opens_one_and_only_for_a_running_heavy_job(self):
         ask = "SELECT public.app_open_job_login(%s, %s, %s, %s)"
         good = (self.jobs[self.a], 1, 60, verifier("x"))
