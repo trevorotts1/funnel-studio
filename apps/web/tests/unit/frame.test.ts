@@ -436,12 +436,24 @@ test('F65-A2: the setup pill links to the setup screen only when its part is fol
 // F65-A3 — dark default, light chosen, and every colour from the token file.
 // ---------------------------------------------------------------------------
 
-const NAMED_COLOURS = [
-  'white', 'black', 'red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink', 'gray', 'grey',
-  'brown', 'navy', 'teal', 'maroon', 'olive', 'lime', 'aqua', 'fuchsia', 'silver', 'crimson',
-  'gold', 'amber', 'violet', 'indigo', 'cyan', 'magenta', 'beige', 'ivory', 'coral', 'salmon',
-  'tan', 'turquoise', 'lavender', 'plum',
-];
+// Every colour name in CSS (148), and Tailwind's amber.
+const NAMED_COLOURS = `amber
+  aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet
+  brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue
+  darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange
+  darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise
+  darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen
+  fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred
+  indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan
+  lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen
+  lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta
+  maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue
+  mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin
+  navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen
+  paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple
+  red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue
+  slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet
+  wheat white whitesmoke yellow yellowgreen`.split(/\s+/);
 
 function findColours(text: string): string[] {
   const hits: string[] = [];
@@ -463,11 +475,15 @@ function findColours(text: string): string[] {
   const names = NAMED_COLOURS.join('|');
   const quotedRe = new RegExp(
     `(?:[cC]olor|background|fill|stroke|[bB]order\\w*|[oO]utline\\w*|[sS]hadow)["']?\\s*[:=][^,;\\n]*?["'\`][^"'\`\\n]*\\b(?:${names})\\b`,
-    'g',
+    'gi',
   );
+  // A gradient paints whatever property holds it: background-image, backgroundImage, mask.
+  const gradientRe = new RegExp(`gradient\\([^;"'\`]*\\b(?:${names})\\b`, 'gi');
+  // A name kept on its own, to be used as a colour elsewhere. 'green' and 'amber' alone are Pill tones.
+  const aloneRe = new RegExp(`(["'\`])(?!(?:green|amber)\\b)(?:${names})\\1`, 'gi');
   const classRe = new RegExp(`\\b(?:bg|text|border|ring|fill|stroke|outline|from|via|to)-\\[?(?:${names})\\b`, 'g');
   const plain = text.replace(/var\([^)]*\)/g, '');
-  for (const re of [quotedRe, classRe]) {
+  for (const re of [quotedRe, gradientRe, aloneRe, classRe]) {
     for (const match of plain.matchAll(re)) hits.push(`named:${match[0].slice(0, 60)}`);
   }
   return hits;
@@ -533,6 +549,12 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     "style={{ color: on ? 'red' : undefined }}",
     '<path fill="black" />',
     'className="text-white"',
+    '.x { color: darkred; }',
+    '.x { background: whitesmoke; }',
+    "style={{ color: 'lightgray' }}",
+    "const ink = 'rebeccapurple';",
+    "style={{ backgroundImage: 'linear-gradient(white, black)' }}",
+    '.x { background-image: linear-gradient(to right,\n  red, blue); }',
   ]) {
     assert.ok(findColours(planted).length > 0, `caught: ${planted}`);
   }
