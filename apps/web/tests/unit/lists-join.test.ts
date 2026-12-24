@@ -1,7 +1,9 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
-import { createElement } from 'react';
+import { installFakeDom } from '../setup/fake-dom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -11,15 +13,24 @@ import QuizzesPage from '../../src/app/quizzes/page';
 import TestsPage from '../../src/app/tests/page';
 import { makeRecordsHandler } from '../../src/app/api/records/route-factory';
 import { ChangesBar } from '../../src/components/changes/ChangesBar';
+import { matchAppRoute } from '../../src/components/frame/access';
 import { ListScreen } from '../../src/components/lists/ListScreens';
 import { StoredList, readStoredList } from '../../src/components/lists/StoredList';
 import { engineMoreSource, makeSetupRoute, makeSupabaseScreenPrefsStore } from '../../src/components/more/server';
 import { setMemorySession } from '../../src/lib/auth/client';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session-constants';
-import { makeChangesHandlers, makeSupabaseChangesStore, undoFailedWords, type PageUndoCommand } from '../../src/lib/changes';
-import { engineChangesFeed } from '../../src/lib/changes-feed';
+import { SupabaseApprovalsStore } from '../../src/lib/approvals';
+import {
+  makeChangesHandlers,
+  makeSupabaseChangesStore,
+  undoFailedWords,
+  type ChangesOverview,
+  type PageUndoCommand,
+} from '../../src/lib/changes';
+import { decideThroughApprovals, engineChangesFeed } from '../../src/lib/changes-feed';
 import { fetchSignedInCompanyId, loadListRows, type ListKind } from '../../src/lib/lists';
+import { resolveEditorAddress } from '../../src/lib/preview';
 import type { StoreSession } from '../../src/lib/store';
 import { createSessionThreadDeps } from '../../src/lib/thread';
 
@@ -33,8 +44,10 @@ const APP = 'https://app.example.com';
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 const USER_A = 'a0000000-0000-4000-8000-000000000001';
+const SEAT_2 = 'a0000000-0000-4000-8000-000000000002';
 const USER_B = 'b0000000-0000-4000-8000-000000000001';
 const CHAT_A = '10000079-1111-4000-8000-000000000001';
+const CHAT_2 = '10000079-1111-4000-8000-000000000002';
 const T1 = '2026-12-22T14:30:00Z';
 const T2 = '2026-12-22T14:40:00Z';
 const PAGE = 'run-a:solo:A';
@@ -182,7 +195,7 @@ afterEach(() => {
 
 const verifier: SessionVerifier = {
   async verify(token) {
-    const seat = ({ 'token-a': [A, USER_A], 'token-b': [B, USER_B] } as Record<string, string[]>)[token];
+    const seat = ({ 'token-a': [A, USER_A], 'token-a2': [A, SEAT_2], 'token-b': [B, USER_B] } as Record<string, string[]>)[token];
     if (!seat) return { ok: false };
     return { ok: true, claims: { company_id: seat[0], owner_id: seat[1], role: 'owner', expires_at: '2026-12-23T13:00:00Z', app_on: true } };
   },
@@ -364,9 +377,19 @@ function changesWorld() {
   const client = db.client();
   const thread = createSessionThreadDeps({ url: APP, publicKey: '', token: '', client, engineClient: client });
   const feed = engineChangesFeed(client, thread);
+  // What F107's decision set going and told the engine.
+  const decisions: { ran: string[]; events: string[]; failing: boolean } = { ran: [], events: [], failing: false };
+  const decide = decideThroughApprovals(() => ({
+    store: new SupabaseApprovalsStore(client),
+    runApprovedAction: (approval) => {
+      if (decisions.failing) throw new Error('stand-in failure');
+      decisions.ran.push(`${approval.approval_id} ${approval.status}`);
+    },
+    approvalEvents: { emit: (approval) => void decisions.events.push(`${approval.approval_id} ${approval.status}`) },
+  }));
   const handlers = makeChangesHandlers(() => ({
     verifier,
-    storeFor: (session: StoreSession) => makeSupabaseChangesStore(client, session, feed),
+    storeFor: (session: StoreSession) => makeSupabaseChangesStore(client, session, feed, decide),
     now: () => new Date('2026-12-23T12:00:00Z'),
   }));
   // Revision 1 was built by the agent (a card, no note); 2 and 3 have notes.
@@ -385,6 +408,7 @@ function changesWorld() {
       record: { kind: 'page', id: PAGE, revision: 1 },
     }),
   });
+  engine[A].quiz = [];
   engine[A].page_revision = [pageRevision(A, 'run-a', 3)];
   engine[A].page_history = [note(2, T2, 'owner_app', 'Changed the headline'), note(3, T2, 'agent', 'Moved the form up')];
   // The engine's page.undo: the next revision, with a note of its own.
@@ -394,15 +418,42 @@ function changesWorld() {
     engine[A].page_history.push(note(revision, '2026-12-23T12:00:00Z', 'owner_app', `Revision ${command.inputs.undo_point} was put back`, 'restore'));
     return { state: 'done', message: 'Put back.', details: { revision } };
   };
-  const call = async (body?: Row, token = 'token-a') => {
+  const call = async (body?: Row, token = 'token-a', chat = CHAT_A) => {
     const headers = { [SESSION_HEADER]: token, 'content-type': 'application/json' };
     const response = body
       ? await handlers.post(new Request(`${APP}/api/changes`, { method: 'POST', headers, body: JSON.stringify(body) }))
-      : await handlers.get(new Request(`${APP}/api/changes?chat_id=${CHAT_A}`, { headers }));
+      : await handlers.get(new Request(`${APP}/api/changes?chat_id=${chat}`, { headers }));
     return { status: response.status, body: await response.json() };
   };
-  return { db, feed, call };
+  // As the bar does it: the later lines are named first and go with the yes.
+  const undo = async (revision: number) => {
+    const ask = { action: 'undo_line', chat_id: CHAT_A, change_id: `${PAGE}:r${revision}` };
+    const { body } = await call(ask);
+    const later_change_ids = (body.preview?.later_lines ?? []).map((line: Row) => line.change_id);
+    return call({ ...ask, confirmed: true, later_change_ids });
+  };
+  return { db, feed, call, undo, decisions };
 }
+
+const publishAsk = (over: Row = {}): Row => ({
+  company_id: A,
+  approval_id: 'approval-1',
+  location_id: 'location-1',
+  run_id: 'run-a',
+  status: 'pending',
+  request: {
+    kind: 'publish',
+    action: 'page.publish',
+    object: { kind: 'page', id: PAGE, revision: 3 },
+    plan: 'Publish page solo',
+    audience: 'Solo owners',
+    amount: null,
+    expires_at: '2026-12-30T12:00:00Z',
+    undo: 'The earlier page goes back in.',
+    ...over,
+  },
+  publish_detail: { pages: [] },
+});
 
 const SESSION_A: StoreSession = { companyId: A, userId: USER_A, role: 'owner' };
 const words = (answer: { body: Row }) => answer.body.overview.lines.map((line: Row) => [line.revision, line.by_label, line.what]);
@@ -421,7 +472,7 @@ test('the changes bar lists page revisions of its chat, and accept is remembered
   const accepted = await call({ action: 'accept', chat_id: CHAT_A });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
   assert.deepEqual(words(await call()), []);
-  assert.equal(db.tables.screen_prefs[0].change_marks[CHAT_A].marker.action, 'accept');
+  assert.equal(db.tables.chats[0].change_mark.marker.action, 'accept');
   assert.equal(commands.length, 0, 'accept sends the engine nothing');
 });
 
@@ -454,9 +505,7 @@ test('a pending publish approval puts the page\'s changes under "goes live", a d
 });
 
 test('undo sends one page.undo, its own revision is not a new change, and a second undo still works', async () => {
-  const { call } = changesWorld();
-  const undo = (revision: number) =>
-    call({ action: 'undo_line', chat_id: CHAT_A, change_id: `${PAGE}:r${revision}`, confirmed: true });
+  const { call, undo } = changesWorld();
 
   const first = await undo(3);
   assert.equal(first.status, 200, JSON.stringify(first.body));
@@ -487,7 +536,7 @@ test('discard puts the page back and leaves an empty bar; refusals change nothin
   const refused = await call({ action: 'discard', chat_id: CHAT_A });
   assert.equal(refused.status, 409);
   assert.equal(refused.body.message, 'That undo point is not stored.');
-  assert.equal(db.tables.screen_prefs.length, 0, 'no mark is kept for an undo that did not happen');
+  assert.equal(db.tables.chats[0].change_mark, undefined, 'no mark is kept for an undo that did not happen');
 
   // Only the notes: revision 1 has no undo point of its own.
   db.tables.events.length = 0;
@@ -497,7 +546,7 @@ test('discard puts the page back and leaves an empty bar; refusals change nothin
   assert.deepEqual(words(await call()), []);
 
   const support = { ...SESSION_A, role: 'support' } as StoreSession;
-  const marker = db.tables.screen_prefs[0].change_marks[CHAT_A].marker;
+  const marker = db.tables.chats[0].change_mark.marker;
   await assert.rejects(feed.saveMarker(support, marker), /read-only/);
 });
 
@@ -516,10 +565,8 @@ function queuedUndoWorld() {
       seq: events.length + 1,
       text: JSON.stringify({ ...JSON.parse(events[0].text), event_id: `card-r${revision}`, record: { kind: 'page', id: PAGE, revision } }),
     });
-  const undo = (revision: number) =>
-    world.call({ action: 'undo_line', chat_id: CHAT_A, change_id: `${PAGE}:r${revision}`, confirmed: true });
   const revisions = async () => words(await world.call()).map((line: unknown[]) => line[0]);
-  return { ...world, jobs, card, undo, revisions };
+  return { ...world, jobs, card, revisions };
 }
 
 test('a queued undo is accepted, holds the page until its job is over, and its restore is not a new change', async () => {
@@ -527,7 +574,7 @@ test('a queued undo is accepted, holds the page until its job is over, and its r
   const first = await undo(3);
   assert.equal(first.status, 200, JSON.stringify(first.body));
   assert.equal(commands.length, 1);
-  assert.deepEqual(db.tables.screen_prefs[0].change_marks[CHAT_A].undone, [`${PAGE}:r4`]);
+  assert.deepEqual(db.tables.chats[0].change_mark.undone, [`${PAGE}:r4`]);
   assert.deepEqual(await revisions(), [1, 2]);
 
   for (const state of ['queued', 'running', 'waiting']) {
@@ -567,7 +614,7 @@ test('a queued undo that fails later puts its lines back and says so; the next d
     const bar = renderToStaticMarkup(createElement(ChangesBar, { chat_id: CHAT_A, overview }));
     assert.match(bar, new RegExp(`role="alert"[^>]*>${line}`));
     assert.equal(undoFailedWords((await call()).body.overview), line, 'it is still said when the page is opened again');
-    assert.deepEqual(db.tables.screen_prefs[0].change_marks[CHAT_A].jobs, {}, 'a finished job is not read again');
+    assert.deepEqual(db.tables.chats[0].change_mark.jobs, {}, 'a finished job is not read again');
 
     assert.equal((await call({ action: 'accept', chat_id: CHAT_A })).status, 200);
     assert.deepEqual((await call()).body.overview.lines, []);
@@ -629,31 +676,14 @@ test('a discard over two pages queues one undo per page, keeps the mark and answ
   const second = pageRevision(A, 'run-a', 2);
   engine[A].page_revision.push({ ...second, record_id: 'run-a:thanks:A', body: { ...second.body, page_key: 'thanks' } });
   engine[A].page_history.push(note(2, T2, 'agent', 'Shortened the thanks', 'change', 'thanks'));
-  db.tables.approvals.push({
-    company_id: A,
-    approval_id: 'approval-1',
-    location_id: 'location-1',
-    run_id: 'run-a',
-    status: 'pending',
-    request: {
-      kind: 'publish',
-      action: 'page.publish',
-      object: { kind: 'page', id: PAGE, revision: 3 },
-      plan: 'Publish page solo',
-      audience: 'Solo owners',
-      amount: null,
-      expires_at: '2026-12-30T12:00:00Z',
-      undo: 'The earlier page goes back in.',
-    },
-    publish_detail: { pages: [] },
-  });
+  db.tables.approvals.push(publishAsk());
 
   const done = await call({ action: 'discard', chat_id: CHAT_A });
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.deepEqual(commands.map(({ command }) => command.target.id).sort(), [PAGE, 'run-a:thanks:A']);
   assert.deepEqual(done.body.result.request_changes, ['approval-1']);
   assert.equal(db.tables.approvals[0].status, 'changes_requested');
-  const mark = db.tables.screen_prefs[0].change_marks[CHAT_A];
+  const mark = db.tables.chats[0].change_mark;
   assert.equal(mark.marker.action, 'discard');
   assert.deepEqual([...mark.undone].sort(), [`${PAGE}:r4`, 'run-a:thanks:A:r3']);
   assert.deepEqual(await revisions(), []);
@@ -666,4 +696,179 @@ test('a discard over two pages queues one undo per page, keeps the mark and answ
   const { overview } = (await call()).body;
   assert.deepEqual(overview.lines.map((line: Row) => [line.item_id, line.revision]), [1, 2, 3].map((revision) => [PAGE, revision]));
   assert.equal(overview.go_live_count, 0, 'the answered request is not open again');
+});
+
+test('work accepted by one seat or in one chat is not listed for another seat or in another chat', async () => {
+  const { db, call } = changesWorld();
+  db.tables.chats.push({ ...db.tables.chats[0], id: CHAT_2 });
+  db.tables.chat_campaign_links.push({ company_id: A, chat_id: CHAT_2, run_id: 'run-a', linked_at: T1 });
+  const everywhere = async () => [
+    words(await call()).length,
+    words(await call(undefined, 'token-a2')).length,
+    words(await call(undefined, 'token-a', CHAT_2)).length,
+  ];
+  // The first card carries no chat, so both chats of the campaign list all three.
+  assert.deepEqual(await everywhere(), [3, 3, 3]);
+  assert.equal((await call({ action: 'accept', chat_id: CHAT_A })).status, 200);
+  assert.deepEqual(await everywhere(), [0, 0, 0]);
+
+  // A new change is new everywhere, and a discard by the other seat in the other chat stops at the accepted work.
+  engine[A].page_revision = [pageRevision(A, 'run-a', 4)];
+  engine[A].page_history.push(note(4, '2026-12-22T15:00:00Z', 'agent', 'Changed the button'));
+  assert.deepEqual(await everywhere(), [1, 1, 1]);
+  const done = await call({ action: 'discard', chat_id: CHAT_2 }, 'token-a2');
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.equal(commands[0].command.inputs.undo_point, 3);
+  assert.deepEqual(await everywhere(), [0, 0, 0], 'the restore is nobody\'s new change');
+});
+
+test('an undo that is still being done or fails counts for every chat of the campaign', async () => {
+  const { db, jobs, undo, call } = queuedUndoWorld();
+  db.tables.chats.push({ ...db.tables.chats[0], id: CHAT_2 });
+  db.tables.chat_campaign_links.push({ company_id: A, chat_id: CHAT_2, run_id: 'run-a', linked_at: T1 });
+  const inOther = async () => words(await call(undefined, 'token-a', CHAT_2)).map((line: unknown[]) => line[0]);
+  assert.equal((await undo(3)).status, 200);
+  assert.deepEqual(await inOther(), [1, 2]);
+  const second = { action: 'undo_line', chat_id: CHAT_2, change_id: `${PAGE}:r2`, confirmed: true };
+  assert.equal((await call(second)).body.refusal, 'decision_conflict', 'one undo of a page at a time');
+  jobs[0].state = 'failed';
+  assert.deepEqual(await inOther(), [1, 2, 3]);
+});
+
+test('a quiz drafted, a test set up and a picture made are listed and counted, each with its own link', async () => {
+  const { call } = changesWorld();
+  engine[A].quiz = [
+    stored(A, 'run-a', 'quiz', 'run-a:quiz', 2, {
+      title: 'Which bread are you',
+      built_at: T1,
+      page_revision: { record_id: 'run-a:quiz:A', revision: 4 },
+    }),
+    stored(A, 'run-other', 'quiz', 'run-other:quiz', 1, {
+      title: 'Not this chat',
+      built_at: T1,
+      page_revision: { record_id: 'run-other:quiz:A', revision: 1 },
+    }),
+  ];
+  engine[A].experiment_plan = [
+    stored(A, 'run-a', 'experiment_plan', 'run-a:exp-1:plan', 1, { experiment_id: 'exp-1', page_key: 'solo', frozen_at: T2 }),
+  ];
+  const picture = (id: string, made: Row | null) =>
+    stored(A, 'run-a', 'media_upload', `media-upload-${id}`, 1, { picture: made, media: { name: 'Loaf on a table' }, stored_at: T2 });
+  engine[A].media_upload = [picture('1', { media_id: 'media-1', file: 'a.png' }), picture('2', null)];
+  const { overview } = (await call()).body;
+  assert.equal(overview.count, 6);
+  assert.deepEqual(
+    overview.lines.filter((line: Row) => line.item_kind !== 'page').map((line: Row) => [line.item_kind, line.item_name, line.href, line.can_undo]),
+    [
+      ['quiz', 'Which bread are you', '/q/run-a%3Aquiz', false],
+      ['picture', 'Loaf on a table', `/c/${CHAT_A}?picture=media-1`, false],
+      ['experiment', 'Test on solo', '/tests?experiment=exp-1', false],
+    ],
+  );
+  assert.equal((await call({ action: 'accept', chat_id: CHAT_A })).status, 200);
+  assert.equal((await call()).body.overview.count, 0);
+});
+
+test('a line of version B opens version B of the page in the editor', async () => {
+  const { call } = changesWorld();
+  const change = note(4, T2, 'agent', 'Changed B');
+  engine[A].page_history = [{ ...change, body: { ...change.body, version: 'B' } }];
+  const line = (await call()).body.overview.lines.find((one: Row) => one.what === 'Changed B');
+  const address = new URL(line.href, APP);
+  const route = matchAppRoute(address.pathname);
+  assert.equal(route?.slot, 'screen:editor');
+  const { campaign, page } = route!.params;
+  const opened = resolveEditorAddress({ campaign, page, revision: Number(address.searchParams.get('revision')) });
+  assert.deepEqual([opened.page_ref, opened.revision], ['run-a:solo:B', 4]);
+});
+
+test('a yes on the sheet goes through the one decision: the action is set going, the event stored, once more if it failed', async () => {
+  const { db, call, decisions } = changesWorld();
+  db.tables.approvals.push(publishAsk());
+  const yes = { action: 'accept', chat_id: CHAT_A, confirm: { decisions: [{ approval_id: 'approval-1', decision: 'approved' }] } };
+  decisions.failing = true;
+  const failed = await call(yes);
+  assert.deepEqual([failed.status, failed.body.refusal], [500, 'action_failed']);
+  decisions.failing = false;
+  const again = await call(yes);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual(decisions.ran, ['approval-1 approved']);
+  assert.deepEqual(decisions.events, ['approval-1 approved']);
+  assert.equal(db.tables.approvals[0].decided_in, 'app');
+});
+
+test('a request that ran out is not approved: the yes is refused, and its changes are drafts again', async () => {
+  const { db, call, decisions } = changesWorld();
+  db.tables.approvals.push(publishAsk({ expires_at: '2026-12-01T12:00:00Z' }));
+  const yes = { action: 'accept', chat_id: CHAT_A, confirm: { decisions: [{ approval_id: 'approval-1', decision: 'approved' }] } };
+  const late = await call(yes);
+  assert.deepEqual([late.status, late.body.refusal], [409, 'approval_expired']);
+  assert.equal(db.tables.approvals[0].status, 'pending');
+  const { overview } = (await call()).body;
+  assert.deepEqual([overview.draft_count, overview.go_live_count], [3, 0]);
+  assert.equal((await call({ action: 'discard', chat_id: CHAT_A })).status, 200, 'nothing keeps the bar stuck');
+  assert.deepEqual([db.tables.approvals[0].status, decisions.ran, decisions.events], ['pending', [], []]);
+});
+
+test('a discard answers the open request through the one decision too', async () => {
+  const { db, call, decisions } = changesWorld();
+  db.tables.approvals.push(publishAsk());
+  assert.equal((await call({ action: 'discard', chat_id: CHAT_A })).status, 200);
+  assert.deepEqual(decisions.ran, ['approval-1 changes_requested'], 'the turn that asked hears the no');
+  assert.deepEqual(decisions.events, ['approval-1 changes_requested']);
+});
+
+test('an undo is refused when a later line was made after the owner looked, and names it', async () => {
+  const { call } = changesWorld();
+  const ask = { action: 'undo_line', chat_id: CHAT_A, change_id: `${PAGE}:r3` };
+  assert.deepEqual((await call(ask)).body.preview.later_lines, []);
+  engine[A].page_revision = [pageRevision(A, 'run-a', 4)];
+  engine[A].page_history.push(note(4, '2026-12-22T15:00:00Z', 'agent', 'Changed the button'));
+  const refused = await call({ ...ask, confirmed: true, later_change_ids: [] });
+  assert.deepEqual([refused.status, refused.body.refusal], [409, 'confirmation_required']);
+  assert.deepEqual(refused.body.preview.later_lines.map((line: Row) => line.what), ['Changed the button']);
+  assert.equal(refused.body.overview.count, 4, 'the bar gets the list it must show');
+  assert.equal(commands.length, 0);
+  const yes = await call({ ...ask, confirmed: true, later_change_ids: [`${PAGE}:r4`] });
+  assert.equal(yes.status, 200, JSON.stringify(yes.body));
+  assert.equal(commands[0].command.inputs.undo_point, 2);
+});
+
+test('the bar reads its list again when a turn starts or ends, and only then', async () => {
+  const { call } = changesWorld();
+  let reads = 0;
+  const before: ChangesOverview = (await call()).body.overview;
+  engine[A].page_history.push(note(4, '2026-12-22T15:00:00Z', 'agent', 'Changed the button'));
+  const after: ChangesOverview = (await call()).body.overview;
+  let listed = before;
+  const client = {
+    load: async () => {
+      reads += 1;
+      return listed;
+    },
+  };
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const saved = { document: globals.document, window: globals.window, act: globals.IS_REACT_ACT_ENVIRONMENT };
+  const { document, window } = installFakeDom();
+  Object.assign(globals, { document, window, IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host as unknown as Element);
+  const draw = async (refresh_key: string) => {
+    await act(async () => root.render(createElement(ChangesBar, { chat_id: CHAT_A, refresh_key, client })));
+    await act(async () => undefined); // the read that the drawing started
+  };
+  try {
+    await draw('true:1');
+    assert.match(host.textContent, /made 3 changes/);
+    listed = after;
+    await draw('true:1');
+    assert.equal(reads, 1);
+    await draw('false:2');
+    assert.equal(reads, 2);
+    assert.match(host.textContent, /made 4 changes/);
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globals, { document: saved.document, window: saved.window, IS_REACT_ACT_ENVIRONMENT: saved.act });
+  }
 });

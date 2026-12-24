@@ -107,7 +107,8 @@ export type CardsSlotProps = {
   on_send_message: MessageSender;
 };
 export type QuestionCardSlotProps = { chat_id: string; question_id: string };
-export type ChangesBarSlotProps = { chat_id: string; page_ref: string | null };
+// refresh_key changes when a turn starts or ends, so the bar reads its list again.
+export type ChangesBarSlotProps = { chat_id: string; page_ref: string | null; refresh_key: string };
 export type PageChipSlotProps = { page_ref: string };
 
 export type SlotRender<T> = ReactNode | ((props: T) => ReactNode);

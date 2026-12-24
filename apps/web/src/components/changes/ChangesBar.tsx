@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import {
   acceptChanges,
@@ -47,13 +47,15 @@ export type ChangesClientLike = {
     chatId: string,
     changeId: string,
     confirmed: boolean,
-    options?: { request_key?: string },
+    options?: { request_key?: string; later_change_ids?: string[] },
   ) => Promise<ChangesClientResult>;
 };
 
 export type ChangesBarProps = {
   chat_id: string;
   page_ref?: string | null;
+  // A new value reads the list again: a turn that ended may have changed things.
+  refresh_key?: string;
   // Stand-in overview for rendering and tests without a network call; when
   // omitted the bar loads GET /api/changes?chat_id=... for the signed-in company.
   overview?: ChangesOverview;
@@ -208,6 +210,7 @@ function ApprovalWordsView({ item }: { item: GoLiveItem }) {
 export function ChangesBar({
   chat_id,
   page_ref = null,
+  refresh_key,
   overview,
   initial_open,
   initial_view = 'bar',
@@ -226,6 +229,21 @@ export function ChangesBar({
   const [working, setWorking] = useState<'accept' | 'discard' | 'undo' | null>(null);
   const [message, setMessage] = useState('');
   const [actionError, setActionError] = useState('');
+
+  // Reads the list again under what is shown; a failed read leaves it as it is.
+  function refresh(): () => void {
+    let cancelled = false;
+    (client?.load ?? fetchChanges)(chat_id)
+      .then((next) => {
+        if (cancelled) return;
+        setData(next);
+        setLoadError('');
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }
 
   useEffect(() => {
     if (overview !== undefined) return;
@@ -250,6 +268,14 @@ export function ChangesBar({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat_id, overview]);
+
+  const readKey = useRef(refresh_key);
+  useEffect(() => {
+    if (overview !== undefined || readKey.current === refresh_key) return;
+    readKey.current = refresh_key;
+    return refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh_key]);
 
   const undoOpen = data?.undo_open === true;
   useEffect(() => {
@@ -294,6 +320,8 @@ export function ChangesBar({
       else if (!answer.overview.undo_open) setMessage(kind === 'discard' ? 'Discarded.' : 'Undone.');
       return;
     }
+    // A refusal that names what is stored now is shown over that, not over the list from before.
+    if (answer.overview) setData(answer.overview);
     if (answer.refusal === 'confirmation_required' && answer.sheet) {
       setView('accept_sheet');
       setOpen(true);
@@ -307,6 +335,7 @@ export function ChangesBar({
       setActionError(answer.message ?? 'Confirm the undo before it is queued.');
       return;
     }
+    if (answer.refusal === 'decision_conflict' || answer.refusal === 'approval_expired') refresh();
     setActionError(answer.message ?? 'That did not work.');
   }
 
@@ -380,9 +409,10 @@ export function ChangesBar({
   }
 
   function confirmUndo(): void {
-    if (isBusy || !selectedId) return;
-    const changeId = selectedId;
-    void perform('undo', () => undoLine(chat_id, changeId, true, {}));
+    if (isBusy || !undoPreview) return;
+    const changeId = undoPreview.line.change_id;
+    const later_change_ids = undoPreview.later_lines.map((line) => line.change_id);
+    void perform('undo', () => undoLine(chat_id, changeId, true, { later_change_ids }));
   }
 
   function cancelDialog(): void {

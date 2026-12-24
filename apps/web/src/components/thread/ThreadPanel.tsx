@@ -678,7 +678,11 @@ export function ThreadPanel({
           renderSlot(slots.questionCard, { chat_id: chatId, question_id: view.question_id })
         ) : null}
         {chatId && slots.changesBar ? (
-          renderSlot(slots.changesBar, { chat_id: chatId, page_ref: openPageRef })
+          renderSlot(slots.changesBar, {
+            chat_id: chatId,
+            page_ref: openPageRef,
+            refresh_key: `${view.working}:${view.turns.length}`,
+          })
         ) : null}
         {slots.composer ? (
           renderSlot(slots.composer, {
