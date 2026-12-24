@@ -48,6 +48,7 @@ import {
   connectPublishRecordSource,
   createApprovalsDeps,
   decideApproval,
+  decidedTurnState,
   makeApprovalActionRunner,
   makeApprovalsHandlers,
   publishPagesFromStoredRecords,
@@ -1467,6 +1468,16 @@ function stoppedTurn(turnId: string, approvalId: string, companyId = COMPANY_A):
     },
   };
 }
+
+test('a yes that leaves inputs open is work for the agent that asked, and it is told so', () => {
+  const { state } = stoppedTurn('turn_left', 'approval_left');
+  state.steps[1].result.details.left = ['page_key', 'promise_id'];
+  const approval = (status: string) =>
+    ({ approval_id: 'approval_left', status, request: { ...planRequest(), action: 'page.build' } }) as unknown as ApprovalRecord;
+  const told = (decided: Record<string, unknown>) => (decided as typeof state).steps[1].result.message;
+  assert.match(told(decidedTurnState(state, approval('approved'))), /^The owner said yes to page\.build\. Nothing is started yet.*page_key, promise_id/);
+  assert.equal(told(decidedTurnState(state, approval('changes_requested'))), 'The owner asked for changes to page.build. It is not approved.');
+});
 
 test('FA-3: the first decision queues the approved action once and wakes the turn that asked, with the answer', async () => {
   const world = makeWorld();
