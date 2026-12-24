@@ -387,19 +387,6 @@ export function stoppedCardsForEvents(
   return out;
 }
 
-export function questionIdFromEvents(events: readonly ThreadEvent[]): string | null {
-  let found: string | null = null;
-  for (const event of events) {
-    if (event.kind !== 'card') continue;
-    if (!isRecord(event.card)) continue;
-    const id = optionalText(event.card.question_id, 128);
-    if (id && (event.card_kind === 'question' || event.card_kind === 'question_card' || event.card_kind === 'ask' || event.card_kind === null)) {
-      found = id;
-    }
-  }
-  return found;
-}
-
 export function formatAge(createdAt: string | null | undefined, nowMs: number): string {
   if (!createdAt) return '';
   const ms = Date.parse(createdAt);

@@ -42,7 +42,6 @@ import {
   emptyThreadView,
   mergeThreadEvents,
   normalizeThreadEvent,
-  questionIdFromEvents,
   type AnswerMarkView,
   type Chat,
   type ChatSummary,
@@ -2030,7 +2029,9 @@ export async function loadThreadView(
     notice = latest.reason ?? 'The turn failed.';
   }
 
-  const questionId = active && active.waiting_on === 'owner' ? questionIdFromEvents(events) : null;
+  // From the waiting job, not the events: a poll reads only new events, and an old question stays among them.
+  const asked = active?.waiting_on === 'owner' ? active.payload.waiting_question : null;
+  const questionId = isRecord(asked) && typeof asked.question_id === 'string' ? asked.question_id : null;
 
   return {
     chat: toChatContract(chatForView, links),

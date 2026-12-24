@@ -14,7 +14,7 @@ import {
 } from '../../src/lib/thread';
 import {
   agentParagraphsForTurn,
-  questionIdFromEvents,
+  mergeThreadViews,
   stoppedCardsForEvents,
   toStoredCardEvents,
 } from '../../src/components/thread/view';
@@ -258,7 +258,12 @@ function seedStoredChat(db: FakeDb): void {
     chat_id: CHAT_A,
     run_id: RUN_A,
     sort_seq: 1,
-    payload: { door_call: 'start_chat', turn_id: TURN_OWNER, page_ref: null },
+    payload: {
+      door_call: 'start_chat',
+      turn_id: TURN_OWNER,
+      page_ref: null,
+      waiting_question: { question_id: 'q_evening', choices: ['Evening', 'Weekend'] },
+    },
     stop_requested: false,
     created_at: T0,
     updated_at: T1,
@@ -836,7 +841,6 @@ test('CHATJOIN: an agent message and question stored as the engine\'s named even
   );
   const { events } = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
   assert.deepEqual(agentParagraphsForTurn(events, ['turn_two']), ['Working on the heading.']);
-  assert.equal(questionIdFromEvents(events), 'q_1');
   assert.equal(events.at(-1)?.event_id, 'question:1');
 });
 
@@ -849,6 +853,27 @@ function blockMapCard(occurred_at: string): Record<string, unknown> {
     origin: { door: 'app' },
   });
 }
+
+test('ANSWERS: the question card stays through a poll that brings no new events', async () => {
+  const db = new FakeDb();
+  seedStoredChat(db);
+  const first = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  const poll = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A, { afterEventId: first.events.at(-1)?.event_id });
+  assert.deepEqual(poll.events, []);
+  assert.equal(mergeThreadViews(first, poll).question_id, 'q_evening');
+});
+
+test('ANSWERS: a stop with no question of its own does not bring an old question back', async () => {
+  const db = new FakeDb();
+  seedStoredChat(db);
+  const job = db.tables.jobs.find((row) => row.id === 'job_wait_1');
+  assert.ok(job);
+  job.payload = { ...(job.payload as Row), waiting_question: null };
+  const view = await loadThreadView(prodDeps(db), OWNER_A, CHAT_A);
+  assert.ok(view.events.some((event) => event.card_kind === 'question'), 'the old question is still among the events');
+  assert.equal(view.active_job?.waiting_on, 'owner');
+  assert.equal(view.question_id, null);
+});
 
 test('CHATJOIN: viewing an older revision never puts it on the undo list', async () => {
   const db = new FakeDb();
