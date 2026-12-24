@@ -256,8 +256,8 @@ test('today\'s limits route: the company comes from the session only, the plain 
     verifier,
     store,
     now: () => at(0),
-    limitOptions: { overrides: { [A]: { jobs: 1, sandbox_minutes: 10, pictures: 2 } } },
   });
+  store.dailyCaps.set(A, { jobs: 1, sandbox_seconds: 301, pictures: 2 }); // as the admin console stores them
 
   const resA = await handler(getRequest('tok_a'));
   assert.equal(resA.status, 200);
@@ -306,20 +306,31 @@ test('today\'s limits route: the company comes from the session only, the plain 
 // F111-A2 — the Health page shows a stopped keeper within two minutes.
 // ---------------------------------------------------------------------------
 
-test('F111-A2: a stopped keeper shows within two minutes; a healthy keeper, an idle keeper and expired leases read right', async () => {
+test('F111-A2: a stopped keeper shows within two minutes; a healthy keeper, a stopped keeper with no job and expired leases read right', async () => {
   assert.equal(KEEPER_STOPPED_SECONDS, 120);
   const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: true }] });
   const queued = await seedQueued(store, A, 'light', 'req_keeper_stale', 0);
 
-  assert.equal(evaluateKeeperHealth([queued], at(119)).state, 'beating', 'one minute fifty-nine is not yet stopped');
-  const stopped = evaluateKeeperHealth([queued], at(120));
+  // With no job at all, only the keeper's own beat can say it stopped.
+  const empty = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  assert.equal((await loadHealthSnapshot(empty, at(0))).keeper.state, 'stopped', 'a keeper that never ran');
+  await empty.recordKeeperBeat(utcSeconds(at(0)));
+  assert.equal((await loadHealthSnapshot(empty, at(119))).keeper.state, 'beating');
+  const silent = await loadHealthSnapshot(empty, at(120));
+  assert.deepEqual([silent.keeper.state, silent.keeper.stopped_reason], ['stopped', 'no_beat']);
+  assert.equal(silent.keeper.line, 'Keeper stopped. It last ran 2 minutes ago.');
+  assert.equal(alertsForSnapshot(silent).length, 1);
+
+  const justRan = (seconds: number) => utcSeconds(at(seconds - 1));
+  assert.equal(evaluateKeeperHealth([queued], at(119), justRan(119)).state, 'beating', 'one minute fifty-nine is not yet stopped');
+  const stopped = evaluateKeeperHealth([queued], at(120), justRan(120));
   assert.equal(stopped.state, 'stopped', 'two minutes without the keeper starting a queued job shows stopped');
   assert.ok(stopped.line.startsWith('Keeper stopped.'));
   assert.equal(stopped.stopped_reason, 'queued_job_stale');
 
   // A capped job waiting with a reason is not keeper work; the keeper is not called stopped.
   const capped: JobRow = { ...queued, job_id: 'job_capped_demo', reason: DAILY_LIMIT_LINE };
-  assert.equal(evaluateKeeperHealth([capped], at(600)).state, 'idle');
+  assert.equal(evaluateKeeperHealth([capped], at(600), justRan(600)).state, 'beating');
 
   // A running job whose lease ran out two minutes ago and was never taken back.
   const running: JobRow = {
@@ -332,8 +343,8 @@ test('F111-A2: a stopped keeper shows within two minutes; a healthy keeper, an i
     heartbeat_at: utcSeconds(at(-90)),
     updated_at: utcSeconds(at(0)),
   };
-  assert.equal(evaluateKeeperHealth([running], at(119)).state, 'beating');
-  const leaseStopped = evaluateKeeperHealth([running], at(120));
+  assert.equal(evaluateKeeperHealth([running], at(119), justRan(119)).state, 'beating');
+  const leaseStopped = evaluateKeeperHealth([running], at(120), justRan(120));
   assert.equal(leaseStopped.state, 'stopped');
   assert.equal(leaseStopped.stopped_reason, 'lease_expired');
   assert.ok(leaseStopped.line.startsWith('Keeper stopped.'));
@@ -415,6 +426,7 @@ test('F111-A2: the health snapshot counts jobs, stuck jobs, sandboxes and today\
 
   const day = easternDay(at(50));
   await store.bumpDailyUsage(A, day, { jobs: 3, sandbox_seconds: 600, pictures: 2 });
+  await store.recordKeeperBeat(utcSeconds(at(40)));
   const loaded = await loadHealthSnapshot(store, at(50));
   assert.equal(loaded.keeper.state, 'beating');
   assert.equal(loaded.jobs.queued, 1);
@@ -444,17 +456,19 @@ test('F111-A2: the health snapshot counts jobs, stuck jobs, sandboxes and today\
     jobs: await store.listJobs({}),
     usages: usageRows,
     now: at(50),
+    last_beat: utcSeconds(at(40)),
   });
   assert.deepEqual(rebuilt, loaded);
 
   // At 100 seconds the running lease (T0+90) has expired: stuck, while the keeper is still inside two minutes.
-  const at100 = evaluateKeeperHealth(await store.listJobs({}), at(100));
+  const at100 = evaluateKeeperHealth(await store.listJobs({}), at(100), utcSeconds(at(90)));
   assert.equal(at100.state, 'beating');
   const snapshot100 = buildHealthSnapshot({
     companies: [{ company_id: A, app_on: true }],
     jobs: await store.listJobs({}),
     usages: usageRows,
     now: at(100),
+    last_beat: utcSeconds(at(90)),
   });
   assert.equal(snapshot100.jobs.stuck, 1);
   assert.equal(q1.state, 'queued');

@@ -11,6 +11,7 @@ import {
   keeperRun,
   type DailyCaps,
   type DailyUsageRow,
+  type JobStore,
   type KeeperDeps,
   type KeeperResult,
 } from './jobs';
@@ -25,7 +26,7 @@ export type DailyLimits = {
   pictures: number | null;
 };
 
-// DEFAULT caps until F109's admin console sets a company's own. One place only.
+// DEFAULT caps until F109's admin console sets a company's own (companyDailyLimits). One place only.
 export const DEFAULT_DAILY_LIMITS: DailyLimits = Object.freeze({
   jobs: 100,
   sandbox_minutes: 120,
@@ -85,8 +86,21 @@ export function resolveDailyLimits(companyId: string, options: DailyLimitOptions
 export function toDailyCaps(limits: DailyLimits): DailyCaps {
   return {
     jobs: limits.jobs,
-    sandbox_seconds: limits.sandbox_minutes === null ? null : limits.sandbox_minutes * 60,
+    sandbox_seconds: limits.sandbox_minutes === null ? null : Math.round(limits.sandbox_minutes * 60),
     pictures: limits.pictures,
+  };
+}
+
+// The company's own caps from the admin console, which counts builder time in seconds.
+export async function companyDailyLimits(
+  store: Pick<JobStore, 'getDailyCaps'>,
+  companyId: string,
+): Promise<DailyLimits> {
+  const own = await store.getDailyCaps(companyId);
+  return {
+    jobs: own.jobs ?? DEFAULT_DAILY_LIMITS.jobs,
+    sandbox_minutes: own.sandbox_seconds == null ? DEFAULT_DAILY_LIMITS.sandbox_minutes : own.sandbox_seconds / 60,
+    pictures: own.pictures ?? DEFAULT_DAILY_LIMITS.pictures,
   };
 }
 
@@ -127,7 +141,8 @@ export function evaluateDailyLimit(
 
 export function todayLimitsLines(limits: DailyLimits, usage: DailyUsageRow): TodayLimitRow[] {
   const jobsAtCap = limits.jobs !== null && usage.jobs_started >= limits.jobs;
-  const sandboxAtCap = limits.sandbox_minutes !== null && usage.sandbox_seconds >= limits.sandbox_minutes * 60;
+  const sandboxSeconds = toDailyCaps(limits).sandbox_seconds ?? null;
+  const sandboxAtCap = sandboxSeconds !== null && usage.sandbox_seconds >= sandboxSeconds;
   const picturesAtCap = limits.pictures !== null && usage.pictures >= limits.pictures;
   return [
     {
@@ -142,7 +157,7 @@ export function todayLimitsLines(limits: DailyLimits, usage: DailyUsageRow): Tod
       key: 'sandbox_minutes',
       label: 'Builder minutes',
       used: Math.floor(usage.sandbox_seconds / 60),
-      cap: limits.sandbox_minutes,
+      cap: limits.sandbox_minutes === null ? null : Math.round(limits.sandbox_minutes * 10) / 10,
       at_cap: sandboxAtCap,
       line: sandboxAtCap ? DAILY_LIMIT_LINE : null,
     },

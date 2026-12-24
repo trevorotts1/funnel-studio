@@ -114,6 +114,8 @@ export interface JobStore {
   ): Promise<JobRow | null>;
   getDailyUsage(companyId: string, day: string): Promise<DailyUsageRow>;
   bumpDailyUsage(companyId: string, day: string, delta: DailyUsageDelta): Promise<void>;
+  // The caps set in the admin console; null is not set.
+  getDailyCaps(companyId: string): Promise<DailyCaps>;
   deleteFinishedTimedJobs(companyId: string, before: string): Promise<void>;
   // One time for the whole app: when the keeper last ran. Null: never.
   recordKeeperBeat(at: string): Promise<void>;
@@ -481,6 +483,13 @@ function safeFailureReason(error: unknown): string {
   return cleaned || 'The job failed.';
 }
 
+// The engine makes a picture only through this command, and one job of it is one picture. The owner's
+// yes to one comes back as this command too: the yes does not say the size, so the agent sends it.
+function makesPicture(job: JobRow): boolean {
+  const command = job.payload.command;
+  return job.kind === 'heavy' && Array.isArray(command) && command[command.indexOf('--action') + 1] === 'picture.make';
+}
+
 // The keeper. Check the kill switch first, then queue due timed engine work,
 // take back expired leases, and start queued jobs in order under the caps.
 export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
@@ -605,7 +614,8 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     result.waiting.push({ job_id: job.job_id, company_id: job.company_id, reason });
   };
 
-  const dailyCapReached = async (companyId: string, kind: JobKind, counted: boolean): Promise<boolean> => {
+  const dailyCapReached = async (job: JobRow, counted: boolean): Promise<boolean> => {
+    const { company_id: companyId, kind } = job;
     let caps = capsCache.get(companyId);
     if (caps === undefined) {
       caps = deps.dailyCaps ? await deps.dailyCaps(companyId) : null;
@@ -619,6 +629,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     }
     if (!counted && caps.jobs != null && usage.jobs_started >= caps.jobs) return true;
     if (kind === 'heavy' && caps.sandbox_seconds != null && usage.sandbox_seconds >= caps.sandbox_seconds) return true;
+    if (caps.pictures != null && usage.pictures >= caps.pictures && makesPicture(job)) return true;
     return false;
   };
 
@@ -642,7 +653,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     // The app's own timed work uses up none of the owner's daily jobs and does not stop at their limit.
     const timed = isTimedEngineJob(job);
     const counted = job.reason === REASON_DATABASE_BUSY;
-    if (!timed && (await dailyCapReached(job.company_id, job.kind, counted))) {
+    if (!timed && (await dailyCapReached(job, counted))) {
       await markWaiting(job, DAILY_LIMIT_LINE);
       continue;
     }
@@ -727,6 +738,13 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
         final = await finishJob(store, claimed.job_id, claimed.company_id, claimed.attempts, outcome, deps);
         finalState = final?.state ?? outcome.state;
       }
+      // shortcut: an order the provider never answered ends as a failed job and is not counted; read the
+      // engine's picture_job records if those ever add up.
+      if (final?.state === 'done' && makesPicture(claimed)) {
+        // A count that could not be written must not turn a finished picture into a failed job.
+        await store.bumpDailyUsage(claimed.company_id, easternDay(clock()), { pictures: 1 }).catch(() => undefined);
+        usageCache.delete(claimed.company_id); // the next picture of this same run is checked against the new count
+      }
       if (claimed.kind === 'heavy' && finalState !== 'running') {
         runningHeavy = Math.max(0, runningHeavy - 1);
         if (finalState !== 'waiting' && finalState !== 'queued') companyHeavy.delete(claimed.company_id);
@@ -771,6 +789,7 @@ export class InMemoryJobStore implements JobStore {
   }> = [];
   private readonly usageRows = new Map<string, DailyUsageRow>();
   private nextSeq = 1;
+  readonly dailyCaps = new Map<string, DailyCaps>();
   companies: CompanyAppFlag[];
 
   constructor(options: { companies?: CompanyAppFlag[] } = {}) {
@@ -945,6 +964,10 @@ export class InMemoryJobStore implements JobStore {
       this.seqOf.delete(job.job_id);
       this.uniqueKeyOf.delete(`${job.company_id}|${job.request_key}`);
     }
+  }
+
+  async getDailyCaps(companyId: string): Promise<DailyCaps> {
+    return { ...this.dailyCaps.get(companyId) };
   }
 
   heartbeatsFor(jobId: string): Array<{ company_id: string; job_id: string; beat_at: string; lease_expires_at: string }> {
@@ -1229,6 +1252,21 @@ export class SupabaseJobStore implements JobStore {
       .in('state', ['done', 'failed', 'stopped'])
       .lt('updated_at', before);
     if (error) throw new Error(`could not clear finished timed jobs: ${error.message}`);
+  }
+
+  async getDailyCaps(companyId: string): Promise<DailyCaps> {
+    const { data, error } = await this.client
+      .from('companies')
+      .select('daily_jobs_cap, daily_sandbox_seconds_cap, daily_pictures_cap')
+      .eq('company_id', companyId)
+      .maybeSingle();
+    if (error) throw new Error(`could not read the daily caps: ${error.message}`);
+    const cap = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+    return {
+      jobs: cap(data?.daily_jobs_cap),
+      sandbox_seconds: cap(data?.daily_sandbox_seconds_cap),
+      pictures: cap(data?.daily_pictures_cap),
+    };
   }
 
   async recordKeeperBeat(at: string): Promise<void> {

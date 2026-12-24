@@ -1213,6 +1213,32 @@ end
 $$;
 rollback to savepoint support_step;
 
+-- F111: the keeper's beat is written and read by the server role alone, and never goes back.
+savepoint keeper_beat;
+do $$
+declare
+  v_role name;
+  v_function text;
+begin
+  foreach v_role in array array['authenticated', 'worker']::name[] loop
+    foreach v_function in array array['public.app_record_keeper_beat(timestamptz)', 'public.app_last_keeper_beat()'] loop
+      perform wall_test.require(not has_function_privilege(v_role, v_function, 'EXECUTE'), format('F111 %s not executable by %s', v_function, v_role));
+    end loop;
+  end loop;
+end
+$$;
+set local role service_role;
+select public.app_record_keeper_beat('2026-12-23T05:01:00Z');
+select public.app_record_keeper_beat('2026-12-23T05:00:00Z');
+reset role;
+do $$
+begin
+  perform wall_test.require(public.app_last_keeper_beat() = '2026-12-23T05:01:00Z'::timestamptz, 'F111 the last beat is kept');
+  perform wall_test.ok('F111 the keeper''s beat belongs to the server role');
+end
+$$;
+rollback to savepoint keeper_beat;
+
 grant usage on schema wall_test to supabase_auth_admin;
 do $$
 begin
