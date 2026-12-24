@@ -14,6 +14,9 @@ import { quizMapFromDraft, quizStepsFromDraft, storedQuizFromRows } from '../../
 import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
 import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
 import QuizPage from '../../src/app/q/[quiz]/page';
+import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
+import * as openApp from '../../src/components/frame/open-app';
+import { getDynamicParam } from 'next/dist/shared/lib/router/utils/get-dynamic-param';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session';
 import type { BlockMap } from '../../src/lib/contract';
@@ -378,6 +381,52 @@ test('the address opens its step, a map box opens its step, and Preview follows 
       await press('Preview');
       await press('I work alone');
       await press('To be written: answer a');
+    },
+  );
+});
+
+test('F85-A2: a page box on the quiz map opens that page in the editor, alone and inside Command Center', async () => {
+  const engine = JSON.parse(readFileSync(new URL('../fixtures/engine/quiz.json', import.meta.url), 'utf8'));
+  const address = '/p/run-a/run-a%3Asolo%3AA';
+  const opened: string[] = [];
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: 'run-a:quiz', initial_steps: engine.after_add.steps, initial_map: engine.after_add.map }),
+    (_url, command) => {
+      if (command?.action === 'quiz.step_pages') return done(engine.after_add.steps);
+      if (command?.action === 'map.read') return done(engine.after_add.map);
+      return refused();
+    },
+    async ({ find, press }) => {
+      (globalThis as any).window.location = { assign: (href: string) => opened.push(href) };
+      await press('Map');
+      const pressBox = async () => {
+        const box = find((entry) => entry.getAttribute('data-box-id') === 'audience:solo');
+        const key = Object.keys(box ?? {}).find((name) => name.startsWith('__reactProps$')) ?? '';
+        await act(async () => (box as unknown as Record<string, any>)[key].onClick({ button: 0, preventDefault() {} }));
+      };
+      await pressBox();
+      openApp.connectFramedRouter((href) => opened.push(href));
+      try {
+        await pressBox();
+      } finally {
+        openApp.connectFramedRouter(null);
+      }
+    },
+  );
+  assert.deepEqual(opened, [address, `/embed${address}`]);
+
+  // Next's own code makes the page's params from the address, and it encodes them again.
+  const [campaign, page] = address.split('/').slice(2).map((part) => {
+    return getDynamicParam({ part: decodeURIComponent(part) }, 'part', 'd', null, null).value as string;
+  });
+  assert.equal(page, 'run-a%3Asolo%3AA');
+  await withScreen(
+    await PageEditorRoute({ params: Promise.resolve({ campaign, page }) }),
+    (url) => (url.includes('/api/preview') ? new Response(previewHtml(PAGE_HTML)) : refused()),
+    async ({ find, requests }) => {
+      const asked = 'GET /api/preview?campaign=run-a&page=run-a%3Asolo%3AA&revision=1';
+      assert.ok(requests.includes(asked), `the editor asks for the page: ${requests}`);
+      assert.ok(find((entry) => entry.localName === 'iframe'), 'the page is shown');
     },
   );
 });
