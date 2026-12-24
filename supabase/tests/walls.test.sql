@@ -1445,7 +1445,7 @@ reset role;
 rollback to savepoint window_log;
 
 -- F109-A4: the real freeze. Vault is not there in a throwaway database, so its
--- table is stood in for; the secret names come from the app's own name functions.
+-- table and its one way in are stood in for; the secret names come from the app's own name functions.
 create or replace function wall_test.row_counts() returns jsonb
 language plpgsql as $$
 declare
@@ -1477,11 +1477,12 @@ begin
   if to_regclass('vault.secrets') is null then
     create schema if not exists vault;
     create table vault.secrets (id uuid primary key default gen_random_uuid(), name text unique, description text, secret text not null);
+    create function vault.create_secret(new_secret text, new_name text, new_description text) returns uuid language sql as
+      'insert into vault.secrets (secret, name, description) values ($1, $2, $3) returning id';
   end if;
-  insert into vault.secrets (name, description, secret) values
-    (public.caf_secret_name(v_a, 'caf_private_token'), 'Convert & Flow link', 'stand-in'),
-    (public.app_connection_secret_name(v_a, 'MODEL_KEY_A'), 'Model connection key', 'stand-in'),
-    (public.app_connection_secret_name(v_b, 'MODEL_KEY_B'), 'Model connection key', 'stand-in');
+  perform vault.create_secret('stand-in', public.caf_secret_name(v_a, 'caf_private_token'), 'Convert & Flow link');
+  perform vault.create_secret('stand-in', public.app_connection_secret_name(v_a, 'MODEL_KEY_A'), 'Model connection key');
+  perform vault.create_secret('stand-in', public.app_connection_secret_name(v_b, 'MODEL_KEY_B'), 'Model connection key');
   insert into public.jobs (company_id, kind, request_key, state, waiting_on) values
     (v_a, 'heavy', 'freeze-running', 'running', null),
     (v_a, 'light', 'freeze-waiting', 'waiting', 'owner'),

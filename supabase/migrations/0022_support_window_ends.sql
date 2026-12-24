@@ -3,7 +3,7 @@
 -- The sign-in hook (0017) gives a support account a company only inside an open
 -- window, but the token it gives outlives the window. app_company_id() now asks
 -- for the window at every read, so the row rules close when the window ends.
--- 0018 to 0021 belong to other changes. Safe to apply twice.
+-- Safe to apply twice.
 
 -- Security definer, like app_company_is_frozen(): the row rule of
 -- support_windows itself asks app_company_id(), which would never end.
