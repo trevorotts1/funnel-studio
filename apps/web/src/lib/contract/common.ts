@@ -13,7 +13,10 @@ export const timeSchema = z.string().regex(TIME_PATTERN, 'must be UTC time YYYY-
 
 export const dateSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'must be YYYY-MM-DD');
 
-export const lineSchema = z.string().regex(/^[^\r\n]{1,300}$/, 'must be one plain line of 1 to 300 characters');
+// The engine counts whole characters, so these do too (the `u` flag): an emoji is one, not two.
+export const lineSchema = z.string().regex(/^[^\r\n]{1,300}$/u, 'must be one plain line of 1 to 300 characters');
+// The whole words of what is approved (the engine's approval_request plan).
+export const planSchema = z.string().regex(/^[^\r\n]{1,2500}$/u, 'must be one plain line of 1 to 2500 characters');
 
 export const textSchema = z.string().min(1).max(20000);
 
