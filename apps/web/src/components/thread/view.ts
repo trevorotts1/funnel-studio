@@ -96,8 +96,10 @@ export type ComposerSlotProps = {
   chat_id: string | null;
   page_ref: string | null;
   working_mode: WorkingMode;
+  on_sent?: (chat_id: string) => void;
 };
-export type StepsSlotProps = { chat_id: string; origin_tag: string; turn_id: string };
+// newest_event_id: the last event the open chat has; a new one means the steps are asked for again.
+export type StepsSlotProps = { chat_id: string; origin_tag: string; turn_id: string; newest_event_id: string | null };
 export type CardsSlotProps = {
   chat_id: string;
   turn_id: string;

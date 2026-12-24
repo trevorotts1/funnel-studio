@@ -137,6 +137,8 @@ export function makeSupabaseEventsStore(client: SupabaseClient, session: StoreSe
           .order('seq', { ascending: true })
           .range(from, to),
       );
+      // The engine makes its tables at its first use: until then nobody has an event.
+      if (error && ['42P01', 'PGRST205'].includes((error as { code?: string }).code ?? '')) return [];
       if (error) throw new StoreRefusal('events could not be read', 'events');
       const rows: StoredEventRow[] = [];
       for (const raw of data) {

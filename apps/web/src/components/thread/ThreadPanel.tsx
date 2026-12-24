@@ -7,6 +7,7 @@ import ReactMarkdown from 'react-markdown';
 import {
   agentParagraphsForTurn,
   eventsForTurns,
+  lastEventId,
   formatAge,
   newRequestKey,
   splitUrls,
@@ -313,6 +314,7 @@ export type ThreadPanelProps = {
   transport?: ThreadTransport | null;
   onNavigate?: (path: string) => void;
   onEditSubmit?: (turn: Turn, text: string) => Promise<void> | void;
+  onSent?: (chatId: string) => void;
   viewer?: ApprovalViewer | null;
   on_decide?: ApprovalDecider;
   on_send_message?: MessageSender;
@@ -334,6 +336,7 @@ export function ThreadPanel({
   transport = null,
   onNavigate,
   onEditSubmit,
+  onSent,
   viewer = null,
   on_decide,
   on_send_message,
@@ -586,7 +589,7 @@ export function ThreadPanel({
                 <div className="fs-thread-answer">
                   <ReactMarkdown>{entry.text}</ReactMarkdown>
                 </div>
-                {slots.steps ? renderSlot(slots.steps, { chat_id: chatId ?? '', origin_tag: `studio:${chatId ?? ''}`, turn_id: entry.slot_turn_id }) : null}
+                {slots.steps ? renderSlot(slots.steps, { chat_id: chatId ?? '', origin_tag: `studio:${chatId ?? ''}`, turn_id: entry.slot_turn_id, newest_event_id: lastEventId(view.events) }) : null}
                 {slots.cards
                   ? renderSlot(slots.cards, {
                       chat_id: chatId ?? '',
@@ -688,6 +691,7 @@ export function ThreadPanel({
             chat_id: chatId,
             origin_tag: `studio:${chatId}`,
             turn_id: lastOwner.turn_id,
+            newest_event_id: lastEventId(view.events),
           })
         ) : null}
         {chatId && view.question_id && slots.questionCard ? (
@@ -701,6 +705,7 @@ export function ThreadPanel({
             chat_id: chatId,
             page_ref: openPageRef,
             working_mode: view.working_mode,
+            on_sent: onSent,
           })
         ) : (
           <div className="fs-thread-composer-missing" data-slot="composer">

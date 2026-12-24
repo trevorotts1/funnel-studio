@@ -194,9 +194,9 @@ const IN_THE_BOX = 'Put in the box. Nothing is sent until you press send.';
 
 test('F91-A4: "Use this idea" puts its words after the words already in the box and sends nothing', async () => {
   const saved = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = (async () => {
-    calls += 1;
+  const calls = new Set<string>();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.add(`${init?.method ?? 'GET'} ${String(input)}`);
     return Response.json({});
   }) as typeof fetch;
   try {
@@ -213,7 +213,7 @@ test('F91-A4: "Use this idea" puts its words after the words already in the box 
         assert.equal(boxWords(page), `Before Friday, please.\n${IDEA.words}`);
       },
     );
-    assert.equal(calls, 0, 'nothing is sent');
+    assert.deepEqual([...calls], ['GET /api/connect'], 'nothing is sent: the box only reads the company\'s models');
   } finally {
     globalThis.fetch = saved;
   }

@@ -13,10 +13,11 @@ import { SESSION_COOKIE, SESSION_HEADER } from './lib/auth/session-constants';
 export const PAIRED_BOXES_CACHE_MS = 60_000;
 let pairedBoxesCache: { boxes: FrameBox[]; checkedAt: number } | null = null;
 
-// Keeps the paired addresses in one module-level cache for a minute. A failed
-// read serves the last good list for that minute, or 'none' when there is none.
-export async function pairedBoxesForFrame(nowMs: number = Date.now()): Promise<FrameBox[]> {
-  if (pairedBoxesCache && nowMs - pairedBoxesCache.checkedAt < PAIRED_BOXES_CACHE_MS) {
+// Keeps the paired addresses in one module-level cache for a minute. A page asks
+// for them fresh, so a box just paired opens and one just removed shuts at once.
+// A failed read serves the last good list, or 'none' when there is none.
+export async function pairedBoxesForFrame(nowMs: number = Date.now(), fresh = false): Promise<FrameBox[]> {
+  if (!fresh && pairedBoxesCache && nowMs - pairedBoxesCache.checkedAt < PAIRED_BOXES_CACHE_MS) {
     return pairedBoxesCache.boxes;
   }
   const read = await fetchPairedFrameBoxesResult();
@@ -31,7 +32,10 @@ export async function pairedBoxesForFrame(nowMs: number = Date.now()): Promise<F
 export async function middleware(request: NextRequest): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname;
   // The support pages are never framed, not even by a paired Command Center.
-  const boxes = pathname === '/health' || pathname === '/admin' || pathname.startsWith('/admin/') ? [] : await pairedBoxesForFrame();
+  const boxes =
+    pathname === '/health' || pathname === '/admin' || pathname.startsWith('/admin/')
+      ? []
+      : await pairedBoxesForFrame(Date.now(), !pathname.startsWith('/api/'));
   const csp = frameAncestorsHeader(boxes);
   const method = request.method.toUpperCase();
 
