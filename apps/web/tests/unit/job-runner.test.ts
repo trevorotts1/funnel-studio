@@ -1,6 +1,6 @@
 // F98/F101 — the runner the keeper uses in production. The engine, the database
 // and the sandbox are stand-ins; the runner, the keeper and the readers are real.
-import test, { afterEach, beforeEach } from 'node:test';
+import test, { afterEach, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import http, { createServer } from 'node:http';
@@ -26,7 +26,7 @@ import {
   type JobRow,
 } from '../../src/lib/jobs';
 import { answerWriteGate, approvalsPass, planSha256, signJobPass } from '../../src/lib/launch-approvals';
-import type { SandboxCreateParams, SandboxLike } from '../../src/lib/sandbox';
+import { PREVIEW_ASK_PATH, type SandboxCreateParams, type SandboxLike } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
 import { SupabaseOversightStore, setCompanyCaps } from '../../src/lib/support';
 import { stoppedCardsForEvents } from '../../src/components/thread/view';
@@ -198,6 +198,8 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
   const told: Row[] = [];
   const events = { emit: async (approval: Row) => void told.push(approval) };
   let exitCode = 0;
+  // What the job in the sandbox asks about its Preview link, what is opened for it, and who serves which name.
+  const preview = { asks: null as string | null, answer: null as string | null, opened: [] as Row[], aliases: {} as Record<string, string[]> };
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as Row;
     calls.push({ url: String(url), authorization: new Headers(init.headers).get('authorization'), body });
@@ -210,17 +212,24 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
       jobs,
       fetchImpl,
       now: () => new Date(clock),
+      resolveCname: async (host) => preview.aliases[host] ?? Promise.reject(new Error('no alias')),
       createSandbox: async (params) => {
         sandboxes.push(params);
         return {
           name: params.name,
           mkDir: async () => undefined,
-          writeFiles: async (written: Array<{ content: Buffer }>) => void files.push(...written.map((file) => file.content.toString('utf8'))),
+          writeFiles: async (written: Array<{ path: string; content: Buffer }>) => {
+            files.push(...written.map((file) => file.content.toString('utf8')));
+            preview.answer = written.find((file) => file.path === `${PREVIEW_ASK_PATH}.answer`)?.content.toString('utf8') ?? preview.answer;
+          },
+          update: async (change: { networkPolicy: unknown }) => void preview.opened.push(change.networkPolicy as Row),
           runCommand: async () => {
             clock += 30_000;
+            if (preview.asks) mock.timers.tick(30_000);
+            while (preview.asks && !preview.answer) await new Promise((go) => setImmediate(go));
             return { exitCode, stdout: async () => '', stderr: async () => '' };
           },
-          readFileToBuffer: async () => null,
+          readFileToBuffer: async ({ path }) => (path === PREVIEW_ASK_PATH && preview.asks ? Buffer.from(preview.asks) : null),
           stop: async () => void (stopped += 1),
         } as SandboxLike;
       },
@@ -233,7 +242,7 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
     return keeperRun({ store: jobs, runner, timedEngine, now: () => new Date(clock) });
   };
   return {
-    db, jobs, calls, sandboxes, files, makeRunner, keep, events, told,
+    db, jobs, calls, sandboxes, files, makeRunner, keep, events, told, preview,
     stopped: () => stopped,
     later: (ms: number) => void (clock += ms),
     sandboxEndsWith: (code: number) => void (exitCode = code),
@@ -853,6 +862,66 @@ test("the sandbox may also reach the company's own page domain, from its stored 
   assert.deepEqual(await hostsWith('www.pages.company-a.example.test'), own);
   // An account with no page domain, or with one that is no public web name, opens nothing extra.
   for (const domain of [null, '', 'localhost', '10.0.0.1', '*.example.test', 'www.*']) assert.deepEqual(await hostsWith(domain), usual, String(domain));
+});
+
+test("an agency's own address for Preview links is opened for the job that meets it, kept on the company's account, and no other address is", async () => {
+  const OWN = 'www.agency-links.example.test';
+  const h = harness((body) => {
+    if (body.op !== 'connect') return {};
+    const { location_id, ...said } = body.account;
+    record(body.company_id, 'binding', `binding-${location_id}`, 2, { location_id, domain: null, ...said });
+    return { state: 'done' };
+  });
+  const record = (client_id: string, kind: string, record_id: string, revision: number, body: Row) =>
+    h.db.tables.records.push({ client_id, kind, record_id, run_id: kind === 'campaign' ? record_id : null, revision, text: JSON.stringify({ client_id, ...body }) });
+  record(A, 'campaign', RUN, 4, { run_id: RUN, location_id: 'loc_1' });
+  record(A, 'binding', 'binding-loc_1', 1, { location_id: 'loc_1', domain: null });
+  record(B, 'binding', 'binding-loc_1', 9, { location_id: 'loc_1', preview_host: 'www.company-b-links.example.test' });
+  h.preview.aliases = {
+    [OWN]: ['brand.ludicrous.cloud'], 'www.company-b-links.example.test': ['brand.ludicrous.cloud'],
+    'www.company-b.example.test': ['sites.example.test'], 'from-the-job.example.test': ['brand.ludicrous.cloud.example.test'],
+  };
+  const hosts = (policy: unknown) => Object.keys((policy as { allow: Row }).allow).sort();
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    let round = 0;
+    const run = async (asks: string | null) => {
+      Object.assign(h.preview, { asks, answer: null, opened: [] });
+      const payload = { command: ['python3', '--canonical', 'https://from-the-job.example.test/solo'], preview_host: 'from-the-job.example.test' };
+      const job = await queue(h.jobs, 'heavy', `heavy_${(round += 1)}`, payload, { run_id: RUN });
+      await h.keep(false);
+      assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+      return hosts(h.sandboxes.at(-1)!.networkPolicy);
+    };
+    const usual = await run(null);
+    assert.ok(!usual.some((host) => host.includes('links.example.test')), "nothing of the job's own words or of company B is opened");
+
+    // Another company's page domain, the address in the job's payload, private and local ones, a wildcard, no https.
+    for (const link of [
+      'https://www.company-b.example.test/preview/p1', 'https://from-the-job.example.test/preview/p1', 'https://10.0.0.1/preview/p1',
+      'https://[::1]/preview/p1', 'https://localhost/preview/p1', 'https://*.agency-links.example.test/preview/p1',
+      `http://${OWN}/preview/p1`, `https://${OWN}@evil.example.test/preview/p1`, OWN,
+    ]) {
+      assert.deepEqual(await run(link), usual, link);
+      assert.deepEqual([h.preview.answer, h.preview.opened], ['closed', []], link);
+    }
+    assert.ok(!h.calls.some((call) => call.body.op === 'connect'), 'none of them is kept');
+
+    assert.deepEqual(await run(`https://${OWN}/preview/p1`), usual);
+    assert.equal(h.preview.answer, 'open');
+    assert.deepEqual(h.preview.opened.map(hosts), [[...usual, OWN].sort()], 'that one name more, and nothing else');
+    const model = Object.entries((h.preview.opened[0] as { allow: Row }).allow).filter(([, rules]) => (rules as unknown[]).length);
+    assert.equal(model.length, 1, 'the model key still goes in at the edge');
+    assert.deepEqual(h.calls.filter((call) => call.body.op === 'connect').map((call) => [call.body.company_id, call.body.account]), [
+      [A, { location_id: 'loc_1', preview_host: OWN }],
+    ]);
+
+    assert.deepEqual(await run(null), [...usual, OWN].sort(), 'the next job starts with it');
+    h.preview.aliases[OWN] = ['elsewhere.example.test'];
+    assert.deepEqual(await run(null), usual, 'a kept name that Convert & Flow no longer serves is not opened');
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 // One running page job of company A with the owner's yes to publish its page.
