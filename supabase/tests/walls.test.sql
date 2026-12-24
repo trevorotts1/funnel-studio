@@ -1107,7 +1107,7 @@ end
 $$;
 
 -- F109: an open support window gives a company only with the second sign-in step
--- (0016); a member's claims are the same with and without it.
+-- (0017); a member's claims are the same with and without it.
 savepoint support_step;
 do $$
 declare
