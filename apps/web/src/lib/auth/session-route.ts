@@ -3,12 +3,15 @@ import { verifyDirectSignIn, requestSignInCode } from './direct';
 import type { AuthDeps } from './deps';
 import { authenticateRequest, jsonResponse } from './http';
 import { tradePass } from './pass';
+import { beginSecondStep, finishSecondStep } from './second-step';
 import { readSessionCookieToken, readSessionHeader, serializeSessionCookie } from './session';
 
 // POST /api/session:
 //   JSON { pass, origin }       trade a pass (framed path; no cookie set or read)
 //   JSON { email }              send a direct sign-in code
-//   JSON { email, code }        check the code, give a session and one cookie
+//   JSON { email, code }        check the code, give a session and one cookie;
+//                               a named support account gets { second_step } and no cookie
+//   JSON { second_step, code }  check the authenticator code, set the cookie for /admin
 //   form post with pass field   top-page pass with a paired Referer, sets one cookie
 // GET /api/session:
 //   the top page reads its first-party cookie; a framed request (x-fs-frame: 1)
@@ -106,6 +109,14 @@ export function makeSessionRoute(getDeps: () => AuthDeps | null) {
         return jsonResponse({ ok: true, session: result.session });
       }
 
+      if (fields.second_step !== undefined) {
+        const result = await finishSecondStep(deps, { token: fields.second_step, code: fields.code }, nowMs);
+        if (!result.ok) {
+          return jsonResponse({ ok: false, refusal: result.refusal, message: result.message }, result.status);
+        }
+        return jsonResponse({ ok: true }, 200, { 'set-cookie': serializeSessionCookie(result.session, nowMs) });
+      }
+
       if (fields.email !== undefined) {
         if ('code' in fields && fields.code !== undefined) {
           const result = await verifyDirectSignIn(
@@ -113,7 +124,15 @@ export function makeSessionRoute(getDeps: () => AuthDeps | null) {
             deps.issuer,
             { email: fields.email, code: fields.code, companyId: fields.company_id },
             nowMs,
+            deps.namedAccounts,
           );
+          if (!result.ok && result.firstStepToken) {
+            const begun = await beginSecondStep(result.firstStepToken);
+            if (!begun.ok) {
+              return jsonResponse({ ok: false, refusal: begun.refusal, message: begun.message }, begun.status);
+            }
+            return jsonResponse({ ok: true, second_step: begun.second_step });
+          }
           if (!result.ok) {
             return jsonResponse({ ok: false, refusal: result.refusal, message: result.message }, result.status);
           }

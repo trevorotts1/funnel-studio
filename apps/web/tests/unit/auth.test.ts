@@ -554,7 +554,7 @@ test('F96-A3: the framed path sets and reads no cookie; every framed answer has 
   assert.match(frameSource, /httpsOrigin\(event\.origin\)/, 'frame accepts only an https parent origin');
   assert.match(frameSource, /setMemorySession\(/, 'the traded session is shared with the app');
   assert.match(frameSource, /requestPassMessage\(/, 'frame asks for a fresh pass');
-  assert.match(frameSource, /useRef<Session/, 'session lives in page memory');
+  assert.match(frameSource, /getMemorySession\(\)/, 'session lives in page memory');
   assert.match(frameSource, /window\.parent\.postMessage/, 'frame talks to Command Center');
   const embedPage = readFileSync(join(appDir, 'embed/[[...path]]/page.tsx'), 'utf8');
   assert.equal(/cookies\s*\(/.test(embedPage), false, 'embed page reads no cookie');
@@ -1570,7 +1570,7 @@ test('F96H-D1 sign-in page draws in the shared Card with BrandMark, a title head
   assert.match(html, /<label[^>]*class="fs-label"[^>]*>Email address<\/label>/);
 
   const source = readFileSync(join(appDir, 'sign-in/sign-in-form.tsx'), 'utf8');
-  assert.equal((source.match(/<Button\b/g) ?? []).length, 2, 'Send my code and Sign in both use the shared Button');
+  assert.equal((source.match(/<Button\b/g) ?? []).length, 3, 'Send my code, Sign in and Continue all use the shared Button');
   assert.equal(/<button\b/.test(source), false, 'no raw button markup');
   assert.match(source, />\s*Sign in\s*</);
   assert.equal(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/.test(source), false, 'no colour is written in the page');

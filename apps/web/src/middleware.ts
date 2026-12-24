@@ -28,9 +28,10 @@ export async function pairedBoxesForFrame(nowMs: number = Date.now()): Promise<F
 }
 
 export async function middleware(request: NextRequest): Promise<NextResponse> {
-  const boxes = await pairedBoxesForFrame();
-  const csp = frameAncestorsHeader(boxes);
   const pathname = request.nextUrl.pathname;
+  // The admin console is never framed, not even by a paired Command Center.
+  const boxes = pathname === '/admin' || pathname.startsWith('/admin/') ? [] : await pairedBoxesForFrame();
+  const csp = frameAncestorsHeader(boxes);
   const method = request.method.toUpperCase();
 
   const pageNeedsSession = requiresPageSession(pathname);
