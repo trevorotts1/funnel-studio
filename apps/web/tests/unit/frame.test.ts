@@ -467,10 +467,12 @@ const CLASS_RE = new RegExp(
   `\\b(?:bg|text|border(?:-[xytrblse])?|outline|ring(?:-offset)?|divide|shadow|decoration|accent|caret|fill|stroke|from|via|to|placeholder)-\\[?(?:${CLASS_COLOURS.join('|')})\\b`,
   'g',
 );
-// A class with its value written out in brackets: shadow-[0_0_0_1px_red]. There '_' is Tailwind's space.
-const BRACKET_RE = /-\[([^\]\s"'`]*)\]/g;
-// A name that makes its value a style, not a tone: color, backgroundColor, border, box-shadow, fill, stroke.
-const STYLE_NAME_RE = /colou?r|background|border|outline|shadow|fill|stroke/i;
+// A class with its value written out in brackets: shadow-[0_0_0_1px_red], or a whole property,
+// [box-shadow:0_0_1px_red]. There '_' is Tailwind's space.
+const BRACKET_RE = /(?:-|(?=\[[a-zA-Z-]+:))\[([^\]\s"'`]*)\]/g;
+// A name that makes its value a style, not a tone: color, backgroundColor, border, box-shadow, fill, stroke,
+// textDecoration, textEmphasis, caret, accent, columnRule, and any custom property (--fs-accent).
+const STYLE_NAME_RE = /colou?r|background|border|outline|shadow|fill|stroke|decoration|emphasis|caret|accent|rule|--/i;
 // 'property: value' wherever it is written: a stylesheet, a style attribute, cssText, CSS kept in a string.
 // Any property counts, custom ones too. A selector (a:hover {) is not one: its 'value' ends at a brace.
 const DECL_RE = /(?:^|[;{}"'\n])\s*(--[\w-]+|[a-zA-Z-]+)\s*:\s*([^;{}"'<>]*)(?=[;}"'<>]|$)/g;
@@ -704,6 +706,10 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     ['tsx', '<p className="shadow-[0_0_0_1px_Navy]" />'],
     ['ts', "const cls = cx('fs-tag', on && 'shadow-[inset_0_0_0_1px_green]');"],
     ['css', '.x { @apply border-[1px_solid_red]; }'],
+    // a whole property in brackets, with no '-' before it
+    ['tsx', '<p className="[box-shadow:0_0_1px_red]" />'],
+    ['tsx', '<p className="[border:1px_solid_red]" />'],
+    ['tsx', '<p className="p-1 [text-shadow:0_0_1px_navy]" />'],
     // 'green' and 'amber' as the value of a style property, whatever the variable is called
     ['ts', "export const toneStyle = { color: 'green' };"],
     ['ts', "const TONE_STYLES = { ready: { backgroundColor: 'amber' } };"],
@@ -712,6 +718,12 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     ['tsx', "const toneBox = <b style={{ borderColor: on ? 'amber' : undefined }} />;"],
     ['ts', "const toneFor = (node: HTMLElement): void => { node.style.color = 'green'; };"],
     ['text', "Set `color: 'green'` on it."],
+    ['ts', "export const toneStyle = { '--fs-accent': 'green' };"],
+    ['ts', "export const toneStyle = { textDecoration: 'green' };"],
+    ['ts', "export const toneStyle = { caret: 'amber' };"],
+    ['ts', "export const toneStyle = { columnRule: 'green' };"],
+    ['ts', "export const toneStyle = { textEmphasis: 'amber' };"],
+    ['ts', "export const toneStyle = { accent: 'green' };"],
   ];
   for (const [kind, planted] of caught) {
     assert.ok(findColours(planted, kind).length > 0, `caught in ${kind}: ${planted}`);
@@ -737,6 +749,7 @@ test('F65-A3: dark is the default, light can be chosen, and colours come only fr
     ['tsx', "<Tag tone={state === 'linked' ? 'green' : state === 'late' ? ('amber' as const) : 'neutral'}>x</Tag>"],
     ['ts', "const TONE_BY_STATE = { ready: 'green', late: { soon: 'amber' } } satisfies Tones;"],
     ['text', 'Pass tone="green" to the Tag for a ready row.'],
+    ['tsx', '<p className="[box-shadow:0_0_1px_var(--fs-green)] [grid-template-columns:auto_1fr]" />'],
   ];
   for (const [kind, planted] of clean) {
     assert.deepEqual(findColours(planted, kind), [], `not a colour in ${kind}: ${planted}`);
