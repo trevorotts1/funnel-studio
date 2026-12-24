@@ -116,8 +116,9 @@ wrong question id or a chat with no waiting question is refused with
 is refused with `door_choice_out_of_range` (400). A right answer stores the
 owner's words as one turn, sets the chat to working, clears the waiting
 question and queues one `turn` job. The waiting question is read from the
-company's latest waiting job on that chat (`waiting_on: "owner"`, payload
-`question_id` and `choices`); F100's turn runner owns the job's resume.
+company's latest waiting job on that chat (`waiting_on: "owner"`,
+`payload.waiting_question { question_id, choices }`, written by the turn runner
+when a turn stops at a question).
 
 ### read_chat
 
@@ -125,11 +126,17 @@ Reads only the caller's company's chat. It answers with:
 
 - `chat`: the frozen `chat` shape (`chat_id`, `company_id`, `title`, `state`,
   `last_activity_at`, `hidden`, `campaign_run_ids`, `created_at`);
-- `latest_owner_words` and `latest_agent_words`: the last stored turn of each
-  role, or `null`;
-- `latest_turn_id`: the later of those two, or `null`;
+- `latest_owner_words`: the owner's last stored turn, or `null`;
+- `latest_agent_words`: what the agent said in the newest turn it spoke in: its
+  stored message events whose `origin.ref` is exactly `studio:<chat id>`, in
+  stored order, then the prompt of the question it asked, with an empty line
+  between them. A linked campaign is not needed. `null` only when the agent has
+  said nothing in this chat;
+- `latest_turn_id`: the chat's last stored turn, or `null`;
 - `cards`: the stored card events of the campaigns linked to this chat whose
-  `origin.ref` is exactly `studio:<chat id>`, in stored order;
+  `origin.ref` is exactly `studio:<chat id>`, in stored order. A question the
+  agent asks is not among them: it is stored as a named event of `event_type`
+  `question`, and arrives in `latest_agent_words` and `waiting_question`;
 - `waiting_question`: `{ question_id, choices }` or `null`.
 
 A chat id of another company answers `door_chat_not_found` (404).

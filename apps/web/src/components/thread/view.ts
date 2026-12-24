@@ -361,6 +361,18 @@ export function agentParagraphsForTurn(events: readonly ThreadEvent[], turnIds: 
     .filter((paragraph) => paragraph.length > 0);
 }
 
+// All the agent said in one turn: its paragraphs in stored order, then what it asked.
+export function agentWordsForTurn(events: readonly ThreadEvent[], turnId: string): string {
+  const prompts = eventsForTurns(events, [turnId]).flatMap((event) => {
+    if (event.kind !== 'card' || event.card_kind !== 'question' || !isRecord(event.card)) return [];
+    const questions = Array.isArray(event.card.questions) ? event.card.questions : [];
+    return questions.flatMap((question) =>
+      isRecord(question) && typeof question.prompt === 'string' && question.prompt.trim() ? [question.prompt] : [],
+    );
+  });
+  return [...agentParagraphsForTurn(events, [turnId]), ...prompts].join('\n\n');
+}
+
 export function stoppedCardsForEvents(
   events: readonly ThreadEvent[],
   turnIds?: readonly string[],
@@ -373,19 +385,6 @@ export function stoppedCardsForEvents(
     if (parsed.success) out.push({ event_id: event.event_id, turn_id: event.turn_id, card: parsed.data });
   }
   return out;
-}
-
-export function questionIdFromEvents(events: readonly ThreadEvent[]): string | null {
-  let found: string | null = null;
-  for (const event of events) {
-    if (event.kind !== 'card') continue;
-    if (!isRecord(event.card)) continue;
-    const id = optionalText(event.card.question_id, 128);
-    if (id && (event.card_kind === 'question' || event.card_kind === 'question_card' || event.card_kind === 'ask' || event.card_kind === null)) {
-      found = id;
-    }
-  }
-  return found;
 }
 
 export function formatAge(createdAt: string | null | undefined, nowMs: number): string {
