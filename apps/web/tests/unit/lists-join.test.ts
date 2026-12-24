@@ -546,7 +546,7 @@ test('discard puts the page back and leaves an empty bar; refusals change nothin
   assert.deepEqual(words(await call()), []);
 
   const support = { ...SESSION_A, role: 'support' } as StoreSession;
-  const marker = db.tables.chats[0].change_mark.marker;
+  const { marker } = db.tables.chats.at(0)!.change_mark; // the check above told TypeScript that chats[0] has none
   await assert.rejects(feed.saveMarker(support, marker), /read-only/);
 });
 
