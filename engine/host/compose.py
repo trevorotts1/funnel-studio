@@ -97,7 +97,7 @@ class EngineHost(CloudStoreHost):
 
     @staticmethod
     def _look_settings() -> Dict[str, str]:
-        return {look.CONNECTION: os.environ.get(look.CONNECTION, "")}
+        return {look.CONNECTION: os.environ.get("UFA_LOOK_CONNECTION", "")}
 
     def start_skill71_worker(self, client_id: str, run_id: str, role: str, instructions: str) -> Dict[str, Any]:
         self._only_in_sandbox()
