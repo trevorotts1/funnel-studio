@@ -21,6 +21,7 @@ from .worker import (
     load_route,
     main,
     run_item,
+    runner_env,
     session_id_for,
 )
 
@@ -39,5 +40,6 @@ __all__ = [
     "load_route",
     "main",
     "run_item",
+    "runner_env",
     "session_id_for",
 ]
