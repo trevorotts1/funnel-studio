@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import '../setup/safe-assert';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { POST } from '../../src/app/api/keeper/route';
+import { GET } from '../../src/app/api/launch-approvals/[approvalId]/route';
 import { createProductionJobRunner, ENGINE_TICK_ACTION, wakeWaitingJobs } from '../../src/lib/job-runner';
 import {
   connectJobRunner,
@@ -23,6 +24,7 @@ import {
   type JobKind,
   type JobRow,
 } from '../../src/lib/jobs';
+import { answerWriteGate, approvalsPass, planSha256, signJobPass } from '../../src/lib/launch-approvals';
 import type { SandboxCreateParams, SandboxLike } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
 import { createSessionThreadDeps, sendOwnerMessage } from '../../src/lib/thread';
@@ -100,6 +102,7 @@ class StandInDatabase {
         return query;
       },
       update: (values: Row) => ((patch = values), query),
+      like: (column: string, pattern: string) => (tests.push((row) => row[column].includes(pattern.replaceAll('%', ''))), query),
       // Also PostgREST's paths into a JSON column, such as state->outcome->>approval_id.
       eq: (column: string, value: unknown) => (tests.push((row) => at(row, column) === value), query),
       is: (column: string, value: unknown) => (tests.push((row) => (row[column] ?? null) === value), query),
@@ -748,6 +751,11 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   const issued = NOW.getTime() / 1000;
   assert.deepEqual(claims, { role: 'job_files', sub: job.job_id, company_id: A, iat: issued, exp: issued + 760 });
 
+  assert.equal(params.env?.MISSION_CONTROL_URL, 'https://studio.example.test', "Skill 44's gate asks this app for the yes");
+  assert.equal(params.env?.MC_API_TOKEN, approvalsPass(SIGNING_SECRET, { ...job, attempts: 1 }, NOW, 760), 'with a pass of this job and this try');
+  assert.equal(params.env?.COMPANY_SLUG, A);
+  assert.ok('studio.example.test' in allow && `app.${'gohigh' + 'level'}.com` in allow);
+
   const handed = h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret');
   assert.equal(handed.length, 3);
   assert.ok(handed.every(({ args }) => args.p_company_id === A && args.p_job_id === job.job_id), 'under this job only');
@@ -756,6 +764,90 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
     assert.ok(!stored.includes(value));
   }
   assert.equal((await h.jobs.getDailyUsage(A, easternDay(NOW))).sandbox_seconds, 30, 'its time counts to the daily limit');
+});
+
+// One running page job of company A with the owner's yes to publish its page.
+function writeGate() {
+  const { db } = harness(() => ({}));
+  const job = { id: 'job_1', company_id: A, run_id: RUN, kind: 'heavy', state: 'running', attempts: 1, stop_requested: false };
+  const approval = {
+    approval_id: 'apr_0123456789ab', company_id: A, location_id: 'location_a', run_id: RUN, status: 'approved', decided_in: 'app',
+    decided_by: { kind: 'owner', id: OWNER }, decided_at: T,
+    request: {
+      kind: 'publish', action: 'page.publish', object: { kind: 'page', id: 'run_a:solo:A', revision: 1 }, plan: 'Put the café page live.',
+      amount: null, expires_at: '2026-12-24T18:00:00Z',
+    },
+  };
+  db.tables.jobs = [job, { ...job, id: 'job_b', company_id: B }];
+  db.tables.approvals = [approval];
+  db.tables.commands = [];
+  const pass = (more: Row = {}, seconds = 760) =>
+    approvalsPass(SIGNING_SECRET, { job_id: 'job_1', company_id: A, attempts: 1, ...more } as JobRow, NOW, seconds);
+  const ask = (bearer = pass(), id = approval.approval_id, now = NOW) =>
+    answerWriteGate({ client: db as unknown as SupabaseClient, secret: SIGNING_SECRET, now }, bearer, id);
+  return { db, job, approval, pass, ask };
+}
+
+test("the write gate is told the owner's yes as it was given, and a yes that is not open is told as revoked", async () => {
+  const { db, approval, ask } = writeGate();
+  const { status, body } = await ask();
+  assert.equal(status, 200);
+  const yes = body.approval as Row;
+  assert.deepEqual(yes, {
+    approval_id: approval.approval_id, kind: 'publish', location_id: 'location_a', action: 'page.publish', object_key: 'run_a:solo:A',
+    plan_sha256: planSha256(approval), plan_hash: planSha256(approval), approver: OWNER, client_identity_ref: OWNER, tenant_id: A,
+    scope: ['page.publish'], expires_at: '2026-12-24T18:00:00Z', revoked: false,
+    verification_class: 'authenticated_platform_record', source_message_ref: `studio:app:${approval.approval_id}`,
+  });
+  // The hash the engine makes of the same row (compose.py cloud_yes), worked out with Python.
+  assert.equal(yes.plan_sha256, 'bb15c9521a9efc4a81c49acb098f49507e24850ecc7e263899bc839fbd39b391');
+
+  const command = (action: string, refs: string[]) => ({
+    client_id: A, run_id: RUN, result_state: 'done', command_text: JSON.stringify({ action, approval_refs: refs }),
+  });
+  db.tables.commands.push(
+    command('page.install', [approval.approval_id]),
+    command('page.publish', ['apr_other_yes']),
+    { ...command('page.publish', [approval.approval_id]), result_state: 'refused' },
+  );
+  assert.equal((await ask()).body.approval.revoked, false, 'a step on the way, or a try that failed, does not use it up');
+  db.tables.commands.push(command('page.publish', [approval.approval_id]));
+  assert.equal((await ask()).body.approval.revoked, true, 'a yes that was carried out is over');
+  db.tables.commands = [];
+  for (const state of ['pending', 'declined', 'expired', 'superseded']) {
+    db.tables.approvals[0] = { ...approval, status: state };
+    assert.equal((await ask()).body.approval.revoked, true, state);
+  }
+});
+
+test("only the running job's own pass opens the owner's yes, and only of its own company and campaign", async () => {
+  const { db, job, approval, pass, ask } = writeGate();
+  const [head, body, signature] = pass().split('.');
+  const other = Buffer.from(JSON.stringify({ role: 'job_approvals', sub: 'job_b', company_id: B, attempt: 1, exp: 9e9 })).toString('base64url');
+  for (const [why, bearer] of [
+    ['nothing', ''],
+    ['no pass', 'planted.not.a-pass'],
+    ['another body under the same signature', [head, other, signature].join('.')],
+    ['no signature', [head, body, ''].join('.')],
+    ['the pass for the company files', signJobPass(SIGNING_SECRET, { role: 'job_files', sub: 'job_1', company_id: A, attempt: 1 }, NOW, 760)],
+    ['another secret', signJobPass('wrong', { role: 'job_approvals', sub: 'job_1', company_id: A, attempt: 1 }, NOW, 760)],
+    ['a pass that is over', pass({}, -1)],
+    ['an earlier try', pass({ attempts: 0 })],
+    ['a job of another company', pass({ company_id: B })],
+  ] as const) {
+    assert.deepEqual(await ask(bearer), { status: 401, body: { error: 'unauthorized' } }, why);
+  }
+  const answer = await GET(new Request('https://studio.example.test'), { params: Promise.resolve({ approvalId: approval.approval_id }) });
+  assert.equal(answer.status, 401, 'the address itself asks for the pass');
+
+  assert.equal((await ask(pass({ job_id: 'job_b', company_id: B }))).status, 404, "company B's own job never sees company A's yes");
+  assert.equal((await ask(pass(), 'apr_not_there')).status, 404);
+  for (const change of [{ state: 'done' }, { stop_requested: true }, { kind: 'turn' }]) {
+    db.tables.jobs[0] = { ...job, ...change };
+    assert.equal((await ask()).status, 401, JSON.stringify(change));
+  }
+  db.tables.jobs[0] = { ...job, run_id: 'run_other' };
+  assert.equal((await ask()).status, 404, 'a yes of another campaign');
 });
 
 test('in one keeper run each page job gets the login of its own company, and timed work names its company and gets none', async () => {

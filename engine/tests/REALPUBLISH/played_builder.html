@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Builder</title><style>
+.c-section{border:1px solid #999;padding:30px;margin:10px 0;position:relative}.ui-section{display:none;position:absolute;top:0;left:45%}.ui-section.hovered{display:block}
+</style></head><body><script>
+// The page builder's frame: the page is one section, one row and one column that holds the code blocks.
+const ask = (path, body) => { const r = new XMLHttpRequest(); r.open(body ? 'POST' : 'GET', '/played/' + path, false); r.send(body ? JSON.stringify(body) : null); return JSON.parse(r.responseText); };
+const make = (html, parent = document.body) => { const t = document.createElement('template'); t.innerHTML = html.trim(); const e = t.content.firstElementChild; parent.append(e); return e; };
+const id = location.pathname.split('/').pop();
+const page = ask('state').pages[id];
+make('<button>Back</button>');
+const plus = make('<button id="hl-builder-add-elements-button">+</button>'), save = make('<button id="pg-funnel-builder__btn--save">Save page</button>');
+make(`<a href="https://${ask('state').preview_host}/preview/${id}">Preview</a>`);
+const said = make('<p></p>'), panel = make('<div></div>'), canvas = make('<div></div>'), seo = make('<div></div>');
+const show = (html) => { panel.textContent = ''; return make(html, panel); };
+let sectionReady = page.blocks.length > 0;
+
+function draw() {
+  canvas.textContent = '';
+  if (!sectionReady) { make('<button>Blank Section</button>', canvas).onclick = () => { sectionReady = true; draw(); }; return; }
+  const section = make(`<div class="c-section${page.full ? ' fullSection' : ''}" id="section-1"><div class="ui-section"><button title="Open Settings">*</button></div></div>`, canvas);
+  const bar = section.firstChild;
+  section.onmouseenter = () => bar.classList.add('hovered');
+  section.onmouseleave = () => bar.classList.remove('hovered');
+  bar.firstChild.onclick = settings;
+  if (!page.row) return;
+  const column = make('<div class="c-row" id="row-1"><div class="c-column" id="column-1"><button>1st Column</button></div></div>', section).firstChild;
+  for (const block of page.blocks) make(`<div class="c-custom-code" id="${block.id}"><button>${block.name}</button></div>`, column).firstChild.onclick = () => code(block);
+}
+function settings() {
+  const box = show(`<div><div id="width">${page.full ? 'Full' : 'Boxed'}</div><div class="toggle-group">Allow Rows to take entire width <span class="toggle"><span class="toggle-btn${page.wide ? ' toggle-btn-end' : ''}">o</span></span></div></div>`);
+  box.firstChild.onclick = () => {
+    make('<div class="n-base-select-option"><span>Full</span></div>', box).firstChild.onclick = (e) => {
+      e.target.parentNode.remove(); page.full = true; box.firstChild.textContent = 'Full'; canvas.querySelector('.c-section').classList.add('fullSection');
+    };
+  };
+  box.querySelector('.toggle').onclick = () => { page.wide = true; box.querySelector('.toggle-btn').classList.add('toggle-btn-end'); };
+}
+function code(block) {
+  const box = show('<div><input aria-label="Element name"><button>Open Code Editor</button></div>');
+  box.firstChild.value = block.name;
+  box.firstChild.oninput = () => { block.name = box.firstChild.value; draw(); };
+  box.lastChild.onclick = () => {
+    const modal = make('<div role="dialog" aria-label="UI Modal"><textarea aria-label="code"></textarea><button>Save</button></div>');
+    modal.firstChild.value = block.html;
+    modal.lastChild.onclick = () => { block.html = modal.firstChild.value; modal.remove(); };
+  };
+}
+plus.onclick = () => {
+  const box = show('<div><button>Rows</button><button>Elements</button></div>');
+  box.firstChild.onclick = () => { show('<div id="1 Column">1 Column</div>').onclick = () => { page.row = true; draw(); }; };
+  box.lastChild.onclick = () => {
+    show('<div><input aria-label="Search Element"><div id="Code">Code</div></div>').lastChild.onclick = () => {
+      const block = { id: 'code-' + Math.random().toString(36).slice(2, 10), name: 'Code', html: '' };
+      page.blocks.push(block); draw(); code(block);
+    };
+  };
+};
+save.onclick = () => {
+  for (const input of seo.querySelectorAll('input[name]')) page.seo[input.name] = input.value;
+  ask('save', page); said.textContent = 'Last saved just now';
+  if (!seo.children.length) seoPanel();
+};
+function seoPanel() {
+  make('<h2>SEO &amp; AI search optimization</h2>', seo);
+  for (const [title, names] of [['Content', ['Title', 'Description']], ['Keywords', ['Keywords']], ['Author', ['Author']]]) {
+    const part = make(`<div><h3>${title}</h3></div>`, seo);
+    part.firstChild.onclick = () => { if (!part.querySelector('input')) for (const n of names) { const i = make(`<input name="${n.toLowerCase()}" aria-label="${n}">`, part); i.value = page.seo[n.toLowerCase()] || ''; } };
+  }
+  const links = make('<div><h3>Links &amp; tags</h3></div>', seo), language = make('<div><h3>Language</h3></div>', seo);
+  links.firstChild.onclick = () => {
+    if (links.children.length > 1) return;
+    make('<button>Add</button>', links);
+    if (page.seo.canonical) make('<p></p>', links).textContent = page.seo.canonical;
+    make('<button>Add</button>', links).onclick = () => {
+      const modal = make('<div role="dialog" aria-label="UI Modal"><input aria-label="https://example.com"><button>Add</button></div>');
+      modal.lastChild.onclick = () => { page.seo.canonical = modal.firstChild.value; make('<p></p>', links).textContent = page.seo.canonical; modal.remove(); };
+    };
+  };
+  language.firstChild.onclick = () => { if (language.children.length < 2) make('<p>en - English</p>', language).onclick = () => { page.seo.language = 'en'; }; };
+}
+draw();
+</script></body></html>

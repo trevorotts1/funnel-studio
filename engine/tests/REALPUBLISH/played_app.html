@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Played Convert &amp; Flow</title></head><body><script>
+// Stands in for Convert & Flow's own screens: only the controls Skill 6's recorded recipes use, by the same names.
+const [, place, rest] = location.pathname.match(/^\/v2\/location\/([^/]+)\/?(.*)$/) || [null, '', ''];
+const ask = (path, body) => { const r = new XMLHttpRequest(); r.open(body ? 'POST' : 'GET', '/played/' + path, false); r.send(body ? JSON.stringify(body) : null); return JSON.parse(r.responseText); };
+const make = (html, parent = document.body) => { const t = document.createElement('template'); t.innerHTML = html.trim(); const e = t.content.firstElementChild; parent.append(e); return e; };
+const go = (path) => location.assign('/v2/location/' + place + '/' + path);
+const all = place && /(^|; )a=/.test(document.cookie) ? ask('state') : null;
+if (!all || all.location_id !== place) make('<h1>Sign in to your account</h1>');
+else if (rest.startsWith('page-builder/')) make(`<iframe name="funnel-builder" src="/builder/${rest.split('/')[1]}" style="width:1300px;height:900px;border:0"></iframe>`);
+else {
+  make(`<section aria-label="Workspace navigation"><div role="group" aria-label="${all.location_name}">${all.location_name}</div></section>`);
+  const sites = make('<section aria-label="Sites"><button>Sites</button></section>');
+  sites.firstChild.onclick = () => make(`<div role="dialog" aria-label="Sites"><a href="/v2/location/${place}/funnels-websites/funnels">Funnels</a></div>`);
+  const id = (rest.match(/^funnels-websites\/funnels\/([^/]+)/) || [])[1];
+  if (id) oneFunnel(all.funnels[id]); else if (rest === 'funnels-websites/funnels') list();
+}
+function list() {
+  make('<button id="create-new-button">New funnel</button>').onclick = () => {
+    const box = make('<div role="dialog" aria-label="New"><input aria-label="e.g. Sales funnel"><button>Create</button></div>');
+    box.lastChild.onclick = () => go('funnels-websites/funnels/' + ask('funnel', { name: box.firstChild.value }).id);
+  };
+  const search = make('<input aria-label="Search for funnels">'), found = make('<div></div>');
+  search.oninput = () => {
+    found.textContent = '';
+    const hits = Object.values(all.funnels).filter((f) => f.name.includes(search.value));
+    if (!hits.length) make('<p></p>', found).textContent = `No results found for '${search.value}'`;
+    for (const f of hits) {
+      const cell = make('<div role="gridcell"><span></span></div>', make('<div role="row"></div>', make('<div role="grid"></div>', found)));
+      cell.firstChild.textContent = f.name; cell.firstChild.onclick = () => go('funnels-websites/funnels/' + f.id);
+    }
+  };
+}
+function oneFunnel(funnel) {
+  make('<button>Share funnel</button>');
+  const tab = make('<div id="steps-tab"><div id="steps-sidebar" class="steps-sidebar"><div class="steps-list"></div><button id="add-step">Add new step or import</button></div></div>');
+  if (!funnel.pages.length) make('<div class="funnel-step-details"><p>Get started by adding a new step!</p></div>', tab);
+  for (const page of funnel.pages.map((p) => all.pages[p])) {
+    make(`<div id="step-container"><span>${page.name}</span></div>`, tab.querySelector('.steps-list')).onclick = () => {
+      history.pushState(null, '', `/v2/location/${place}/funnels-websites/funnels/${funnel.id}/steps/${page.id}/overview`);
+      make(`<div id="funnel-step-details"><h2>${page.name}</h2><button>Edit</button></div>`, tab).lastChild.onclick = () => go('page-builder/' + page.id);
+    };
+  }
+  tab.querySelector('#add-step').onclick = () => {
+    const box = make('<div role="dialog" aria-label="Step"><input aria-label="Name for page"><input aria-label="Path"><button>Create funnel step</button></div>');
+    box.lastChild.onclick = () => {
+      const step = { funnel: funnel.id, name: box.children[0].value, path: box.children[1].value };
+      box.remove();
+      make('<button>Create from blank</button>').onclick = () => go('page-builder/' + ask('page', step).id);
+    };
+  };
+}
+</script></body></html>

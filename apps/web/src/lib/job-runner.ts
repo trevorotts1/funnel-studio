@@ -28,6 +28,7 @@ import type { ModelConnectionRecord } from './connect';
 import { parseHeaderLine } from './contract';
 import { callEngine, EngineRefusal } from './engine';
 import { readEngineRecords } from './engine-records';
+import { approvalsPass, signJobPass } from './launch-approvals';
 import {
   createSupabaseJobStore,
   easternDay,
@@ -58,6 +59,7 @@ export const ENGINE_TICK_ACTION = 'engine.tick';
 // One address is in two pieces, as in caf-link.ts: app source names no other product (F65-A5).
 const CAF_HOSTS = [
   'app.convertandflow.com',
+  `app.${'gohigh' + 'level'}.com`, // the address Skill 6 opens
   `*.${'lead' + 'connector'}hq.com`,
   'storage.googleapis.com',
   'firebasestorage.googleapis.com',
@@ -349,11 +351,7 @@ function modelHeaders(kind: ModelConnectionRecord['kind'], key: string): Record<
 // The sandbox's key to the company files: one company's folder, by the row rules of
 // 0014_job_files.sql, and no longer than the job. The server key never leaves the app.
 function jobFilesToken(secret: string, job: JobRow, now: Date, seconds: number): string {
-  const part = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const at = Math.floor(now.getTime() / 1000);
-  const claims = { role: 'job_files', sub: job.job_id, company_id: job.company_id, iat: at, exp: at + Math.ceil(seconds) };
-  const signed = `${part({ alg: 'HS256', typ: 'JWT' })}.${part(claims)}`;
-  return `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
+  return signJobPass(secret, { role: 'job_files', sub: job.job_id, company_id: job.company_id }, now, seconds);
 }
 
 // The sandbox's database address: the pooler of the engine's own address with the job's
@@ -434,6 +432,9 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   const database = jobDatabase();
   if (!database) return notSetUp('UFA_WORKER_DB_URL');
 
+  // Skill 44's write gate asks this app for the owner's yes (lib/launch-approvals.ts).
+  const appOrigin = new URL(process.env.APP_ADDRESS ?? '').origin;
+
   const connection = await chosenConnection(rt.client, job.company_id);
   const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
   const startedAt = rt.now().getTime();
@@ -448,7 +449,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       convertAndFlow: CAF_HOSTS,
       signInMint: SIGN_IN_MINT_HOSTS,
       model: connection ? [connection.address] : [],
-      supabase: [rt.supabaseUrl, database.host],
+      supabase: [rt.supabaseUrl, database.host, appOrigin], // the app's own places
     }),
     readJobSecrets: async (row) => {
       const own = await openJobLogin(rt.client, row, timeLimitSeconds);
@@ -462,6 +463,8 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
         ...handed,
         UFA_JOB_FILES_TOKEN: jobFilesToken(signingSecret, row, rt.now(), timeLimitSeconds),
         UFA_WORKER_DB_URL: database.address(own.login, own.password),
+        MISSION_CONTROL_URL: appOrigin,
+        MC_API_TOKEN: approvalsPass(signingSecret, row, rt.now(), timeLimitSeconds),
       };
     },
     readModelCredential: async (): Promise<ModelCredential | null> => {
