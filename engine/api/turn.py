@@ -57,6 +57,7 @@ def _failed_outcome(reason: str, request: Any) -> Dict[str, Any]:
         "commands_run": 0,
         "approval_id": None,
         "question_id": None,
+        "choices": None,
         "long_job_id": None,
         "final_text": None,
     }

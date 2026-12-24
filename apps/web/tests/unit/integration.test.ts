@@ -282,7 +282,7 @@ function makeApprovalWorld(
   const publishRecords = new MemoryPublishRecordSource();
   publishRecords.seed(COMPANY, LOCATION, RUN, storedPages());
   let nowMs = T0;
-  const actionRuns: unknown[] = [];
+  const actionRuns: Array<{ approval_id: string }> = [];
   const deps: ApprovalsDeps = {
     verifier,
     authStore,
@@ -290,7 +290,8 @@ function makeApprovalWorld(
     store,
     publishRecords,
     runApprovedAction: (approval) => {
-      actionRuns.push(approval);
+      // Like the real runner: asked again for the same approval, it does nothing more.
+      if (!actionRuns.some((ran) => ran.approval_id === approval.approval_id)) actionRuns.push(approval);
     },
     now: () => new Date(nowMs),
   };
@@ -1282,16 +1283,19 @@ test('F93-A3: a campaign through the door, then the app (words, moved section, r
     kind: 'step',
     text: 'Reported where the page stands',
   });
-  await world.threads.insertTurn({
-    company_id: COMPANY,
-    chat_id: chatId,
-    role: 'agent',
-    text: 'The page has one draft chain of five revisions and waits for your approval.',
-    page_ref: PAGE,
-    request_key: null,
-    edited_from_id: null,
-    origin_tag: originTag,
-    created_at: world.nowIso(),
+  world.log.add(COMPANY, {
+    event_id: 'evt_f93_a3_words',
+    run_id: RUN,
+    occurred_at: world.nowIso(),
+    event_type: 'message',
+    origin,
+    body: {
+      chat_id: chatId,
+      turn_id: thirdTurnId,
+      role: 'agent',
+      text: 'The page has one draft chain of five revisions and waits for your approval.',
+      created_at: world.nowIso(),
+    },
   });
   await world.threads.updateChat(chatId, COMPANY, { state: 'idle', last_activity_at: world.nowIso(), updated_at: world.nowIso() });
 

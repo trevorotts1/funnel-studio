@@ -1111,6 +1111,70 @@ test('F97-A6: with the keeper stopped each call says so in words and still queue
 // The remaining calls: read_chat, answer_question, owner_link, transfer_campaign
 // ---------------------------------------------------------------------------
 
+// As the engine stores them (EngineBridge.emit, engine/host/compose.py): the agent has no turn of its own.
+function agentEvent(companyId: string, chatId: string, turnId: string, runId: string | null, eventType: string, body: Record<string, unknown>) {
+  return {
+    client_id: companyId, run_id: runId, event_type: eventType,
+    origin: { door: 'app', ref: originTagForChat(chatId) }, occurred_at: iso(T0 - 20_000),
+    body: { chat_id: chatId, turn_id: turnId, created_at: iso(T0 - 20_000), ...body },
+  };
+}
+function seedAgentWords(h: ReturnType<typeof makeHarness>, companyId: string, chatId: string, turnId: string, text: string, runId: string | null = null): void {
+  h.store.seedEvent({
+    company_id: companyId,
+    run_id: runId,
+    event: {
+      ...agentEvent(companyId, chatId, turnId, runId, 'message', { role: 'agent', text }),
+      event_id: `message:${companyId}:${chatId}:${turnId}:${text}`,
+    },
+  });
+}
+function seedQuestionCard(h: ReturnType<typeof makeHarness>, companyId: string, chatId: string, turnId: string, prompt: string): void {
+  h.store.seedEvent({
+    company_id: companyId,
+    run_id: null,
+    event: {
+      ...agentEvent(companyId, chatId, turnId, null, 'question', {
+        kind: 'card', card_kind: 'question', state: 'waiting_on_owner', content: { text: prompt },
+        payload: { question_id: 'q_demo_1', questions: [{ question_id: 'q_demo_1', prompt, choices: [] }] },
+      }),
+      event_id: `card:question:${companyId}:${chatId}:${turnId}`,
+    },
+  });
+}
+
+test('read_chat gives the agent\'s newest words and its question in a chat with no campaign, never another chat\'s or company\'s', async () => {
+  const h = makeHarness();
+  const OTHER_CHAT = 'chat_other_same_company';
+  seedChat(h, COMPANY_A, CHAT_A, { state: 'waiting' });
+  seedChat(h, COMPANY_A, OTHER_CHAT, {});
+  const read = async (requestKey: string) =>
+    (await callA(h, { version: 1, call: 'read_chat', request_key: requestKey, door: 'chat', chat_id: CHAT_A })).json;
+
+  seedAgentWords(h, COMPANY_A, OTHER_CHAT, 'turn_other', 'Other chat words');
+  seedAgentWords(h, COMPANY_B, CHAT_A, 'turn_demo_1', 'Other company words');
+  assert.equal((await read('req_words_1'))?.latest_agent_words, null, 'the agent has said nothing here');
+
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_1', 'Hello.');
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_2', 'I can do that.');
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_2', 'One thing first.');
+  assert.equal((await read('req_words_2'))?.latest_agent_words, 'I can do that.\n\nOne thing first.');
+
+  h.store.seedWaitingQuestion(COMPANY_A, CHAT_A, { question_id: 'q_demo_1', choices: ['gold', 'blue'] });
+  seedQuestionCard(h, COMPANY_A, CHAT_A, 'turn_demo_2', 'Which colour?');
+  seedAgentWords(h, COMPANY_A, OTHER_CHAT, 'turn_other', 'Other chat words, later');
+  seedQuestionCard(h, COMPANY_A, OTHER_CHAT, 'turn_other', 'Other chat question');
+  seedQuestionCard(h, COMPANY_B, CHAT_A, 'turn_demo_2', 'Other company question');
+  const asked = await read('req_words_3');
+  assert.deepEqual((asked?.chat as Record<string, unknown>).campaign_run_ids, []);
+  assert.equal(asked?.latest_agent_words, 'I can do that.\n\nOne thing first.\n\nWhich colour?');
+  assert.deepEqual(asked?.waiting_question, { question_id: 'q_demo_1', choices: ['gold', 'blue'] });
+
+  // A turn that only asks.
+  seedQuestionCard(h, COMPANY_A, CHAT_A, 'turn_demo_3', 'Which size?');
+  assert.equal((await read('req_words_4'))?.latest_agent_words, 'Which size?');
+});
+
 test('read_chat returns the chat state, latest words, its cards and waiting question, for its company only', async () => {
   const h = makeHarness();
   seedChat(h, COMPANY_A, CHAT_A, { state: 'waiting', title: 'Evening class' });
@@ -1120,10 +1184,6 @@ test('read_chat returns the chat state, latest words, its cards and waiting ques
     text: 'Make me a page.', page_ref: null, request_key: 'req_old_1', created_at: iso(T0 - 30_000),
   });
   h.store.seedTurn({
-    turn_id: 'turn_demo_2', company_id: COMPANY_A, chat_id: CHAT_A, role: 'agent',
-    text: 'Which colour?', page_ref: null, request_key: null, created_at: iso(T0 - 20_000),
-  });
-  h.store.seedTurn({
     turn_id: 'turn_demo_3', company_id: COMPANY_B, chat_id: CHAT_B, role: 'owner',
     text: 'B secret words', page_ref: null, request_key: 'req_b_1', created_at: iso(T0 - 20_000),
   });
@@ -1131,6 +1191,7 @@ test('read_chat returns the chat state, latest words, its cards and waiting ques
   h.store.seedWaitingQuestion(COMPANY_A, CHAT_A, { question_id: 'q_demo_1', choices: ['gold', 'blue'] });
 
   const origin = originTagForChat(CHAT_A);
+  seedAgentWords(h, COMPANY_A, CHAT_A, 'turn_demo_1', 'I can do that.', 'run_demo_a');
   h.store.seedEvent({
     company_id: COMPANY_A,
     run_id: 'run_demo_a',
@@ -1159,7 +1220,8 @@ test('read_chat returns the chat state, latest words, its cards and waiting ques
   assert.equal((r.json?.chat as Record<string, unknown>).state, 'waiting');
   assert.deepEqual((r.json?.chat as Record<string, unknown>).campaign_run_ids, ['run_demo_a']);
   assert.equal(r.json?.latest_owner_words, 'Make me a page.');
-  assert.equal(r.json?.latest_agent_words, 'Which colour?');
+  assert.equal(r.json?.latest_agent_words, 'I can do that.');
+  assert.equal(r.json?.latest_turn_id, 'turn_demo_1');
   const cards = r.json?.cards as Array<Record<string, unknown>>;
   assert.deepEqual(cards.map((card) => card.event_id), ['evt_card_1']);
   assert.equal((r.json?.waiting_question as Record<string, unknown>).question_id, 'q_demo_1');
