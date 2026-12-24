@@ -116,6 +116,7 @@ test('WALK: one client from start to finish', async (t) => {
     client.page.on('response', async (response) => {
       const url = new URL(response.url());
       const token = response.request().headers()['x-ufa-session'];
+      if (url.pathname === '/api/funnel-studio/pass' && response.ok()) stack.secrets.push((await response.json()).signature);
       if (url.origin !== stack.app) return;
       if (token) client.token = token;
       if (url.pathname.startsWith('/api/') && response.status() >= 400) {
@@ -165,6 +166,7 @@ test('WALK: one client from start to finish', async (t) => {
         const code = await support('pairing-codes', { company_id: client.company, owner_email: client.box.owner });
         assert.equal(code.status, 201, code.text);
         client.code = code.json.code;
+        stack.secrets.push(client.code);
       }
     });
 
@@ -205,7 +207,7 @@ test('WALK: one client from start to finish', async (t) => {
         a.refused.length = 0;
         try {
           await openMenu(a, entry.label);
-          await a.page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => undefined);
+          await a.page.waitForTimeout(4_000);
           const text = await visibleText(a);
           if (/This page is not here|coming in this build|not available right now|could not be (read|loaded)|is connected\./i.test(text)) {
             wrong.push(`${entry.label}: ${text.match(/[^\n]*(not here|coming in this build|not available|could not be (?:read|loaded)|is connected\.)[^\n]*/i)?.[0]}`);
@@ -316,7 +318,7 @@ test('WALK: one client from start to finish', async (t) => {
       await openMenu(a, 'Results');
       await openMenu(a, 'Leads');
       await openMenu(a, 'Results'); // the same numbers asked for a second time
-      await a.page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => undefined);
+      await a.page.waitForTimeout(4_000);
       assert.deepEqual(a.refused, []);
     });
 
@@ -325,7 +327,7 @@ test('WALK: one client from start to finish', async (t) => {
       const theirs = [HELLO, HELLO_ANSWER, PLAN_ASK, PLAN_LINE, WENT_ON, RUN_A, a.company, a.name];
       for (const entry of NAV_ENTRIES) {
         await openMenu(b, entry.label);
-        await b.page.waitForLoadState('networkidle', { timeout: 4_000 }).catch(() => undefined);
+        await b.page.waitForTimeout(4_000);
         const html = await b.frame.content();
         assert.deepEqual(theirs.filter((words) => html.includes(words)), [], entry.label);
       }
@@ -357,6 +359,7 @@ test('WALK: one client from start to finish', async (t) => {
     });
 
     await step('no key, code or pass is left in a log', null, async () => {
+      assert.ok(stack.secrets.every((held) => typeof held === 'string' && held.length > 5));
       const logs = stack.logs(Infinity);
       for (const held of stack.secrets) assert.equal(logs.includes(held), false, 'a secret value is in a log');
     });
