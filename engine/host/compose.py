@@ -721,7 +721,9 @@ def main(argv: Sequence[str]) -> int:
                 answers.append(made.submit({**command, "origin": origin} if origin else command))
                 return answers[-1]
 
-            return SimpleNamespace(store=made.store, dispatcher=SimpleNamespace(submit=send, refuse=made.refuse))
+            # This is the app's own engine: its door is this dispatcher, and it hands nothing on to the app.
+            here = SimpleNamespace(submit=send, refuse=made.refuse, as_result=lambda command, answer: answer, app_on=lambda *_, **__: False)
+            return SimpleNamespace(store=made.store, dispatcher=here, door=here)
 
         ended = run.main(argv, compose=compose)
         if ended and answers:
