@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
 import { installFakeDom, type FakeElement } from '../setup/fake-dom';
-import { act, createElement, type ReactElement } from 'react';
+import { act, createElement, Fragment, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { readFileSync } from 'node:fs';
 
 import { makeCommandHandler } from '../../src/app/api/command/route-factory';
+import { ThreadComposer } from '../../src/app/c/frame-slots';
 import { EditorHost } from '../../src/app/p/[campaign]/[page]/editor-host';
+import { connectFramedRouter } from '../../src/components/frame/open-app';
 import { quizMapFromDraft, quizStepsFromDraft, storedQuizFromRows } from '../../src/app/q/[quiz]/quiz-data';
 import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
+import PageEditorRoute from '../../src/app/p/[campaign]/[page]/page';
+import QuizPage from '../../src/app/q/[quiz]/page';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session';
 import type { BlockMap } from '../../src/lib/contract';
@@ -16,7 +21,7 @@ import { BLOCK_TEXT } from '../../src/lib/blocks';
 import { previewHtml } from '../../src/lib/files';
 import { StoredPicture } from '../../src/components/cards/StoredPicture';
 import { setMemorySession } from '../../src/lib/auth/client';
-import { MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
+import { MESSAGE_CHANGE_WORDS, MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
 
 // Fable's job 20: the real /p and /q hosts, mounted, with only fetch standing in.
 
@@ -88,13 +93,22 @@ async function withScreen(
   const saved = names.map((name) => [name, globals[name]] as const);
   const { document, window } = installFakeDom();
   const listeners = new Set<(event: unknown) => void>();
+  const others = new Map<unknown, string>(); // every other kind of window event, by listener
   const previewFrame = { postMessage() {} };
   Object.assign(window, {
     frames: [previewFrame],
     addEventListener: (type: string, listener: (event: unknown) => void) => {
       if (type === 'message') listeners.add(listener);
+      else others.set(listener, type);
     },
-    removeEventListener: (_type: string, listener: (event: unknown) => void) => listeners.delete(listener),
+    removeEventListener: (_type: string, listener: (event: unknown) => void) => {
+      listeners.delete(listener);
+      others.delete(listener);
+    },
+    dispatchEvent: (event: Event) => {
+      for (const [listener, type] of [...others]) if (type === event.type) (listener as (event: Event) => void)(event);
+      return !event.defaultPrevented;
+    },
   });
   const sent: Sent[] = [];
   const requests: string[] = [];
@@ -330,6 +344,44 @@ test('with the engine unreachable the quiz still shows its stored steps', async 
   );
 });
 
+test('the address opens its step, a map box opens its step, and Preview follows a change', async () => {
+  const engine = JSON.parse(readFileSync(new URL('../fixtures/engine/quiz.json', import.meta.url), 'utf8'));
+  const quiz = 'run-a:quiz';
+  const page = await QuizPage({ params: Promise.resolve({ quiz }), searchParams: Promise.resolve({ step: 'q2' }) });
+  assert.equal(page.props.open_step, 'q2');
+
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: quiz, open_step: 'q2', initial_steps: engine.before.steps, initial_map: engine.after_add.map }),
+    (url, command) => {
+      if (url === `/q/${encodeURIComponent(quiz)}/steps`) {
+        const recordRows = [engine.after_add.record];
+        return json({ ok: true, data: storedQuizFromRows({ quizId: quiz, recordRows, eventRows: [], companyId: 'client-a' }) });
+      }
+      if (command?.action === 'quiz.step_pages') return done(command.inputs.revision === 2 ? engine.after_add.steps : engine.before.steps);
+      if (command?.action === 'map.read') return done(engine.after_add.map);
+      if (command?.action === 'quiz.add_step') return json(engine.add);
+      return refused();
+    },
+    async ({ find, press }) => {
+      const openStep = () =>
+        find((entry) => entry.getAttribute('data-step-id') !== null && entry.getAttribute('aria-current') === 'true')?.getAttribute('data-step-id');
+      assert.equal(openStep(), 'q2');
+
+      await press('Map');
+      const box = find((entry) => entry.getAttribute('data-box-id') === 'step:q1');
+      const key = Object.keys(box ?? {}).find((name) => name.startsWith('__reactProps$')) ?? '';
+      await act(async () => (box as unknown as Record<string, any>)[key].onClick({ button: 0, preventDefault() {} }));
+      assert.equal(openStep(), 'q1');
+
+      await press('New step');
+      assert.equal(openStep(), 'q4');
+      await press('Preview');
+      await press('I work alone');
+      await press('To be written: answer a');
+    },
+  );
+});
+
 test('SEEIT: a new quiz shows its open step once the engine has written the step files', async () => {
   const steps = quizStepsFromDraft({ questions: [{ id: 'q1', question: 'Stored question' }] }, QUIZ, 1);
   assert.ok(steps);
@@ -430,6 +482,35 @@ test('SEEIT: the words editor shows each step\'s stored words, and Preview walks
   );
 });
 
+test('words clicked in the frame of a quiz step are sent once, as the quiz\'s own word change', async () => {
+  const engine = JSON.parse(readFileSync(new URL('../fixtures/engine/quiz.json', import.meta.url), 'utf8'));
+  const quiz = 'run-a:quiz';
+  const steps = engine.after_add.steps;
+  const block = steps.steps[0].block_map.blocks.find((item: { block_id: string }) => item.block_id === 'q1_heading_2');
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: quiz, open_step: 'q1', initial_steps: steps, initial_map: engine.after_add.map }),
+    (_url, command) => {
+      if (command?.action === 'quiz.step_pages') return done(steps);
+      if (command?.action === 'quiz.change_text') return json(engine.word);
+      return refused();
+    },
+    async ({ message, sent }) => {
+      const words = 'Which sounds most like you?';
+      await message({
+        type: MESSAGE_CHANGE_WORDS,
+        channel: selectionChannel(`${quiz}:q1`, 2),
+        block_id: block.block_id,
+        run_start: block.start + 30,
+        run_end: block.start + 30 + words.length,
+        old_words: words,
+        new_words: 'Who are you?',
+      });
+      const inputs = { page: quiz, revision: 2, block_id: 'q1_heading_2', offset: block.start + 30, old_words: words, new_words: 'Who are you?' };
+      assert.deepEqual(sent.filter((command) => command.action.endsWith('change_text')), [{ action: 'quiz.change_text', inputs }]);
+    },
+  );
+});
+
 test('SEEIT: an old engine answer that comes late does not put back the steps from before a change', async () => {
   const question = (id: string) => ({ id, question: `Question ${id}` });
   const before = { questions: [question('q1'), question('q2')] };
@@ -508,4 +589,216 @@ test('SEEIT: a stored picture is asked for with the framed session and shown', a
     () => json({ ok: false }, 404),
     async ({ find }) => assert.equal(find((entry) => entry.localName === 'img')?.getAttribute('src') ?? null, null),
   );
+});
+
+// Trevor's check of phase two: F82 and F83 through the real host.
+
+const PICTURE = '<img src="https://media.example.com/old.png" alt="Old">';
+const SHOWN_PAGE = `${HEAD}<section>${PICTURE}</section>${SECOND}</body></html>`;
+const HIDDEN_PAGE = SHOWN_PAGE.replace('alt="Old"', 'alt="Old" hidden="" style="display:none"');
+
+function pictureMap(html: string, revision: number): BlockMap {
+  const image = html.indexOf('<img');
+  const second = html.indexOf(SECOND);
+  return {
+    page: PAGE,
+    revision,
+    blocks: [
+      { block_id: 'block_section_1', kind: 'section', parent_id: null, start: HEAD.length, end: second },
+      { block_id: 'block_picture_1', kind: 'picture', parent_id: 'block_section_1', start: image, end: html.indexOf('>', image) + 1 },
+      { block_id: 'block_section_2', kind: 'section', parent_id: null, start: second, end: second + SECOND.length },
+    ],
+  };
+}
+
+const editor = (revision: number, page = 'solo:A') => createElement(EditorHost, { campaign: RUN, page, revision });
+const select = (revision: number, block_id: string, kind: string) => ({
+  type: MESSAGE_SELECT,
+  channel: selectionChannel(PAGE, revision),
+  block_id,
+  kind,
+});
+const labelled = (label: string) => (entry: FakeElement) => entry.getAttribute('aria-label') === label;
+
+test('F82-A4: asking for a new section and changing one put words in the agent box and send nothing', async () => {
+  const answer = (url: string, command: Sent | null) => {
+    if (url.includes('/api/preview')) return new Response(previewHtml(PAGE_HTML));
+    if (command?.action === 'page.block_map') return done(pageMap(command.inputs.revision));
+    return refused();
+  };
+  const place = `${BLOCK_TEXT.new_section} between section 1 and section 2 of 2`;
+  const box = createElement(ThreadComposer, { chat_id: null, page_ref: 'solo:A', working_mode: 'do_it_for_me' });
+  await withScreen(createElement(Fragment, null, editor(3), box), answer, async ({ container, find, press, message, sent, requests }) => {
+    const words = () => find((entry) => entry.localName === 'textarea')?.value;
+    const before = [sent.length, requests.length];
+    await press(place);
+    await press(BLOCK_TEXT.ask_agent_write);
+    const sentence = `Write a new section here, between section 1 and section 2 of 2 (page ${PAGE}, revision 3).`;
+    assert.equal(words(), sentence);
+    assert.ok(container.textContent.includes(BLOCK_TEXT.put_in_box));
+    assert.ok(find((entry) => entry.className === 'fs-composer-tag'), 'the place is a chip on the box');
+
+    await message(select(3, 'block_section_2', 'section'));
+    await press(BLOCK_TEXT.change);
+    assert.equal(words(), `${sentence}\nChange ${PAGE} · Section 2 of 2 · block_section_2: `, 'words already there stay');
+    assert.deepEqual([sent.length, requests.length], before, 'nothing is sent');
+  });
+
+  await withScreen(editor(3), answer, async ({ container, press }) => {
+    await press(place);
+    await press(BLOCK_TEXT.ask_agent_write);
+    assert.ok(container.textContent.includes(BLOCK_TEXT.no_agent_box), 'with no box on screen it says so');
+  });
+});
+
+test('F82-A2: a picture is hidden, shown again and swapped for one of the media library', async () => {
+  const answer = (url: string, command: Sent | null) => {
+    if (url.startsWith('/api/records?kind=media')) {
+      return json({ ok: true, pictures: [{ media_ref: 'media-2', caption: 'new.png', picture_url: 'https://media.example.com/new.png' }] });
+    }
+    const html = (revision: number) => (revision === 4 ? HIDDEN_PAGE : SHOWN_PAGE);
+    if (url.includes('/api/preview')) return new Response(previewHtml(html(Number(new URLSearchParams(url.split('?')[1]).get('revision')))));
+    if (command?.action === 'page.block_map') return done(pictureMap(html(command.inputs.revision), command.inputs.revision));
+    if (command?.action.startsWith('page.s')) return done({ revision: command.inputs.revision + 1 });
+    return refused();
+  };
+  const changes = (sent: Sent[]) => sent.filter((command) => /set_style|swap_picture/.test(command.action));
+  const sent = await withScreen(editor(3), answer, async ({ find, press, message }) => {
+    await message(select(3, 'block_picture_1', 'picture'));
+    await press(BLOCK_TEXT.hide_picture);
+    await press(BLOCK_TEXT.show_picture);
+    assert.ok(find(labelled(BLOCK_TEXT.hide_picture)), 'it is shown, so it can be hidden again');
+    await press(BLOCK_TEXT.swap_picture);
+    const item = find((entry) => entry.getAttribute('data-media-ref') === 'media-2');
+    assert.ok(item, 'the media library picture is offered');
+    const key = Object.keys(item).find((name) => name.startsWith('__reactProps$')) ?? '';
+    await act(async () => (item as unknown as Record<string, any>)[key].onClick());
+    await press(BLOCK_TEXT.use_picture);
+  });
+  const at = (revision: number) => ({ page: PAGE, revision, block_id: 'block_picture_1' });
+  assert.deepEqual(changes(sent), [
+    { action: 'page.set_style', inputs: { ...at(3), property: 'visible', value: false } },
+    { action: 'page.set_style', inputs: { ...at(4), property: 'visible', value: true } },
+    { action: 'page.swap_picture', inputs: { ...at(5), media_ref: 'media-2' } },
+  ]);
+
+  // Opened fresh, the stored page itself says that the picture is hidden.
+  await withScreen(editor(4), answer, async ({ find, message }) => {
+    await message(select(4, 'block_picture_1', 'picture'));
+    assert.ok(find(labelled(BLOCK_TEXT.show_picture)));
+  });
+});
+
+const VERSIONS = [
+  { version_id: 'version_a', version_name: 'Version A', tag: 'original', revision: 3, live: true },
+  { version_id: 'version_b', version_name: 'Version B', tag: 'test', revision: 3, live: false },
+  { version_id: 'approval-1', version_name: 'Draft for solo owners', tag: 'waiting_for_yes', revision: 4, live: false },
+];
+
+test('F83-A1 and A6: the chooser names the open version, shows B\'s stored idea and opens the version chosen', async () => {
+  const opened: string[] = [];
+  connectFramedRouter((href) => opened.push(href));
+  const answer = (url: string, command: Sent | null) => {
+    if (url.includes('/api/preview')) return new Response(previewHtml(PAGE_HTML));
+    if (url.startsWith('/api/records?kind=versions')) {
+      return json({
+        ok: true,
+        records: [{ idea: 'B0', reason: 'It speaks to time.' }, { verdict: 'recommend_b', reason: 'B brought 42 more.' }],
+        drafts: { 'approval-1': `${RUN}:solo:B` },
+      });
+    }
+    if (command?.action === 'page.versions') return done({ page: command.inputs.page, versions: VERSIONS });
+    return refused();
+  };
+  try {
+    await withScreen(editor(3, 'solo:B'), answer, async ({ find }) => {
+      assert.ok(find(labelled('Page versions: Version B, Test')), 'A and B share revision 3, and B is the open one');
+    });
+    const sent = await withScreen(editor(3), answer, async ({ container, find, press, requests }) => {
+      assert.ok(requests.includes(`GET /api/records?kind=versions&page=${encodeURIComponent(PAGE)}`));
+      const open = 'Page versions: Version A, Original, Live';
+      const choose = async (id: string) => {
+        await press(open);
+        const item = find((entry) => entry.getAttribute('data-version-id') === id);
+        const key = Object.keys(item ?? {}).find((name) => name.startsWith('__reactProps$')) ?? '';
+        const text = item?.textContent ?? '';
+        await act(async () => (item as unknown as Record<string, any>)[key].onClick());
+        return text;
+      };
+      const words = await choose('version_b');
+      for (const part of ['B0', 'It speaks to time.', 'Version B won', 'B brought 42 more.']) assert.ok(words.includes(part), part);
+      await choose('approval-1');
+      assert.ok(container.textContent.includes('Version A'));
+      assert.equal(find((entry) => entry.localName === 'iframe')?.getAttribute('data-revision'), '3', 'A stays as it was');
+    });
+    assert.deepEqual(opened, [`/embed/p/${RUN}/solo%3AB?revision=3`, `/embed/p/${RUN}/solo%3AB?revision=4`]);
+    assert.ok(!sent.some((command) => command.inputs.page === PAGE && command.inputs.revision === 4));
+  } finally {
+    connectFramedRouter(null);
+  }
+});
+
+test('F82, F83 and F84: the page editor and the quiz open an address part Next hands over encoded', async () => {
+  const query = Promise.resolve({ revision: '3' });
+  const editorPage = await PageEditorRoute({ params: Promise.resolve({ campaign: 'run%3Ademo', page: 'solo%3AB' }), searchParams: query });
+  await withScreen(editorPage, () => new Response(previewHtml(PAGE_HTML)), async ({ find, requests }) => {
+    assert.ok(requests.includes('GET /api/preview?campaign=run%3Ademo&page=solo%3AB&revision=3'), requests.join('\n'));
+    assert.ok(find((entry) => entry.localName === 'iframe'), 'the version is on screen');
+  });
+  const quizPage = await QuizPage({ params: Promise.resolve({ quiz: 'run-a%3Aquiz' }) });
+  await withScreen(quizPage, refused, async ({ requests }) => {
+    assert.ok(requests.includes('GET /q/run-a%3Aquiz/steps'), requests.join('\n'));
+  });
+});
+
+test('F83-A2, A3 and A4: undo comes back after a change, an old revision is only looked at, and the mark says what was saved', async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const entry = (revision: number) => ({ revision, at: '2026-12-22T14:30:00Z', by: 'owner_app', description: `Change ${revision}` });
+  const answer = async (url: string, command: Sent | null) => {
+    if (url.includes('/api/preview')) {
+      const revision = new URLSearchParams(url.split('?')[1]).get('revision');
+      return new Response(previewHtml(PAGE_HTML.replace('First section', `First section r${revision}`)));
+    }
+    if (command?.action === 'page.block_map') return done(pageMap(command.inputs.revision));
+    if (command?.action === 'page.history') return done({ page: PAGE, entries: [3, 2, 1].map(entry) });
+    if (command?.action === 'page.undo_revision') return json({ state: 'refused', message: 'There is nothing to undo.' });
+    if (command?.action === 'page.move_section_down') {
+      await held;
+      return done({ revision: 4 });
+    }
+    return refused();
+  };
+  await withScreen(editor(3), answer, async ({ container, find, press, message, sent }) => {
+    const frame = () => find((node) => node.localName === 'iframe');
+    const page = () => [...(frame()?.attributes ?? [])].find(([name]) => name.toLowerCase() === 'srcdoc')?.[1] ?? '';
+    const mark = () => find((node) => node.className === 'fs-saved-mark')?.textContent;
+    assert.equal(mark(), undefined, 'nothing was changed yet');
+
+    await press('History');
+    const before = sent.length;
+    const view = find((node) => node.className === 'fs-history-view' && node.textContent.includes('Revision 1'));
+    const key = Object.keys(view ?? {}).find((name) => name.startsWith('__reactProps$')) ?? '';
+    await act(async () => (view as unknown as Record<string, any>)[key].onClick());
+    await settle();
+    assert.ok(page().includes('First section r1'), 'the old revision is in the frame');
+    assert.equal(find((node) => node.className === 'fs-older-version-mark')?.textContent, 'an older version');
+    assert.equal(find((node) => node.getAttribute('data-slot') === 'editor-blocks'), undefined, 'it cannot be changed');
+    assert.equal(sent.length, before, 'looking sends nothing');
+    await press('Back to current');
+    assert.ok(page().includes('First section r3'));
+
+    await press('Undo');
+    assert.equal(find(labelled('Undo'))?.disabled, true);
+    assert.equal(mark(), 'Not savedThere is nothing to undo.');
+
+    await message(select(3, 'block_section_1', 'section'));
+    await press(BLOCK_TEXT.down);
+    assert.equal(mark(), 'Saving');
+    release();
+    await settle();
+    assert.equal(mark(), 'Saved as draft');
+    assert.equal(find(labelled('Undo'))?.disabled, false, 'there is a change to undo now');
+    assert.ok(container.textContent.includes('Saved as draft'));
+  });
 });

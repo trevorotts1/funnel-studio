@@ -9,6 +9,7 @@
 
 import { apiFetch } from '../../lib/auth/client';
 import { blockMapSchema, type BlockMap } from '../../lib/contract';
+import { pageVersionParts } from '../../lib/editor-records';
 
 export const EDITOR_COMMAND_ROUTE = '/api/command';
 
@@ -87,6 +88,24 @@ export function makeEditorCommandRunner(
     }
     return { ok: false, state: 'failed', message: 'The page engine did not answer.' };
   };
+}
+
+// The stored records behind the swap window and the page chooser. A failed read
+// throws; the part that asked says so or shows the plain stored name.
+async function readRecords(query: string): Promise<Record<string, unknown>> {
+  const response = await apiFetch(`/api/records?${query}`);
+  if (!response.ok) throw new Error('The records are not available right now.');
+  return (await response.json()) as Record<string, unknown>;
+}
+
+export async function loadEditorPictures(): Promise<readonly unknown[]> {
+  const { pictures } = await readRecords('kind=media');
+  return Array.isArray(pictures) ? pictures : [];
+}
+
+export async function loadVersionRecords(page_ref: string): Promise<unknown> {
+  if (!pageVersionParts(page_ref)) return null; // a quiz step has no Version B
+  return readRecords(`kind=versions&page=${encodeURIComponent(page_ref)}`);
 }
 
 // The F67 block map for one revision; refreshed whenever the shown revision changes.

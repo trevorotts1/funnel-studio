@@ -273,6 +273,11 @@ export class FakeElement extends FakeNode {
     this.setAttribute('srcdoc', value);
   }
 
+  // React fills a select through its options.
+  get options(): FakeNode[] {
+    return this.children;
+  }
+
   get title(): string {
     return this.getAttribute('title') ?? '';
   }

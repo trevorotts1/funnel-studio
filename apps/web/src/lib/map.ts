@@ -93,47 +93,56 @@ export function mapFromCommandResult(result: unknown): MapReadOutcome {
 // ---------------------------------------------------------------------------
 // Opening a box (F85-A2)
 //
-// F70's map carries no address, so the address is made here from the target
-// and the box id:
-//   quiz      step/question box -> /q/<quiz>?step=<box id>; an audience or
-//             default box -> /q/<quiz> (the quiz view)
-//   campaign  page box -> /p/<campaign>/<page key>; ad box -> /ads?campaign=
-//   page set  page box -> /p/<campaign>/<page key> when the campaign is known
-//             (the part of target_id before ":", or campaign_id from the host),
-//             else the Pages list with the set and page named
+// F70's map carries no address, so the address is made here from the target and
+// F70's own box ids (ufa/studio/map/map.py):
+//   step:<step id>                       -> /q/<quiz>?step=<step id>
+//   page: form: thanks: default:<page key>, audience:<tag>
+//                                        -> that page in the editor
+//   ad:<creative id>                     -> Ads
+//   main (an address that is not a page of ours) -> the campaign's pages
 // A host whose records use other page keys passes open_href to MapView.
 // ---------------------------------------------------------------------------
 
-// shortcut: a campaign audience box id ending _a or _b is read as version A or
-// B of the page key before the suffix; add a page key lookup if F70 ever emits
-// page keys that themselves end in _a or _b.
-function pageKeyForBox(box: MapBox): string {
-  const raw = box.box_id.startsWith('box_') ? box.box_id.slice(4) : box.box_id;
-  const stripped = raw.replace(/_[ab]$/, '');
-  return stripped || box.box_name;
+function boxParts(box: MapBox): { kind: string; name: string } {
+  const at = box.box_id.indexOf(':');
+  return at < 0 ? { kind: box.box_id, name: '' } : { kind: box.box_id.slice(0, at), name: box.box_id.slice(at + 1) };
 }
 
-function isQuizStepBox(box: MapBox): boolean {
-  return box.box_id !== 'box_default' && !box.box_id.startsWith('box_audience_');
+export function quizStepOfBox(box: MapBox): string | null {
+  const { kind, name } = boxParts(box);
+  return kind === 'step' ? name : null;
+}
+
+const PAGE_BOXES = ['page', 'form', 'thanks', 'default', 'audience'];
+
+// shortcut: a box with no stored picture names no version or revision, so its
+// version A opens at the editor's own default; read both when F70 sends them.
+function pageHref(campaign: string, pageKey: string, box: MapBox): string {
+  const enc = encodeURIComponent;
+  const [, page, revision] = /^(.+):r(\d+):[^:]+$/.exec(box.picture_ref ?? '') ?? [];
+  if (page?.startsWith(`${campaign}:`)) return `/p/${enc(campaign)}/${enc(page)}?revision=${revision}`;
+  return `/p/${enc(campaign)}/${enc(`${campaign}:${pageKey}:A`)}`;
 }
 
 export type BoxHrefOptions = { campaign_id?: string | null };
 
 export function boxHref(target: MapTarget, box: MapBox, options: BoxHrefOptions = {}): string {
   const enc = encodeURIComponent;
-  if (target.target_kind === 'quiz') {
-    const base = `/q/${enc(target.target_id)}`;
-    return isQuizStepBox(box) ? `${base}?step=${enc(box.box_id)}` : base;
-  }
-  if (target.target_kind === 'campaign') {
-    if (box.box_id === 'box_ad') return `/ads?campaign=${enc(target.target_id)}`;
-    return `/p/${enc(target.target_id)}/${enc(pageKeyForBox(box))}`;
-  }
+  const { kind, name } = boxParts(box);
   const colon = target.target_id.indexOf(':');
-  const campaign = options.campaign_id || (colon > 0 ? target.target_id.slice(0, colon) : null);
-  const page = pageKeyForBox(box);
-  if (campaign) return `/p/${enc(campaign)}/${enc(page)}`;
-  return `/pages?set=${enc(target.target_id)}&page=${enc(page)}`;
+  const campaign =
+    target.target_kind === 'campaign'
+      ? target.target_id
+      : options.campaign_id || (colon > 0 ? target.target_id.slice(0, colon) : null);
+  if (kind === 'step') return `/q/${enc(target.target_id)}?step=${enc(name)}`;
+  if (campaign && kind === 'ad') return `/ads?campaign=${enc(campaign)}`;
+  if (campaign && PAGE_BOXES.includes(kind)) {
+    // The engine's page key of an audience is its tag with _ for - (campaign/personas/rules.py).
+    return pageHref(campaign, kind === 'audience' ? name.replaceAll('-', '_') : name, box);
+  }
+  if (target.target_kind === 'quiz') return `/q/${enc(target.target_id)}`;
+  if (campaign) return `/pages?campaign=${enc(campaign)}`;
+  return `/pages?set=${enc(target.target_id)}&page=${enc(name)}`;
 }
 
 // ---------------------------------------------------------------------------

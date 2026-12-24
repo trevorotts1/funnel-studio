@@ -11,16 +11,21 @@ export const dynamic = 'force-dynamic';
 
 export default async function QuizPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ quiz: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { quiz } = await params;
+  const quiz = decodeURIComponent((await params).quiz);
+  const { step } = (await searchParams) ?? {};
   const stored = await loadStoredQuizForPage(quiz);
   return (
     <QuizStepViewHost
       quiz_id={quiz}
+      open_step={typeof step === 'string' ? step : null}
       initial_steps={stored?.initial_steps ?? null}
       initial_map={stored?.initial_map ?? null}
+      initial_answers={stored?.initial_answers ?? null}
       previews={stored?.previews ?? null}
       initial_draft={stored?.initial_draft}
       initial_history={stored?.initial_history}
