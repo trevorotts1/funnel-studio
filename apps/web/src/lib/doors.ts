@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { z } from 'zod';
+import { agentWordsForTurn, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
 import { canonicalJson, idSchema } from './contract/common';
 import { INTERFACE_CALLS, interfaceCallSchema, moveFileSchema, type MoveFile } from './contract/cloud';
 import { moveFileDigest } from './contract/digest';
@@ -1105,15 +1106,19 @@ async function handleReadChat(ctx: CallContext, call: ReadChatCall): Promise<Res
   const origin = originTagForChat(chat.chat_id);
   const events = await deps.store.listEvents(companyId);
   const cards: unknown[] = [];
+  const chatEvents: ThreadEvent[] = [];
   for (const event of events) {
-    if (event.run_id === null || !runIds.includes(event.run_id)) continue;
     const parsed = JSON.parse(event.text) as unknown;
-    if (!isObject(parsed) || parsed.event_type !== 'card') continue;
-    const eventOrigin = parsed.origin;
-    if (isObject(eventOrigin) && eventOrigin.ref === origin) cards.push(parsed);
+    if (!isObject(parsed) || !isObject(parsed.origin) || parsed.origin.ref !== origin) continue;
+    // What the agent says is stored even before the chat has a campaign.
+    const threadEvent = normalizeThreadEvent(parsed, chat.chat_id);
+    if (threadEvent) chatEvents.push(threadEvent);
+    if (parsed.event_type === 'card' && event.run_id !== null && runIds.includes(event.run_id)) cards.push(parsed);
   }
   const latestOwner = [...turns].reverse().find((turn) => turn.role === 'owner') ?? null;
-  const latestAgent = [...turns].reverse().find((turn) => turn.role === 'agent') ?? null;
+  // The agent's words are the engine's events, never a stored turn.
+  const agentTurnId =
+    [...chatEvents].reverse().find((event) => event.turn_id !== null && agentWordsForTurn([event], event.turn_id))?.turn_id ?? null;
   const waiting = await deps.store.getWaitingQuestion(companyId, call.chat_id);
   const chatRecord = chatRecordFromRow(
     {
@@ -1131,8 +1136,8 @@ async function handleReadChat(ctx: CallContext, call: ReadChatCall): Promise<Res
     okBody(ctx, call, {
       chat: chatRecord,
       latest_owner_words: latestOwner ? latestOwner.text : null,
-      latest_agent_words: latestAgent ? latestAgent.text : null,
-      latest_turn_id: latestOwner?.turn_id ?? latestAgent?.turn_id ?? null,
+      latest_agent_words: agentTurnId ? agentWordsForTurn(chatEvents, agentTurnId) : null,
+      latest_turn_id: turns.at(-1)?.turn_id ?? null,
       waiting_question: waiting,
       cards,
     }),

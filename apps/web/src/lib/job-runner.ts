@@ -10,7 +10,7 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import https from 'node:https';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { agentParagraphsForTurn, eventsForTurns, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
+import { agentWordsForTurn, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
 import { createSupabaseConnectRecordStore, createSupabaseSecretVault } from '../components/connect/supabase-adapters';
 import {
   APPROVAL_ACTION_JOB_ACTION,
@@ -140,14 +140,6 @@ function cafLinkService(client: SupabaseClient, now: () => Date): CafLinkService
 // turn
 // ---------------------------------------------------------------------------
 
-function questionPrompts(events: readonly ThreadEvent[], turnId: string): string[] {
-  return eventsForTurns(events, [turnId]).flatMap((event) => {
-    if (event.kind !== 'card' || event.card_kind !== 'question' || !isRecord(event.card)) return [];
-    const questions = Array.isArray(event.card.questions) ? event.card.questions : [];
-    return questions.flatMap((question) => (isRecord(question) ? [words(question.prompt)] : []));
-  }).filter((prompt): prompt is string => prompt !== null);
-}
-
 // The owner's earlier words are turns; what the agent said is in the engine's events.
 async function earlierConversation(
   rt: Runtime,
@@ -163,7 +155,7 @@ async function earlierConversation(
     .map((raw) => normalizeThreadEvent(raw, chatId))
     .filter((event): event is ThreadEvent => event !== null);
   const said = turns.flatMap((turn) => {
-    const reply = [...agentParagraphsForTurn(events, [turn.id]), ...questionPrompts(events, turn.id)].join('\n\n');
+    const reply = agentWordsForTurn(events, turn.id);
     const own = { role: turn.role, text: turn.text };
     return reply ? [own, { role: 'agent' as const, text: reply.slice(0, 20_000) }] : [own];
   });

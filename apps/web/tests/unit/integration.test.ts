@@ -1279,16 +1279,17 @@ test('F93-A3: a campaign through the door, then the app (words, moved section, r
     kind: 'step',
     text: 'Reported where the page stands',
   });
-  await world.threads.insertTurn({
-    company_id: COMPANY,
+  world.log.add(COMPANY, {
+    event_id: 'evt_f93_a3_words',
+    run_id: RUN,
+    occurred_at: world.nowIso(),
+    event_type: 'message',
+    origin,
+    turn_id: thirdTurnId,
     chat_id: chatId,
+    kind: 'message',
     role: 'agent',
     text: 'The page has one draft chain of five revisions and waits for your approval.',
-    page_ref: PAGE,
-    request_key: null,
-    edited_from_id: null,
-    origin_tag: originTag,
-    created_at: world.nowIso(),
   });
   await world.threads.updateChat(chatId, COMPANY, { state: 'idle', last_activity_at: world.nowIso(), updated_at: world.nowIso() });
 

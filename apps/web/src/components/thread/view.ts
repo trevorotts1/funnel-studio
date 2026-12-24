@@ -361,6 +361,18 @@ export function agentParagraphsForTurn(events: readonly ThreadEvent[], turnIds: 
     .filter((paragraph) => paragraph.length > 0);
 }
 
+// All the agent said in one turn: its paragraphs in stored order, then what it asked.
+export function agentWordsForTurn(events: readonly ThreadEvent[], turnId: string): string {
+  const prompts = eventsForTurns(events, [turnId]).flatMap((event) => {
+    if (event.kind !== 'card' || event.card_kind !== 'question' || !isRecord(event.card)) return [];
+    const questions = Array.isArray(event.card.questions) ? event.card.questions : [];
+    return questions.flatMap((question) =>
+      isRecord(question) && typeof question.prompt === 'string' && question.prompt.trim() ? [question.prompt] : [],
+    );
+  });
+  return [...agentParagraphsForTurn(events, [turnId]), ...prompts].join('\n\n');
+}
+
 export function stoppedCardsForEvents(
   events: readonly ThreadEvent[],
   turnIds?: readonly string[],
