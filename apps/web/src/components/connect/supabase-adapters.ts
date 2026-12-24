@@ -136,10 +136,7 @@ function mapConvertAndFlowRow(raw: unknown, companyId: string): ConvertAndFlowRe
 
 // Model connections are ordinary company data: read and written with the
 // signed-in person's own client so the row rules hold.
-// shortcut: the model_connections table is named by Design 10 but no folded
-// migration creates it (F112 owns no migration); its columns are the record
-// fields above. Add it with company_id, row rules and an owner-or-member write
-// rule in the migration that folds F104/F95, or wire F99's host store to it.
+// Only the owner's session can write them (0024_connection_owner_writes.sql).
 export function createSupabaseConnectRecordStore(
   sessionClient: SupabaseClient,
   adminClient: SupabaseClient,

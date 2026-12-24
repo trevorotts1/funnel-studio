@@ -27,7 +27,10 @@ import {
   type ChatEvent,
   type StepEvent,
 } from '../../lib/steps';
+import { doneResultRef, readResultFile } from '../../lib/engine-files';
 import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from '../../lib/engine-store';
+import { SupabaseFileStorage, type FileStorage } from '../../lib/files';
+import { DEFAULT_FILES_BUCKET } from '../../lib/sandbox';
 
 export type StoredEventRow = {
   seq: number;
@@ -46,6 +49,8 @@ export type EventsStore = {
 export type EventsDeps = {
   verifier: SessionVerifier;
   storeFor: (session: StoreSession) => EventsStore;
+  // The engine's kept run files; without them no run file counts as a result that opens.
+  files?: Pick<FileStorage, 'get'>;
 };
 
 export type EventsHandlers = {
@@ -61,6 +66,7 @@ export function getEventsDeps(): EventsDeps | null {
   return {
     verifier: new SupabaseSessionVerifier(client),
     storeFor: (session) => makeSupabaseEventsStore(client, session),
+    files: new SupabaseFileStorage(client, DEFAULT_FILES_BUCKET),
   };
 }
 
@@ -254,9 +260,33 @@ function eventIdOf(event: Record<string, unknown>): string | null {
 }
 
 export function makeEventsHandlers(getDeps: () => EventsDeps | null): EventsHandlers {
+  // F113's board strip: every step event of one campaign, whichever chat or door it came from,
+  // and which of the run files its finished stages name can really be opened.
+  // shortcut: each ask downloads those few small files; ask storage for their size only if they grow.
+  async function campaignSteps(deps: EventsDeps, session: StoreSession, runId: string): Promise<Response> {
+    const { companyId } = session;
+    if (!ID_PATTERN.test(runId)) return badRequest('run_id is not valid.');
+    try {
+      const rows = await deps.storeFor(session).listEvents();
+      if (rows.some((row) => row.company_id !== companyId)) return eventsUnavailable();
+      const events = [...rows]
+        .sort((a, b) => a.seq - b.seq)
+        .map((row) => parseChatEvent(row.event))
+        .filter((event) => event?.event_type === 'step' && event.run_id === runId);
+      const refs = [...new Set(events.flatMap((event) => (event && doneResultRef(event)) ?? []))];
+      const { files } = deps;
+      const found = await Promise.all(refs.map(async (ref) => files && (await readResultFile(files, companyId, runId, ref))));
+      return jsonResponse({ ok: true, run_id: runId, events, open_results: refs.filter((_, index) => found[index]) });
+    } catch {
+      return eventsUnavailable();
+    }
+  }
+
   async function get(request: Request): Promise<Response> {
     const auth = await authorise(request, getDeps);
     if (!auth.ok) return auth.response;
+    const runParam = new URL(request.url).searchParams.get('run_id');
+    if (runParam !== null) return campaignSteps(auth.deps, auth.session, runParam);
 
     let chatId: string;
     let after: string | null;

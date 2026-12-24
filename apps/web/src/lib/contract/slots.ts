@@ -154,6 +154,7 @@ export const PART_SLOTS: PartSlot[] = [
     props: [
       p('open', 'boolean', 'whether the window is open'),
       p('focus', '"model" | "convert_and_flow" | "browser"', 'which connection to open on'),
+      p('on_close', 'function', 'tells the screen the window was closed, so it can be opened again'),
     ] },
 
   // F88's Results opens the Add tile window.

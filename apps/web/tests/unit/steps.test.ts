@@ -13,6 +13,7 @@ import { ThreadSteps } from '../../src/components/steps/ThreadSteps';
 import {
   makeEventsHandlers,
   makeSupabaseEventsStore,
+  type EventsDeps,
   type EventsStore,
   type StoredEventRow,
 } from '../../src/components/steps/events-server';
@@ -354,7 +355,7 @@ function seedStoreB(): MemoryEventsStore {
   return store;
 }
 
-function makeHarness(options: { storeA?: MemoryEventsStore; storeB?: MemoryEventsStore; deps?: boolean } = {}) {
+function makeHarness(options: { storeA?: MemoryEventsStore; storeB?: MemoryEventsStore; deps?: boolean; files?: EventsDeps['files'] } = {}) {
   const storeA = options.storeA ?? seedStoreA();
   const storeB = options.storeB ?? seedStoreB();
   const verifier = new StandInVerifier();
@@ -367,6 +368,7 @@ function makeHarness(options: { storeA?: MemoryEventsStore; storeB?: MemoryEvent
       : {
           verifier,
           storeFor: (session) => (session.companyId === COMPANY_A ? storeA : storeB),
+          files: options.files,
         },
   );
   return { storeA, storeB, verifier, handlers };
@@ -1480,4 +1482,40 @@ test('CHATLIVE: steps that stopped asking show the waiting step once the open ch
       else globals[key] = value;
     }
   }
+});
+
+test('F113: ?run_id= answers every step event of one campaign, any chat, only for its own company', async () => {
+  const h = makeHarness();
+  const ask = async (runId: string, token: string) =>
+    readJson(await h.handlers.get(makeRequest('GET', `${EVENTS_ROUTE}?run_id=${encodeURIComponent(runId)}`, { token })));
+  const mine = (await ask(RUN_LINKED, TOKEN_A)).events as ChatEvent[];
+  // ev_3 has no origin and ev_4 is another chat's: the board shows both. ev_2 is a card.
+  assert.deepEqual(mine.map((event) => event.event_id), ['ev_1', 'ev_3', 'ev_4']);
+  assert.deepEqual((await ask(RUN_LINKED, TOKEN_B)).events, [], 'another company gets nothing');
+  assert.equal((await ask('not a run', TOKEN_A)).refusal, 'bad_request');
+});
+
+test('F113-A1: ?run_id= names the run files that open, only from the company\'s own run folder', async () => {
+  const good = `runs/${COMPANY_A}/${RUN_LINKED}/plan/page-plan.json`;
+  const empty = `runs/${COMPANY_A}/${RUN_LINKED}/ads/empty.json`;
+  const missing = `runs/${COMPANY_A}/${RUN_LINKED}/pictures/missing.json`;
+  const foreign = `runs/${COMPANY_B}/${RUN_LINKED}/plan/page-plan.json`;
+  const storeA = seedStoreA();
+  [good, empty, missing, foreign, 'https://example.com/live'].forEach((result_ref, index) =>
+    storeA.addEvent(20 + index, asRecord(stepEvent({
+      event_id: `ev_result_${index}`, run_id: RUN_LINKED, step: 'pages.plan', state: 'done', line: 'Done.',
+      stage: 'plan', stage_state: 'done', result_ref,
+    }))),
+  );
+  const kept = new Map([
+    [`companies/${COMPANY_A}/runs/${RUN_LINKED}/plan/page-plan.json`, new Uint8Array([1])],
+    [`companies/${COMPANY_A}/runs/${RUN_LINKED}/ads/empty.json`, new Uint8Array()],
+    [`companies/${COMPANY_B}/runs/${RUN_LINKED}/plan/page-plan.json`, new Uint8Array([1])],
+  ]);
+  const ask = async (files?: EventsDeps['files']) =>
+    (await readJson(await makeHarness({ storeA, files }).handlers.get(
+      makeRequest('GET', `${EVENTS_ROUTE}?run_id=${RUN_LINKED}`, { token: TOKEN_A }),
+    ))).open_results;
+  assert.deepEqual(await ask({ get: async (path) => kept.get(path) ?? null }), [good]);
+  assert.deepEqual(await ask(), [], 'with no file store no run file counts as open');
 });

@@ -53,6 +53,26 @@ export function engineFileKey(companyId: string, runId: string, file: unknown): 
   return `companies/${companyId}/runs/${runId}/${inside}`;
 }
 
+// The run file a finished stage names as its result; an https result is no file of ours.
+export function doneResultRef(event: Record<string, unknown>): string | null {
+  const { event_type, stage_state, result_ref } = event;
+  return event_type === 'step' && stage_state === 'done' && typeof result_ref === 'string' && result_ref.startsWith('runs/')
+    ? result_ref
+    : null;
+}
+
+// That file's bytes, or null when it is missing or empty (K01's rule for a result that cannot be opened).
+export async function readResultFile(
+  files: { get(path: string): Promise<Uint8Array | null> },
+  companyId: string,
+  runId: string,
+  ref: string,
+): Promise<Uint8Array | null> {
+  const key = engineFileKey(companyId, runId, ref);
+  const bytes = key ? await files.get(key) : null;
+  return bytes && bytes.length > 0 ? bytes : null;
+}
+
 async function keptFile(engine: EngineFiles, companyId: string, runId: string, file: unknown): Promise<Uint8Array | null> {
   const key = engineFileKey(companyId, runId, file);
   return key ? engine.file(key) : null;

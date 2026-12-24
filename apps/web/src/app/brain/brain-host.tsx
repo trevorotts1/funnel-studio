@@ -63,9 +63,15 @@ export function BrainHost({ initialTab }: { initialTab: string }) {
     <BrainScreen
       initial_tab={initialTab}
       skills_knowledge={({ active_tab }) => <BrainSkillsKnowledge active_tab={active_tab} on_add_file={uploadKnowledgeFile} />}
-      connect_window={({ open, focus }) => (
+      connect_window={({ open, focus, on_close }) => (
         <>
-          <ConnectionsWindow open={open} focus={focus} actions={connectActions} />
+          <ConnectionsWindow
+            open={open}
+            focus={focus}
+            onClose={on_close}
+            suspended={signInOpen}
+            actions={connectActions}
+          />
           {signInOpen ? (
             <CafSignInWindow
               open

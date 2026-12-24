@@ -10,6 +10,7 @@ const repoRoot = resolve(here, '../../../..');
 const migrationsDir = join(repoRoot, 'supabase/migrations');
 const migrationSql = readFileSync(join(migrationsDir, '0009_connections.sql'), 'utf8');
 const modelMigrationSql = readFileSync(join(migrationsDir, '0013_connection_model.sql'), 'utf8');
+const ownerMigrationSql = readFileSync(join(migrationsDir, '0024_connection_owner_writes.sql'), 'utf8');
 const adaptersSource = readFileSync(
   join(repoRoot, 'apps/web/src/components/connect/supabase-adapters.ts'),
   'utf8',
@@ -179,14 +180,15 @@ test('CF-4: model_connections and caf_connections exist with company walls and n
       'model_connections_worker_read on public.model_connections for select to worker using (company_id = public.worker_company_id())',
     ),
   );
+  // 0024 narrows both write rules of 0009 to the owner (F112-A3).
   assert.ok(
-    migrationSql.includes(
-      "model_connections_write_roles_insert on public.model_connections as restrictive for insert to authenticated with check (public.app_role() in ('owner', 'member'))",
+    ownerMigrationSql.includes(
+      "alter policy model_connections_write_roles_insert on public.model_connections\n  with check (public.app_role() = 'owner');",
     ),
   );
   assert.ok(
-    migrationSql.includes(
-      "model_connections_write_roles_update on public.model_connections as restrictive for update to authenticated using (public.app_role() in ('owner', 'member')) with check (public.app_role() in ('owner', 'member'))",
+    ownerMigrationSql.includes(
+      "alter policy model_connections_write_roles_update on public.model_connections\n  using (public.app_role() = 'owner') with check (public.app_role() = 'owner');",
     ),
   );
   assert.ok(
