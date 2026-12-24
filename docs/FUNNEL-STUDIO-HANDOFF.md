@@ -332,7 +332,10 @@ this section must be settled. If one is not, stop there.
      app's own sign-in still protects every page: that is owner proof 1.
 4. **Put the tables in the Test database (technical person).** In GitHub, make
    the environments `test` and `live`, and make Trevor the required reviewer of
-   `live`. Put the Test database address in `test` as `TEST_SUPABASE_DB_URL`.
+   `live`. GitHub offers that reviewer on a private repository only on its
+   Enterprise plan; on the Pro plan used now the choice is not there, and
+   Release refuses to touch Live until Trevor chooses what takes its place
+   ("The named approval step for Live" in `docs/RELEASING.md`). Put the Test database address in `test` as `TEST_SUPABASE_DB_URL`.
    For the first time, before anything is merged, run
    `supabase/config/apply-migrations.sh` against Test. After that, GitHub does
    it by itself each time a change is merged. Running it twice does no harm.
@@ -396,7 +399,8 @@ this section must be settled. If one is not, stop there.
       yet.
     - Put `LIVE_SUPABASE_DB_URL` in GitHub's `live` environment. In GitHub, open
       Actions, choose Release, choose Run workflow, and choose `live`. Trevor
-      approves it. That puts the tables in the Live database. The Release
+      approves it (this needs the required reviewer of step 4; without one the
+      run stops and changes nothing). That puts the tables in the Live database. The Release
       choice appears only after the merge.
     - Do step 5 again, this time in the Live project.
     - Fill in the three settings left for later, on the Production side.

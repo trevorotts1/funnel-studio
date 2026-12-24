@@ -69,6 +69,7 @@ Test and Live. Never send one by chat or email.
 | `UFA_PACK_TOKEN` | only while the onboarding repository is private (it was public on 23 December 2026) | SECRET. A GitHub key that can only read the onboarding repository. Type it in Vercel and in GitHub (see "The engine pack") |
 | `UFA_ENGINE_COMMAND_URL` | no | leave empty: the app then finds its engine at its own address |
 | `CAF_SIGNIN_URL` | yes | the address of Convert & Flow's own sign-in page, starting with https |
+| `CAF_API_URL` | no | leave empty: the app then asks Convert & Flow at its own public address which account a sign-in belongs to |
 | `BLACKCEO_SUPPORT_ACCOUNTS` | yes | who may open the admin console: the "User UID" of each person from Supabase (Authentication, Users), with commas between them. Empty means nobody. See "BlackCEO support accounts" below |
 | `BLACKCEO_SUPPORT_IDS` | yes | who may open the Health page beside the people in `BLACKCEO_SUPPORT_ACCOUNTS`, who can always open it: the same kind of list, for a person who signs in as a member of a company |
 | `FUNNEL_STUDIO_PAUSED` | no | the stop switch. Leave empty. Type `1` and redeploy to stop all new work for every company; remove it and redeploy to start again |
@@ -145,7 +146,7 @@ workflow sets `continue-on-error`.
 | Workflow | What it runs |
 | --- | --- |
 | `checks.yml` | one job: web unit tests (`npm run test:unit`), the pipeline tests (`supabase/config`) and the engine's Python tests (`engine/tests`), the production build (`npm run build`), and the phase's one browser test (`apps/web/tests/browser/funnel-studio.spec.ts` through `playwright.config.ts`, on Chromium installed in the job) |
-| `walls.yml` (F94) | the throwaway PostgreSQL migration apply, the company-wall test and the store unit test |
+| `walls.yml` (F94) | the throwaway PostgreSQL migration apply, the company-wall test, the store unit test, and the app's stores called on a real database (`apps/web/tests/database`) |
 | `secret-search.yml` | the secret search over the added lines of the pull request |
 | `engine-pin.yml` (F95, added with that piece) | the engine-pin check; it carries the same pull-request trigger and no may-fail marking. It has the throwaway database and the pinned pack, so the `F95` and `JOIN` tests that `checks.yml` lists as skipped all run here |
 
@@ -159,6 +160,16 @@ check file lacks a pull-request trigger, when a pull-request trigger filters
 by path, or when any workflow sets `continue-on-error` (F110-A4). When F95
 adds `engine-pin.yml`, the same test covers it automatically.
 
+## Putting a build on Test
+
+The project `funnel-studio` deploys the branch `ufa-app/build` to the Test
+address by itself, as a Preview. Its "Ignored Build Step" skips every other
+branch and every Production deployment; change that rule when Live is set up.
+Vercel blocks a push whose last commit has an author with no GitHub account it
+knows. Then a named person sends the files of that commit as a **Preview**
+deployment, with "include files outside the root directory" on, and points the
+Test address at it.
+
 ## The secret search
 
 `.github/workflows/secret-search.yml` checks out the change with full history
@@ -170,8 +181,10 @@ It fails on anything shaped like a key: private-key blocks, cloud access key
 ids, GitHub and GitLab tokens, Slack, Stripe, SendGrid, npm, PyPI and Hugging
 Face tokens, model-provider keys (`sk-` shapes), Google API keys and OAuth
 secrets, Supabase secret and access keys, Telegram bot tokens, JWT-shaped
-strings, and any long mixed value assigned to a key-like name (for example an
-API key, secret, token or password). Findings name only the file, the line and
+strings, and any value of 32 characters or more with letters and digits given
+to a name that contains secret, token, password or a kind of key (API, private,
+service role), also in JSON, in backticks, after a TypeScript type, or as a
+`??` or `||` fallback on the same line. Findings name only the file, the line and
 the rule; the matching value is never printed (F110-A1).
 
 When it fails, remove the key from the change. If the key was ever real,
@@ -210,6 +223,14 @@ GitHub's environment settings. GitHub holds the job until that reviewer
 approves. The job that applies the change, `apply-live`, declares
 `needs: [approve-live]`, carries the same `live` environment, and is the only
 job that receives `LIVE_SUPABASE_DB_URL` (F110-A3).
+
+**Not possible yet on this repository.** GitHub offers required reviewers on a
+private repository only on its Enterprise plan; on Free, Pro and Team they
+exist for public repositories only, and this repository is private on Pro.
+Without a reviewer GitHub does not wait for anybody, so `approve-live` asks
+GitHub whether `live` has one and fails when it does not: **Release applies
+nothing to Live until Trevor chooses** a plan that has required reviewers for
+private repositories, or another approval step in its place.
 
 To apply to Live (only on Trevor's word): open Actions, choose **Release**,
 choose **Run workflow**, and select `live`. Nothing starts until the required
@@ -303,6 +324,16 @@ from and never to an address typed in `UFA_PACK_SOURCE`.
 python3 engine/fetch_pack.py --dest <new folder outside the repository>
 engine/image/build.sh <that folder> <image name>
 ```
+
+**With no Docker** (this is how Test got its image on 23 December 2026): GitHub's
+`worker-image` workflow builds the same image after each change in `engine/` on
+`ufa-app/build`, and keeps it three days as the file `worker-image` on that run.
+A named person downloads it, puts it in Vercel's registry
+(`vcr.vercel.com/<team>/funnel-studio/ufa-worker:<first 12 letters of the pin's
+commit>`, with any tool that can copy an OCI file to a registry), waits until
+Vercel shows the image as Ready, types `ufa-worker:<those letters>` as
+`UFA_SANDBOX_IMAGE`, and redeploys. When `engine/pin.json` moves, the pack and
+the image move together.
 
 While the repository is private, first run `read -rs UFA_PACK_TOKEN && export
 UFA_PACK_TOKEN` in the same window and paste the key: it is not shown and not

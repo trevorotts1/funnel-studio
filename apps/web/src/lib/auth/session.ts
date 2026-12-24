@@ -158,7 +158,9 @@ export function readSessionHeader(request: Request): string | null {
   return value && value.trim().length > 0 ? value.trim() : null;
 }
 
+// A request marked as framed never has its cookie read, whichever route asks (F96-A3).
 export function readSessionCookieToken(request: Request): string | null {
+  if (request.headers.get('x-fs-frame') === '1') return null;
   const cookie = request.headers.get('cookie');
   if (!cookie) return null;
   for (const part of cookie.split(';')) {

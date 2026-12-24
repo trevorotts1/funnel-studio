@@ -23,8 +23,11 @@
 import type { ReactNode } from 'react';
 import { z } from 'zod';
 import { SESSION_ROUTE, sessionRequestInit } from '../components/frame/session';
+import { apiFetch } from './auth/client';
+import { lookOf, lookReceiptSchema as shownLookSchema } from './cards';
 import { oneLine } from './chats';
-import { httpsUrlSchema, idSchema, lineSchema, timeSchema } from './contract/common';
+import { httpsUrlSchema, idSchema, lineSchema, mediaRefSchema, timeSchema } from './contract/common';
+import { pagePictureRef } from './engine-files';
 
 // The `page-card` slot (docs/CONTRACT.md section 5): F90 hosts, F77 fills.
 // Props exactly as the contract names them; a stand-in is passed in tests.
@@ -130,7 +133,7 @@ function refuseForeign<T extends { client_id: string }>(record: T, companyId: st
 }
 
 const LOOK_STATUSES = ['passed', 'failed', 'blocked', 'no_sight', 'third_look_needed', 'refused'] as const;
-const lookReceiptSchema = z.object({ status: z.enum(LOOK_STATUSES) });
+const lookReceiptSchema = z.looseObject({ status: z.enum(LOOK_STATUSES) });
 
 const storedEnvelopeSchema = z.object({
   schema_version: z.literal('1.0').optional(),
@@ -151,6 +154,11 @@ const pageRevisionBodySchema = z.object({
   version: z.enum(['A', 'B']),
   look_receipt: lookReceiptSchema.nullable().optional(),
   needs_look: z.boolean().optional(),
+  pictures: z.unknown().optional(),
+  design_record: z
+    .object({ layout: lineSchema.nullish().catch(null), direction: lineSchema.nullish().catch(null) })
+    .nullish()
+    .catch(null),
 });
 
 const PAGE_LIST_STATE_WORDS = { draft: 'Draft', ready: 'Ready', blocked: 'Blocked' } as const;
@@ -186,6 +194,11 @@ export const pageRowSchema = z.strictObject({
   title: lineSchema,
   state: z.enum(['draft', 'ready', 'blocked']),
   state_word: z.enum(['Draft', 'Ready', 'Blocked']),
+  layout_name: lineSchema.nullable(),
+  art_direction: lineSchema.nullable(),
+  narrow_picture_ref: mediaRefSchema.nullable(),
+  wide_picture_ref: mediaRefSchema.nullable(),
+  look: shownLookSchema.nullable(),
   href: z.string().min(1).max(400),
 });
 export type PageListRow = z.infer<typeof pageRowSchema>;
@@ -222,6 +235,11 @@ function buildPageRows(items: unknown[], companyId: string): PageListRow[] {
         title: body.page_key,
         state,
         state_word: pageStateWord(state),
+        layout_name: body.design_record?.layout ?? null,
+        art_direction: body.design_record?.direction ?? null,
+        narrow_picture_ref: pagePictureRef(envelope.record_id, envelope.revision, body.pictures, 'phone'),
+        wide_picture_ref: pagePictureRef(envelope.record_id, envelope.revision, body.pictures, 'desktop'),
+        look: lookOf(body.look_receipt),
         href: pageEditorHref(runId, envelope.record_id),
       }),
     );
@@ -503,8 +521,7 @@ export const LEAD_OUTCOME_KINDS = ['registration', 'contact', 'gift', 'booking',
 
 // Deliberately not strict and with no name, email or phone field: zod strips
 // every field not named here, so a personal detail can never reach a row.
-// contact_link is the stored link to the contact in Convert & Flow (F104); it
-// is a plain https link, never a name or a contact detail.
+// unit_id is Convert & Flow's own contact id on a sign-up it handed over.
 const leadOutcomeRecordSchema = z.object({
   schema_version: z.literal('1.0').optional(),
   client_id: idSchema,
@@ -521,7 +538,7 @@ const leadOutcomeRecordSchema = z.object({
   event_source: idSchema.optional(),
   event_at: timeSchema,
   arrived_at: timeSchema.optional(),
-  contact_link: httpsUrlSchema.nullable().optional(),
+  unit_id: idSchema.optional(),
 });
 type LeadOutcomeRecord = z.infer<typeof leadOutcomeRecordSchema>;
 
@@ -544,6 +561,13 @@ function leadSource(record: LeadOutcomeRecord): string {
   const raw = record.first_source ?? record.latest_source ?? record.event_source ?? '';
   const clean = oneLine(raw).slice(0, 300);
   return clean || LEAD_SOURCE_FALLBACK;
+}
+
+// The engine stores no address, only the account and contact ids. A sign-up another
+// system reported names a visitor, not a contact, so it gets no link.
+function leadContactLink(record: LeadOutcomeRecord): string | null {
+  if (record.event_source !== 'convert_and_flow' || !record.location_id || !record.unit_id) return null;
+  return `https://app.convertandflow.com/v2/location/${encodeURIComponent(record.location_id)}/contacts/detail/${encodeURIComponent(record.unit_id)}`;
 }
 
 function buildLeadRows(items: unknown[], companyId: string): LeadListRow[] {
@@ -575,7 +599,7 @@ function buildLeadRows(items: unknown[], companyId: string): LeadListRow[] {
         version_word: record.arm ? `Version ${record.arm}` : 'Version not stored',
         source: leadSource(record),
         time: record.event_at,
-        contact_link: record.contact_link ?? null,
+        contact_link: leadContactLink(record),
       }),
     );
   }
@@ -631,7 +655,7 @@ export async function loadListRows(kind: ListKind, input: ListLoadInput): Promis
 // The signed-in company comes from F96's session route, never from the address
 // or a request body. Same request shape as F65's frame (no cookie in a frame).
 export async function fetchSignedInCompanyId(
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = apiFetch,
   framed?: boolean,
 ): Promise<string> {
   const inFrame = framed ?? (typeof window !== 'undefined' && window.self !== window.top);

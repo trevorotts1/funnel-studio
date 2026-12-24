@@ -11,6 +11,7 @@
 import * as React from 'react';
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { apiFetch } from '../../lib/auth/client';
 import { Button, Card, Tag } from '../../components/ui/primitives';
 
 const API = '/admin/actions';
@@ -53,7 +54,7 @@ type CapsDraft = { jobs: string; sandbox_seconds: string; pictures: string };
 async function api(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (init?.body !== undefined) headers['content-type'] = 'application/json';
-  const response = await fetch(`${API}/${path}`, {
+  const response = await apiFetch(`${API}/${path}`, {
     method: init?.method ?? 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -75,7 +76,7 @@ async function api(path: string, init?: RequestInit): Promise<Record<string, unk
 }
 
 function capText(value: number | null): string {
-  return value === null ? 'no cap' : String(value);
+  return value === null ? 'the default' : String(value);
 }
 
 function draftFor(company: Company): CapsDraft {

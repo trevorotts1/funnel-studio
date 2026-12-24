@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { NextRequest } from 'next/server';
 
 import type { AuthDeps } from '../../src/lib/auth/deps';
 import { apiFetch, onMemorySession, setMemorySession } from '../../src/lib/auth/client';
@@ -309,6 +310,11 @@ function walkFiles(dir: string, skip: string[] = []): string[] {
 function routePathFromFile(file: string): string {
   const rel = relative(appDir, dirname(file)).split('\\').join('/');
   return '/' + rel.replace(/\[\[[^\]]+\]\]|\[[^\]]+\]/g, 'test');
+}
+
+function routeParamsFromFile(file: string): Record<string, string | string[]> {
+  const names = [...file.matchAll(/\[(\.\.\.)?(\w+)\]/g)];
+  return Object.fromEntries(names.map(([, rest, name]) => [name, rest ? ['test'] : 'test']));
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,9 +1083,10 @@ function assertNoCompanyData(body: string, label: string): void {
 
 test('F96-A7: no route in the app answers with company data to a caller with no session, and every page needs a session unless it is public', async () => {
   const routeFiles = walkFiles(appDir, ['node_modules'])
-    .filter((file) => file.endsWith('/route.ts') && file.split('/').includes('api'))
+    .filter((file) => file.endsWith('/route.ts'))
     .sort();
   assert.ok(routeFiles.length >= 2, 'the walk finds the API routes');
+  const planted = `${SESSION_COOKIE}=${encodeSessionCookie({ token: 'planted-token' })}`;
   const seen = new Set<string>();
   const httpMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'];
 
@@ -1091,18 +1098,25 @@ test('F96-A7: no route in the app answers with company data to a caller with no 
     for (const method of methods) {
       seen.add(`${method} ${routePath}`);
       const handler = mod[method] as (request: Request, context: unknown) => Promise<Response>;
-      const request = new Request(`${APP}${routePath}`, {
-        method,
-        headers: { 'content-type': 'application/json' },
-        body: method === 'GET' || method === 'HEAD' ? undefined : '{}',
-      });
-      let response: Response;
-      try {
-        response = await handler(request, { params: Promise.resolve({}) });
-      } catch (error) {
-        assert.fail(`${method} ${routePath} threw instead of refusing an anonymous caller: ${String(error)}`);
-      }
-          const body = await response.text();
+      const ask = async (headers: Record<string, string>): Promise<Response> => {
+        const request = new Request(`${APP}${routePath}`, {
+          method,
+          headers: { 'content-type': 'application/json', ...headers },
+          body: method === 'GET' || method === 'HEAD' ? undefined : '{}',
+        });
+        try {
+          return await handler(request, { params: Promise.resolve(routeParamsFromFile(file)) });
+        } catch (error) {
+          assert.fail(`${method} ${routePath} threw instead of refusing an anonymous caller: ${String(error)}`);
+        }
+      };
+      const response = await ask({});
+      const body = await response.text();
+      // F96-A3: a framed request with a planted cookie gets the answer of a caller with no session, and no cookie back.
+      const framed = await ask({ 'x-fs-frame': '1', cookie: planted });
+      assertNoSetCookie(framed, `framed ${method} ${routePath}`);
+      assert.equal(framed.status, response.status, `framed ${method} ${routePath} ignores a planted cookie`);
+      assert.equal(await framed.text(), body, `framed ${method} ${routePath} ignores a planted cookie`);
       if (isPublicApiMethod(routePath, method)) {
         // Public entry points may refuse (no code, no pass, not configured) but
         // never hand out company data to an anonymous caller.
@@ -1121,6 +1135,7 @@ test('F96-A7: no route in the app answers with company data to a caller with no 
   assert.ok(seen.has('GET /api/session'), 'walk covers GET /api/session');
   assert.ok(seen.has('POST /api/session'), 'walk covers POST /api/session');
   assert.ok(seen.has('POST /api/pair'), 'walk covers POST /api/pair');
+  assert.ok(seen.has('GET /admin/who-looked'), 'walk covers the routes outside /api');
 
   // Every page: public pages open without a session; every other page is sent
   // to /sign-in and is marked as needing a session.
@@ -1158,8 +1173,13 @@ test('F96-A7: no route in the app answers with company data to a caller with no 
   }
 
   // Middleware never sends an API route to /sign-in and never reads a cookie
-  // on one; on pages only the non-public ones consult a session token.
+  // on one; on pages only the non-public ones consult a session token. A route
+  // outside /api is shut like a page before its own check runs.
   for (const routePath of new Set([...seen].map((entry) => entry.split(' ')[1]))) {
+    if (!routePath.startsWith('/api/')) {
+      assert.equal(decideRequest({ pathname: routePath, method: 'GET', hasSessionToken: false }).kind, 'redirect', routePath);
+      continue;
+    }
     assert.equal(
       hasSessionTokenFor({ pathname: routePath, headerToken: 'token', cookieToken: 'cookie' }),
       false,
@@ -1691,6 +1711,23 @@ test('F96-FIX-7 middleware caches paired boxes for 60 seconds and keeps the last
     if (savedKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     else process.env.SUPABASE_SERVICE_ROLE_KEY = savedKey;
   }
+});
+
+// F96-A3 in the middleware. After F96-FIX-7, which starts from an empty cache of paired boxes.
+test('F96-A3: every page under /embed is drawn from a request without cookies, and answers without one', async () => {
+  const { middleware } = await import('../../src/middleware');
+  const cookie = `${SESSION_COOKIE}=planted-cookie-value`;
+  const pass = async (path: string) =>
+    middleware(new NextRequest(`${APP}${path}`, { headers: { cookie, [SESSION_HEADER]: 'frame-token' } }));
+  for (const path of ['/embed', '/embed/', '/embed/q/quiz_1', '/embed/c/chat_1', '/embed/p/run_1/page_1', '/embed/results']) {
+    const answer = await pass(path);
+    assert.equal(answer.headers.get('x-middleware-next'), '1', path);
+    const kept = (answer.headers.get('x-middleware-override-headers') ?? '').split(',');
+    assert.ok(kept.includes(SESSION_HEADER), `${path}: the session header reaches the page`);
+    assert.equal(kept.includes('cookie'), false, `${path}: the cookie does not`);
+    assertNoSetCookie(answer, path);
+  }
+  assert.equal((await pass('/')).headers.get('x-middleware-override-headers'), null, 'a top page keeps its cookie');
 });
 
 // ---------------------------------------------------------------------------

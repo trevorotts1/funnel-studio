@@ -23,6 +23,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { SESSION_COOKIE, SESSION_HEADER } from './auth/session-constants';
 import type { SessionVerifier } from './auth/issuer';
 import { ID_PATTERN, idSchema, lineSchema, timeSchema } from './contract/common';
@@ -828,6 +829,12 @@ export function makeSupabaseChangesStore(
         throw new ChangesError('owner_only', 403, 'Only the signed-in owner can decide an approval.');
       }
       const decidedAt = contractTime(input.decided_at);
+      if (input.decision === 'approved') {
+        const asked = await readApproval(input.approval_id);
+        if (asked?.status === 'pending' && Date.parse(asked.request.expires_at) <= Date.parse(decidedAt)) {
+          throw new ChangesError('decision_conflict', 409, 'This approval has run out.');
+        }
+      }
       const { data, error } = await client
         .from('approvals')
         .update({
@@ -1150,6 +1157,7 @@ function localResponse(body: unknown, status = 200): Response {
 }
 
 function readCookieSessionToken(request: Request): string | null {
+  if (request.headers.get('x-fs-frame') === '1') return null; // a framed request's cookie is never read
   const cookie = request.headers.get('cookie');
   if (!cookie) return null;
   for (const part of cookie.split(';')) {
@@ -1203,7 +1211,7 @@ async function authorise(request: Request, getDeps: () => ChangesDeps | null): P
       ),
     };
   }
-  let claims: { company_id: string; owner_id: string; role: 'owner' | 'member' };
+  let claims: { company_id: string; owner_id: string; role: 'owner' | 'member'; app_on?: boolean };
   try {
     const verified = await deps.verifier.verify(token);
     if (!verified.ok) throw new Error('invalid');
@@ -1213,6 +1221,9 @@ async function authorise(request: Request, getDeps: () => ChangesDeps | null): P
       ok: false,
       response: localResponse({ ok: false, refusal: 'invalid_session', message: 'The session is not valid.' }, 401),
     };
+  }
+  if (claims.app_on !== true) {
+    return { ok: false, response: localResponse({ ok: false, refusal: 'not_found', message: 'Not found.' }, 404) };
   }
   try {
     const session = validateSession({
@@ -1400,7 +1411,7 @@ function newChangeRequestKey(): string {
 async function changesRequest(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  return fetch(path, {
+  return apiFetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',

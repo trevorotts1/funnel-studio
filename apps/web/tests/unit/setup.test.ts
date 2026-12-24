@@ -209,7 +209,7 @@ class StandInVerifier implements SessionVerifier {
   tokens = new Map<string, SessionClaims>();
 
   register(token: string, companyId: string, ownerId: string, role: 'owner' | 'member' = 'owner'): void {
-    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2027-01-01T00:00:00Z' });
+    this.tokens.set(token, { company_id: companyId, owner_id: ownerId, role, expires_at: '2027-01-01T00:00:00Z', app_on: true });
   }
 
   async verify(token: string): Promise<{ ok: true; claims: SessionClaims } | { ok: false }> {
@@ -670,6 +670,14 @@ test('F91-A3: GET and PATCH refuse a caller who is not signed in, an invalid ses
   assert.equal(byCookie.status, 200);
   assert.equal(byCookie.headers.get('set-cookie'), null);
   assert.equal((await json(byCookie))?.ok, true);
+
+  // F109-A4: a session that was live when its company was frozen is refused.
+  const claimsA = h.verifier.tokens.get(TOKEN_A)!;
+  h.verifier.tokens.set(TOKEN_A, { ...claimsA, app_on: false });
+  assert.equal((await call(h.route.get, 'GET')).status, 404);
+  assert.equal((await call(h.route.patch, 'PATCH', { look: 'dark' })).status, 404);
+  assert.deepEqual(await resolvePageCaller({ headerToken: TOKEN_A, cookieToken: null }, { verifier: h.verifier }), { state: 'unverified' }, 'its pages load no records');
+  h.verifier.tokens.set(TOKEN_A, claimsA);
 
   // Missing settings answer 503 only after a session token was presented.
   const noDeps = makeSetupRoute(() => null);

@@ -243,6 +243,7 @@ open-link trade's 303.
 | `door_too_old` | 401 | the call is older than its five-minute time window |
 | `door_not_yet_valid` | 401 | the call time is more than 60 seconds in the future |
 | `door_box_not_paired` | 403 | the box id is unknown, revoked or holds no usable key |
+| `app_not_on` | 403 | the company's app is off; only `transfer_campaign`, and `read_events` from the `schedule` door or for the run `move-check` (Command Center's question before a move), still work |
 | `door_wrong_signature` | 401 | the signature is not valid for this body, time and box (an unpaired key included) |
 | `door_company_from_pairing` | 400 | the body carries `company_id` |
 | `door_call_malformed` | 400 | the body is not one of the six version 1 calls |
@@ -299,12 +300,11 @@ and the plain notice in words:
 call fails and nothing is half done. With the keeper running the notice is
 `null`.
 
-The doors read the keeper's state through `DoorsDeps.keeperStatus` (production
-wiring can inject F111's health source). Until that source is wired,
-`defaultKeeperStatus` reads the company's own `jobs` rows: a running job with a
-fresh heartbeat, a row touched in the last two minutes, or no jobs at all means
-the keeper is not reported stopped; work waiting with nothing touched for over
-two minutes is reported stopped.
+Every scheduled keeper run writes down its time (`app_record_keeper_beat`,
+migration 0023), whatever work there is, and the doors read
+that one time (`defaultKeeperStatus`): no run in the last two minutes, none
+ever, or the kill switch on is reported stopped, also for a company with no job and
+for a call that just queued one. If the time cannot be read, no notice is given.
 
 ## Using the doors from other pieces
 
@@ -335,7 +335,8 @@ two minutes is reported stopped.
   client; its behaviour against the real database, the real keeper and the
   real engine's `events` and `records` tables is not proven here; that is
   Trevor's live testing.
-- The doors add no table and no migration. They use F64's `chats`, `turns`,
+- The doors add no table of their own; 0023 holds only the time of the last
+  keeper run. They use F64's `chats`, `turns`,
   `chat_campaign_links`, `pairing_codes` (one-time codes, under the owner-link
   hash prefix) and memberships, F98's `jobs`, and the engine store's `events`
   and `records` tables. The move file's `records` rows and the events rows are

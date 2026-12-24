@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useReducer, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -496,6 +496,14 @@ export function QuizStepView({
     },
     initialQuizState,
   );
+  // What the host reads from the engine later is taken in without losing the open step or the mode.
+  const given = useRef({ steps: initial_steps, map: initial_map });
+  useEffect(() => {
+    const steps = initial_steps === given.current.steps ? null : initial_steps;
+    const map = initial_map === given.current.map ? null : initial_map;
+    given.current = { steps: initial_steps, map: initial_map };
+    if (steps || map) dispatch({ type: 'refresh', steps, map });
+  }, [initial_steps, initial_map]);
   const [wordDrafts, setWordDrafts] = useState<Record<string, string>>({});
   const deps: QuizDeps = { run_command, now_ms };
   const steps = state.steps;

@@ -14,7 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { authenticateRequest, jsonResponse } from './auth/http';
+import { jsonResponse, requireSession } from './auth/http';
 import type { SessionVerifier } from './auth/issuer';
 import { normalizeEmail } from './auth/keys';
 import { issuePairingCode } from './auth/pairing';
@@ -935,7 +935,7 @@ export async function switchCompanyApp(
 function parseCapValue(value: unknown, label: string): number | null {
   if (value === null) return null;
   if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
-    throw new SupportRefusal('bad_request', `${label} must be zero or a whole number, or null for no cap.`, 400);
+    throw new SupportRefusal('bad_request', `${label} must be zero or a whole number, or null for the default.`, 400);
   }
   if (value > Number.MAX_SAFE_INTEGER) {
     throw new SupportRefusal('bad_request', `${label} is too large.`, 400);
@@ -1286,10 +1286,8 @@ export function makeWhoLookedRoute(getDeps: () => SupportDeps | null): WhoLooked
         503,
       );
     }
-    const found = await authenticateRequest(request, deps.companyVerifier, { allowCookie: true });
-    if (!found.ok) {
-      return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
-    }
+    const found = await requireSession(request, deps.companyVerifier);
+    if (!found.ok) return found.response;
     const claims: SessionClaims = found.claims;
     if (claims.role !== 'owner') {
       return jsonResponse(

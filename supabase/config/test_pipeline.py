@@ -192,16 +192,40 @@ def test_a1_scanner_catches_every_key_shape_without_printing_it():
         assert all(path == "notes.txt" and line == 2 for path, line, _ in findings)
 
 
+def test_a1_scanner_catches_a_value_on_every_secret_setting_name():
+    value = "a1b2c3d4e5f6g7h8" * 4
+    # An address is caught by its own rule, by its password and not by its name.
+    settings = [name for name in environments()["server_only_names"] if not name.endswith("_URL")]
+    assert {"CRON_SECRET", "UFA_ENGINE_SECRET", "SUPABASE_JWT_SECRET"} <= set(settings)
+    for name in [*settings, "secret", "token"]:
+        for line in (
+            f"{name}={value}",
+            f"{name}: '{value}'",
+            f'"{name}": "{value}"',
+            f"const {name} = `{value}`;",
+            f"const {name}: string = '{value}';",
+            f"let {name}: string | undefined = `{value}`;",
+            f"const key = process.env.{name} ?? '{value}';",
+            f"const key = process.env.{name}?.trim() || '{value}';",
+            f"const a = token ?? '{'a' * 32}'; const {name} = '{value}';",
+        ):
+            findings = secret_search.scan_added_lines(f"+++ b/notes.txt\n@@ -0,0 +1,1 @@\n+{line}\n")
+            assert findings == [("notes.txt", 1, "long-value-for-key-name")], (name, line[: len(name) + 4])
+
+
 def test_a1_scanner_passes_clean_added_lines():
     diff = (
         "diff --git a/notes.txt b/notes.txt\n"
         "--- a/notes.txt\n"
         "+++ b/notes.txt\n"
-        "@@ -1,1 +1,4 @@\n"
+        "@@ -1,1 +1,7 @@\n"
         "-old line\n"
         "+SUPABASE_SERVICE_ROLE_KEY =\n"
         "+LIVE_SUPABASE_DB_URL: ${{ secrets.LIVE_SUPABASE_DB_URL }}\n"
         "+const name = 'stand-in-role';\n"
+        "+const CRON_SECRET: string = process.env.CRON_SECRET ?? '';\n"
+        "+const token = `${prefix}-${process.env.UFA_ENGINE_SECRET || 'stand-in'}`;\n"
+        f"+open(token ?? '', '{'a1b2c3d4' * 4}');\n"
         "+the settings names are listed in the config file\n"
     )
     assert secret_search.scan_added_lines(diff) == []
@@ -434,6 +458,23 @@ def test_a2_next_config_refuses_a_preview_build_with_a_live_value(tmp_path):
 # --- F110-A3: applying to Live cannot start without the named step ---------
 
 
+def test_a3_the_approval_step_refuses_when_github_holds_no_required_reviewer(tmp_path):
+    job = load_workflow(WORKFLOWS / "release.yml")["jobs"]["approve-live"]
+    assert job["permissions"] == {"actions": "read"}
+    fake_gh = tmp_path / "gh"
+    for answer, code, allowed in (("1", 0, True), ("0", 0, False), ("", 0, False), ("", 1, False)):
+        fake_gh.write_text(f"#!/bin/sh\necho '{answer}'\nexit {code}\n", encoding="utf-8")
+        fake_gh.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-e", "-c", job["steps"][0]["run"]],
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_REPOSITORY": "example/example"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert (result.returncode == 0) is allowed, (answer, code, result.stdout, result.stderr)
+
+
 def test_a3_live_apply_needs_the_named_approval_step():
     doc = load_workflow(WORKFLOWS / "release.yml")
     on = on_config(doc)
@@ -540,8 +581,8 @@ def test_a4_every_check_runs_on_pull_requests_and_none_may_fail():
         assert isinstance(doc.get("jobs"), dict) and doc["jobs"], path.name
         assert not may_fail_marks(doc), f"{path.name} marks a job or step may fail"
         on = on_config(doc)
-        if path.name == "release.yml":
-            assert "pull_request" not in on, "the release workflow never runs on a pull request"
+        if path.name in ("release.yml", "worker-image.yml"):  # these two make something; they check nothing
+            assert "pull_request" not in on, f"{path.name} never runs on a pull request"
             continue
         assert "pull_request" in on, f"{path.name} does not run on a pull request"
         trigger = on["pull_request"]

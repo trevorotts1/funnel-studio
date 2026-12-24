@@ -14,7 +14,7 @@
 //   from a request body, and every record read back is checked against it.
 
 import type { z } from 'zod';
-import { getMemorySession } from './auth/client';
+import { apiFetch, getMemorySession } from './auth/client';
 import { SESSION_HEADER } from './auth/session-constants';
 import { ID_PATTERN } from './contract/common';
 import {
@@ -662,7 +662,7 @@ function answerError(response: Response, data: ConnectApiAnswer | null, fallback
 }
 
 function connectRequest(method: 'GET' | 'POST', body?: unknown): Promise<Response> {
-  return fetch(CONNECT_ROUTE, connectRequestInit(method, body));
+  return apiFetch(CONNECT_ROUTE, connectRequestInit(method, body));
 }
 
 export async function fetchConnectionReport(): Promise<ConnectionReport> {
