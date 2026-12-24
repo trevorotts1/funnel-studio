@@ -572,10 +572,10 @@ def connect_account(dispatcher: Any, company_id: str, account: Mapping[str, Any]
     from ufa.core.contracts import records, tables, validate  # type: ignore
 
     store, at = dispatcher.store, records.time_text(dispatcher.now())
-    said = {field: " ".join(str(account.get(field) or "").split()) for field in ("location_name", "domain", "timezone", "currency")}
+    said = {field: " ".join(str(account.get(field) or "").split()) for field in ("location_name", "domain", "timezone", "currency", "preview_host")}
     said["domain"] = re.sub(r"^https?://|[/?#:].*$", "", said["domain"].lower())
     shapes = validate.load("binding.json")["properties"]
-    said = {field: value for field, value in said.items() if value and not validate.problems(value, shapes[field], "binding.json")}
+    said = {field: value for field, value in said.items() if value and field in shapes and not validate.problems(value, shapes[field], "binding.json")}
     with store.transaction(company_id):
         held = store.find(company_id, "binding")
         kept = next((one for one in held if one["location_id"] == account["location_id"]), None)
@@ -689,12 +689,20 @@ def main(argv: Sequence[str]) -> int:
         (Path(workspace) / "runs" / parts[0] / parts[1]).symlink_to(Path.cwd(), target_is_directory=True)
         host = EngineHost(company_id=company_id, pack_root=pack_root(), workspace=workspace, sandbox=True)
 
+        answers: List[Mapping[str, Any]] = []
+
         def compose() -> SimpleNamespace:
             made = make_dispatcher(company_id=company_id, host=host)
-            send = (lambda command: made.submit({**command, "origin": origin})) if origin else made.submit
+
+            def send(command: Mapping[str, Any]) -> Mapping[str, Any]:
+                answers.append(made.submit({**command, "origin": origin} if origin else command))
+                return answers[-1]
+
             return SimpleNamespace(store=made.store, dispatcher=SimpleNamespace(submit=send, refuse=made.refuse))
 
         ended = run.main(argv, compose=compose)
+        if ended and answers:
+            print(answers[-1]["message"], file=sys.stderr)  # the runner makes this the job's reason
         return SIGN_IN_OVER if ended and sign_in_is_over(host) else ended
 
 

@@ -8,6 +8,7 @@
 // in that one call, and never goes in a job row, a log or a reason.
 
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { resolveCname } from 'node:dns/promises';
 import https from 'node:https';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { engineCommand, readCommand } from '../app/api/command/route-factory';
@@ -71,6 +72,10 @@ const CAF_HOSTS = [
   'storage.googleapis.com',
   'firebasestorage.googleapis.com',
 ];
+// Convert & Flow's own servers behind preview links. An agency's link address must be an alias (CNAME) of
+// the first, says Convert & Flow's guide "Branding System-Generated Links (API Domain)"; its default link
+// address is an alias of the second.
+const CAF_LINK_SERVERS = ['brand.ludicrous.cloud', 'link.msgsndr.com'];
 const SIGN_IN_MINT_HOSTS = ['securetoken.googleapis.com'];
 
 const HEARTBEAT_MS = 30_000;
@@ -91,6 +96,7 @@ export type ProductionJobRunnerOptions = {
   jobs?: JobStore;
   fetchImpl?: typeof fetch;
   createSandbox?: SandboxFactory;
+  resolveCname?: (host: string) => Promise<string[]>;
   now?: () => Date;
 };
 
@@ -101,6 +107,7 @@ type Runtime = {
   supabaseUrl: string;
   fetchImpl?: typeof fetch;
   createSandbox?: SandboxFactory;
+  resolveCname: (host: string) => Promise<string[]>;
   now: () => Date;
   remainingMs: () => number;
 };
@@ -456,10 +463,8 @@ export async function closeJobLogins(
   await database?.rpc('app_close_job_logins', { p_role: login });
 }
 
-// The company's own page domain, where the engine reads a published page back (own_page_reader in
-// engine/host/webpage.py takes it with and without www). It comes only from the account the company
-// stored for this job's campaign, never from the job or from a page's own address.
-async function ownPageHosts(client: SupabaseClient, job: JobRow): Promise<string[]> {
+// The account the company stored for this job's campaign (the engine's binding record).
+async function campaignAccount(client: SupabaseClient, job: JobRow): Promise<Answer | null> {
   // Newest first: Supabase answers at most 1,000 rows a read.
   const newest = (kind: string) =>
     client
@@ -470,20 +475,63 @@ async function ownPageHosts(client: SupabaseClient, job: JobRow): Promise<string
       .order('revision', { ascending: false });
   const campaign = await newest('campaign').eq('record_id', job.run_id).limit(1).maybeSingle();
   const accounts = await newest('binding');
-  if (campaign.error || accounts.error) throw new Error("The company's own page domain could not be read.");
-  if (!campaign.data) return [];
+  if (campaign.error || accounts.error) throw new Error("The company's own page addresses could not be read.");
+  if (!campaign.data) return null;
   const locationId = (JSON.parse(campaign.data.text) as Answer).location_id;
   const account = (accounts.data ?? [])
     .map((row) => JSON.parse(row.text) as Answer)
     .find((binding) => binding.location_id === locationId);
-  const domain = words(account?.domain);
-  if (!domain) return [];
+  return account ?? null;
+}
+
+type PreviewReader = Pick<Runtime, 'client' | 'fetchImpl' | 'resolveCname'>;
+
+// The one exact host name, or null when it is not a public web name that Convert & Flow itself serves.
+async function previewHost(rt: PreviewReader, address: string): Promise<string | null> {
   try {
-    const bare = domain.replace(/^www\./, '');
-    return [bare, `www.${bare}`].map(hostOfAddress);
+    const host = hostOfAddress(address);
+    if (host.startsWith('*.')) return null;
+    const aliasOf = (await rt.resolveCname(host)).map((name) => name.toLowerCase().replace(/\.$/, ''));
+    return aliasOf.some((name) => CAF_LINK_SERVERS.includes(name)) ? host : null;
   } catch {
-    return []; // not a public web name: no page is read there, and the rest of the job still runs
+    return null; // the job still runs; a preview link that cannot be opened is asked about by confirmPreview
   }
+}
+
+// The company's own page addresses, only from the stored account, never from the job or a page's own address:
+// the domain where the engine reads a published page back (own_page_reader in engine/host/webpage.py takes it
+// with and without www) and the host of the account's Preview links.
+export async function ownPageHosts(rt: PreviewReader, job: JobRow): Promise<string[]> {
+  const account = await campaignAccount(rt.client, job);
+  const hosts: string[] = [];
+  const domain = words(account?.domain);
+  if (domain) {
+    try {
+      const bare = domain.replace(/^www\./, '');
+      hosts.push(...[bare, `www.${bare}`].map(hostOfAddress));
+    } catch {
+      // not a public web name: no page is read there, and the rest of the job still runs
+    }
+  }
+  const stored = words(account?.preview_host);
+  const preview = stored && (await previewHost(rt, stored));
+  return preview ? [...hosts, preview] : hosts;
+}
+
+// An agency with a link address of its own gives its accounts' Preview links there, and Convert & Flow says
+// which one only in the link itself, in the page editor. So the first job that meets it asks here: an address
+// Convert & Flow serves is kept on the account of this job's campaign and opened for the job; any other is not.
+export async function confirmPreview(rt: PreviewReader, job: JobRow, link: string): Promise<string | null> {
+  if (!link.startsWith('https://')) return null;
+  const account = await campaignAccount(rt.client, job);
+  const host = account && (await previewHost(rt, link));
+  if (!host) return null;
+  const kept = await callEngine(
+    'connect',
+    { company_id: job.company_id, account: { location_id: account.location_id, preview_host: host } },
+    { fetchImpl: rt.fetchImpl },
+  );
+  return isRecord(kept) && kept.state === 'done' ? host : null;
 }
 
 function notSetUp(setting: string): JobOutcome {
@@ -510,7 +558,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   if (noModel && Array.isArray(command) && ['page.build', 'page.build_version_b'].includes(command[command.indexOf('--action') + 1])) {
     return { state: 'waiting', waiting_on: 'model', reason: noModel };
   }
-  const pageHosts = await ownPageHosts(rt.client, job);
+  const pageHosts = await ownPageHosts(rt, job);
   const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
   const startedAt = rt.now().getTime();
   let login: string | null = null;
@@ -552,6 +600,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       return key ? { host: hostOfAddress(connection.address), headers: modelHeaders(connection.kind, key) } : null;
     },
     files: { url: new URL(rt.supabaseUrl).origin },
+    confirmPreview: (row, link) => confirmPreview(rt, row, link),
     createSandbox: rt.createSandbox,
   });
   let outcome: JobOutcome;
@@ -703,6 +752,7 @@ export function createProductionJobRunner(options: ProductionJobRunnerOptions = 
     supabaseUrl: env.url,
     fetchImpl: options.fetchImpl ?? patientFetch,
     createSandbox: options.createSandbox,
+    resolveCname: options.resolveCname ?? resolveCname,
     now,
     remainingMs: () => createdAt + KEEPER_BUDGET_MS - now().getTime(),
   };

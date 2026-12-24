@@ -18,6 +18,8 @@ import os
 import re
 import shutil
 import signal
+import socket
+import socketserver
 import ssl
 import subprocess
 import sys
@@ -41,6 +43,7 @@ AGENT_BROWSER, SHELL = os.environ.get("UFA_AGENT_BROWSER"), os.environ.get("UFA_
 CAF = "gohigh" + "level"
 APP, INTERNAL, SERVICES = f"app.{CAF}.com", "backend.lead" + "connectorhq.com", "services.lead" + "connectorhq.com"
 MINT, STUDIO, STORE, PREVIEW = "securetoken.googleapis.com", "studio.example.test", "store.example.test", "link.convertandflow.com"
+AGENCY_LINKS = "www.agency-links.example.com"  # where an agency with a link address of its own gives its Preview links
 LIVE = "www.example.com"  # the page domain of the example account
 PUBLIC = "93.184.216.34"  # its public address, which the page reader checks before it connects
 SIGNING = "planted-signing-secret-for-this-test"
@@ -91,7 +94,7 @@ class Played(BaseHTTPRequestHandler):
                              "refreshJwt": "r", "authToken": "a", "refreshToken": "f"})
         if host == APP:
             return self.app(path, json.loads(body) if body else None)
-        if host == PREVIEW:
+        if host in (PREVIEW, AGENCY_LINKS):
             return self.preview(test.state["pages"][path.rsplit("/", 1)[1]])
         if host == LIVE:  # a visitor gets a page here once the owner has clicked Publish
             page = next((p for p in test.state["pages"].values() if p["id"] in test.clicked and p["seo"].get("canonical") == f"https://{LIVE}{path}"), None)
@@ -140,11 +143,14 @@ class Played(BaseHTTPRequestHandler):
         """The app's own two reads, as the database's address answers them."""
         from psycopg import sql
         filters = [(name, *value.split(".", 1)) for name, value in query if name not in ("select", "limit", "order")]
-        text = sql.SQL("SELECT coalesce(json_agg(t), '[]') FROM (SELECT {} FROM {} WHERE {}) t").format(
+        asked = dict(query)
+        text = sql.SQL("SELECT coalesce(json_agg(t), '[]') FROM (SELECT {} FROM {} WHERE {} {} LIMIT {}) t").format(
             sql.SQL(", ").join(map(sql.Identifier, dict(query)["select"].split(","))),
             sql.Identifier(self.headers.get("Accept-Profile", "public"), table),
             sql.SQL(" AND ").join(sql.SQL("{}::text {} %s").format(sql.Identifier(name), sql.SQL({"eq": "=", "like": "LIKE"}[how]))
-                                  for name, how, _ in filters))
+                                  for name, how, _ in filters),
+            sql.SQL("ORDER BY {} DESC").format(sql.Identifier(asked["order"].removesuffix(".desc"))) if "order" in asked else sql.SQL(""),
+            sql.Literal(int(asked["limit"]) if "limit" in asked else None))
         self.say(self.test.sql(text, *[value for _, _, value in filters])[0][0])
 
     def files(self, path, body):
@@ -190,7 +196,7 @@ class RealPublish(join.Engine):
         with tarfile.open(join.ARCHIVE) as pack:
             pack.extractall(cls.image / "pack", filter="data")
 
-        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW, LIVE, *cls.MORE)) + ",IP:127.0.0.1"
+        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW, AGENCY_LINKS, LIVE, *cls.MORE)) + ",IP:127.0.0.1"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=played", "-addext",
                         "subjectAltName=" + names, "-keyout", str(box / "key.pem"), "-out", str(box / "ca.pem")], check=True, capture_output=True)
         server = join.ThreadingHTTPServer(("127.0.0.1", 0), Played)
@@ -202,11 +208,39 @@ class RealPublish(join.Engine):
         cls.addClassCleanup(server.shutdown)
         port = server.server_address[1]
 
+        class Gate(socketserver.BaseRequestHandler):
+            """The way to AGENCY_LINKS: shut, as the sandbox's firewall is, until the app opens it."""
+
+            def handle(self):
+                if not cls.opened:
+                    return
+                with socket.create_connection(("127.0.0.1", port)) as onward:
+                    back = join.threading.Thread(target=self.pump, args=(onward, self.request), daemon=True)
+                    back.start()
+                    self.pump(self.request, onward)
+                    back.join(30)
+
+            @staticmethod
+            def pump(source, target):
+                try:
+                    while data := source.recv(65536):
+                        target.sendall(data)
+                    target.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+        cls.opened = False
+        gate = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Gate)
+        gate.daemon_threads = True
+        join.threading.Thread(target=gate.serve_forever, daemon=True).start()
+        cls.addClassCleanup(gate.server_close)
+        cls.addClassCleanup(gate.shutdown)
+
         # Names on the sandbox's list lead to the played answers and all others to nothing; nothing of the skills is changed for it.
         block = re.search(r"const CAF_HOSTS = (\[.*?\]);", (join.REPO / "apps/web/src/lib/job-runner.ts").read_text(), re.S)[1]
         caf_hosts = json.loads(subprocess.run(["node", "-p", f"JSON.stringify({block})"], capture_output=True, text=True, check=True).stdout)
-        allowed = [*caf_hosts, MINT, STUDIO, STORE, LIVE.removeprefix("www."), LIVE, *cls.MORE]
-        rules = ", ".join([*(f"MAP {name} 127.0.0.1:{port}" for name in allowed), "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"])
+        allowed = {**dict.fromkeys([*caf_hosts, MINT, STUDIO, STORE, LIVE.removeprefix("www."), LIVE, *cls.MORE], port), AGENCY_LINKS: gate.server_address[1]}
+        rules = ", ".join([*(f"MAP {name} 127.0.0.1:{way}" for name, way in allowed.items()), "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"])
         shell, tool = box / "browser", box / "bin/agent-browser"
         shell.write_text(f'#!/bin/sh\nexec "{SHELL}" --no-sandbox --ignore-certificate-errors '
                          f'--host-resolver-rules="{rules}" "$@"\n')
@@ -237,9 +271,10 @@ class RealPublish(join.Engine):
             f"        return real({PUBLIC!r}, port, *a, **k)\n"
             "    if host in ('127.0.0.1', 'localhost', '::1', None):\n"
             "        return real(host, port, *a, **k)\n"
-            f"    if not any(fnmatch.fnmatch(host, name) for name in {allowed!r}):\n"
+            f"    way = next((way for name, way in {allowed!r}.items() if fnmatch.fnmatch(host, name)), None)\n"
+            "    if way is None:\n"
             "        raise socket.gaierror(socket.EAI_NONAME, 'not on the address list: ' + str(host))\n"
-            f"    return real('127.0.0.1', {port}, *a, **k)\n"
+            "    return real('127.0.0.1', way, *a, **k)\n"
             "socket.getaddrinfo = getaddrinfo\n"
             "connect = socket.create_connection\n"
             "def create_connection(address, *a, **k):\n"
@@ -250,10 +285,10 @@ class RealPublish(join.Engine):
             "PYTHONPATH": os.pathsep.join(map(str, (site, cls.image, cls.image / "pack/86-ultimate-funnel-ai", os.environ.get("PYTHONPATH", "")))),
             "UFA_PACK_ROOT": str(cls.image / "pack"), "PYTHONDONTWRITEBYTECODE": "1"}
 
-        web = join.REPO / "apps/web"
-        door = subprocess.Popen(["node", "--import", "tsx", str(HERE / "app_door.mts")], cwd=web, stdout=subprocess.PIPE, text=True, env={
-            **os.environ, "NEXT_PUBLIC_SUPABASE_URL": f"https://127.0.0.1:{port}", "SUPABASE_SERVICE_ROLE_KEY": "planted-service-key",
-            "SUPABASE_JWT_SECRET": SIGNING, "NODE_EXTRA_CA_CERTS": str(box / "ca.pem")})
+        cls.app_env = {**os.environ, "NEXT_PUBLIC_SUPABASE_URL": f"https://127.0.0.1:{port}", "SUPABASE_SERVICE_ROLE_KEY": "planted-service-key",
+                       "SUPABASE_JWT_SECRET": SIGNING, "NODE_EXTRA_CA_CERTS": str(box / "ca.pem")}
+        door = subprocess.Popen(["node", "--import", "tsx", str(HERE / "app_door.mts")], cwd=join.REPO / "apps/web", stdout=subprocess.PIPE, text=True,
+                                env=cls.app_env)
         cls.addClassCleanup(door.stdout.close)
         cls.addClassCleanup(door.wait)
         cls.addClassCleanup(door.kill)
@@ -262,6 +297,7 @@ class RealPublish(join.Engine):
     def setUp(self):
         super().setUp()
         self.asked, self.tags, self.clicked = [], [], set()
+        self.aliases, self.links_asked = {AGENCY_LINKS: ["brand.ludicrous.cloud"]}, []
         binding = self.store.find(self.company, "binding")[0]
         self.state = {"location_id": "location-a", "location_name": binding["location_name"], "preview_host": PREVIEW, "funnels": {}, "pages": {}}
         self.enterContext(mock.patch.object(Played, "test", self))
@@ -272,6 +308,24 @@ class RealPublish(join.Engine):
         claims = {"role": "job_approvals", "sub": job_id, "company_id": company or self.company, "attempt": attempt, "exp": int(time.time()) + seconds}
         text = part(b'{"alg":"HS256","typ":"JWT"}') + "." + part(json.dumps(claims).encode())
         return text + "." + part(hmac.digest(SIGNING.encode(), text.encode(), hashlib.sha256))
+
+    def preview_hosts(self, job_id, run_id, link=None):
+        """The app's own code: the page addresses a job starts with or, for a Preview link it could not open, the host to open."""
+        asked = {"job": {"job_id": job_id, "company_id": self.company, "run_id": run_id}, "link": link, "aliases": self.aliases}
+        done = subprocess.run(["node", "--import", "tsx", str(HERE / "preview_door.mts"), json.dumps(asked)], cwd=join.REPO / "apps/web", timeout=120,
+                              capture_output=True, text=True, env={**self.app_env, "ENGINE_ADDRESS": self.address, "UFA_ENGINE_SECRET": join.SECRET})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.splitlines()[-1])
+
+    def answer_previews(self, ask, over, job_id, run_id):
+        """The part of lib/sandbox.ts beside a running job (its own unit test drives the real one)."""
+        while not over.wait(0.5):
+            if ask.exists() and not Path(f"{ask}.answer").exists():
+                link = ask.read_text()
+                self.links_asked.append(link)
+                host = self.preview_hosts(job_id, run_id, link)
+                type(self).opened = host == AGENCY_LINKS
+                Path(f"{ask}.answer").write_text("open" if host else "closed")
 
     def carry_out(self, run_id, until=None):
         """The oldest waiting page job, started as the keeper starts it: its spec, its own login, its own passes."""
@@ -284,16 +338,25 @@ class RealPublish(join.Engine):
                 "heartbeat_path": str(sandbox / "heartbeat.json"), "secret_env_names": ["UFA_WORKER_DB_URL", "MISSION_CONTROL_URL", "MC_API_TOKEN"]}
         (sandbox / "spec.json").write_text(json.dumps(spec))
         self.job_env = {**self.base_env, "UFA_COMPANY_ID": self.company, "UFA_RUN_ID": run_id, "UFA_JOB_ID": job_id, "COMPANY_SLUG": self.company,
-                        "UFA_WORKER_DB_URL": login.dsn, "UFA_JOB_FILES_TOKEN": "planted-files-pass", "MISSION_CONTROL_URL": f"https://{STUDIO}",
+                        "UFA_PREVIEW_ASK": str(sandbox / "preview-link"), "UFA_WORKER_DB_URL": login.dsn, "UFA_JOB_FILES_TOKEN": "planted-files-pass", "MISSION_CONTROL_URL": f"https://{STUDIO}",
                         "MC_API_TOKEN": self.pass_of(job_id), f"{CAF.upper()}_LOCATION_ID": "location-a", f"{CAF.upper()}_API_KEY": "planted-private-token",
                         f"{CAF.upper()}_FIREBASE_REFRESH_TOKEN": "planted-sign-in-token"}
-        job = subprocess.Popen([sys.executable, "-m", "engine.host.runner", "run", "--spec", str(sandbox / "spec.json")], cwd=sandbox,
-                               env=self.job_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-        if until is not None:  # its time is over: the whole sandbox ends, and nothing of it is sent any more
-            until()
-            os.killpg(job.pid, signal.SIGKILL)
-        out, err = job.communicate(timeout=500)
+        type(self).opened = AGENCY_LINKS in self.preview_hosts(job_id, run_id)
+        over = join.threading.Event()
+        beside = join.threading.Thread(target=self.answer_previews, args=(sandbox / "preview-link", over, job_id, run_id))
+        beside.start()
+        try:
+            job = subprocess.Popen([sys.executable, "-m", "engine.host.runner", "run", "--spec", str(sandbox / "spec.json")], cwd=sandbox,
+                                   env=self.job_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            if until is not None:  # its time is over: the whole sandbox ends, and nothing of it is sent any more
+                until()
+                os.killpg(job.pid, signal.SIGKILL)
+            out, err = job.communicate(timeout=500)
+        finally:
+            over.set()
+            beside.join()
         done = subprocess.CompletedProcess(job.args, job.returncode, out, err)
+        self.job_said = done.stderr.strip()
         return job_id, login, done
 
     def finish(self, job_id, login):
@@ -326,15 +389,15 @@ class RealPublish(join.Engine):
                                                     run_id=run_id, kind="page_revision", record_id=f"{run_id}:solo:{version}", revision=1, body=body))
         return f"{run_id}:solo:{version}"
 
-    def install(self, run_id, version, funnel_id=None):
+    def install(self, run_id, version, funnel_id=None, wanted="done"):
         page = self.save_version(run_id, version)
         inputs = {"page_key": "solo", "version": version, "revision": 1, "funnel_id": funnel_id, "funnel_name": None if funnel_id else "Solo owners",
                   "page_id": None, "page_name": f"Solo {version}", "path": f"/solo-{version.lower()}", "chooser_file": None, "seo": {
                       "title": f"Planning morning {version}", "description": "A quiet planning morning for solo owners.", "author": "Example Owner",
                       "keywords": ["planning morning", "solo owners", "calendar"], "canonical": f"https://www.example.com/solo-{version.lower()}"}}
         answer = self.result(self.engine_command(run_id, "page.install", inputs, page, f"install-{version}"), run_id)
-        self.assertEqual(answer["state"], "done", answer)
-        return answer["details"]
+        self.assertEqual(answer["state"], wanted, answer)
+        return answer if wanted == "failed" else answer["details"]
 
     def yes(self, run_id, kind, action, target, key, more_kind="page"):
         """The owner's yes, asked for by the engine and given in the app."""
@@ -372,6 +435,22 @@ class RealPublish(join.Engine):
         self.assertIn(f"/page-builder/{a['page_id']} and click Publish", answer["recovery_action"], answer)
         self.skill_6s_gate(run_id, approval_id, a, b)
         self.the_owners_click(run_id, approval_id, page, a["page_id"])
+
+    def test_the_same_where_the_agency_gives_preview_links_at_its_own_address(self):
+        self.state["preview_host"] = AGENCY_LINKS
+        self.test_two_versions_go_in_and_skill_6s_publish_gate_reads_the_owners_yes()
+        self.assertEqual(self.links_asked, [f"https://{AGENCY_LINKS}/preview/page-1"], "asked once, then kept on the account")
+        self.assertEqual(self.store.find(self.company, "binding")[0]["preview_host"], AGENCY_LINKS)
+
+    def test_a_preview_link_convert_and_flow_does_not_serve_stays_shut_and_the_job_says_so(self):
+        self.state["preview_host"], self.aliases = AGENCY_LINKS, {}
+        answer = self.install(self.start(), "A", wanted="failed")
+        why = ("Block solo-b01 failed: The page is saved as a draft in Convert & Flow but was not checked, because its Preview link points to "
+               f"{AGENCY_LINKS}, which could not be confirmed as Convert & Flow's own.")
+        self.assertEqual((answer["message"], self.job_said), (why, why))
+        self.assertEqual(answer["details"]["page_id"], "page-1")
+        self.assertNotIn("preview_host", self.store.find(self.company, "binding")[0])
+        self.assertFalse([host for _, host, _ in self.asked if host == AGENCY_LINKS])
 
     def the_owners_click(self, run_id, approval_id, page, page_id):
         """The agent sends page.publish again with the same yes: too early, then with the page live, then once more."""
