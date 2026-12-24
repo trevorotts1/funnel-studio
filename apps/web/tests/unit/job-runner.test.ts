@@ -297,6 +297,33 @@ test('a queued turn goes to the engine once with its chat, its model and its key
   for (const secret of [MODEL_KEY, OTHER_KEY, ENGINE_SECRET]) assert.ok(!stored.includes(secret), 'no secret in a job row');
 });
 
+test("the company's Memory notes and the asker's own go with the turn as background, and the message is untouched", async () => {
+  const h = harness(() => ({ state: 'done' }));
+  const note = (company_id: string, scope: string, author_id: string, text: string) => ({ company_id, scope, author_id, text });
+  h.db.tables.notes = [
+    note(A, 'company', B, 'We close on Mondays.\nNever call before ten.'),
+    note(A, 'me', OWNER, 'Keep answers short.'),
+    note(A, 'me', B, "Another owner's private note."),
+    note(A, 'company', OWNER, 'x'.repeat(500)),
+    note(B, 'company', OWNER, "Another company's note."),
+  ];
+  const client = h.db as unknown as SupabaseClient;
+  const deps = { ...createSessionThreadDeps({ url: 'x', publicKey: 'x', token: 'x', client, engineClient: client, now: h.now }), jobs: h.jobs };
+  await sendOwnerMessage(deps, { companyId: A, userId: OWNER, role: 'owner' }, {
+    chat_id: CHAT, text: 'Make it warmer.', request_key: 'with_notes',
+  } as Parameters<typeof sendOwnerMessage>[2]);
+  await h.keep(false);
+  assert.equal(h.calls.at(-1)?.body.owner_message, 'Make it warmer.');
+  assert.deepEqual(h.calls.at(-1)?.body.notes, ['Keep answers short.', 'We close on Mondays. Never call before ten.', 'x'.repeat(500)]);
+
+  // A message that does not say who sent it gets nobody's private notes while two people have some.
+  await queueTurn(h.jobs);
+  await h.keep(false);
+  assert.deepEqual(h.calls.at(-1)?.body.notes, [
+    'The page the owner has open: page_1', 'We close on Mondays. Never call before ten.', 'x'.repeat(500),
+  ]);
+});
+
 const APPROVAL = {
   approval_id: 'approval_1', location_id: 'loc_1', run_id: RUN, publish_detail: null,
   request: {

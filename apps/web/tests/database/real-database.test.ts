@@ -264,6 +264,9 @@ test('chats, dashboards, notes, preferences, files and lists as the signed-in pe
   const picture = { file_id: randomUUID(), company_id: who.companyId, storage_path: `${who.companyId}/a.png`, file_name: 'a.png', mime_type: 'image/png', bytes: 3, kind: 'upload' as const, created_by: who.userId, created_at: iso() };
   await files.insertFile(picture);
   assert.equal((await files.getFile(who.companyId, picture.file_id))?.bytes, 3);
+  const known = await makeSupabaseLibraryStore(server, who).addFile(picture.file_id); // as the wired route does it
+  assert.deepEqual([known.file_id, known.file_name, known.bytes], [picture.file_id, 'a.png', 3]);
+  assert.deepEqual((await library.listFiles()).map((row) => row.file_id), [picture.file_id]);
 
   // Another company, and a support session, change nothing here.
   const other = await company();
