@@ -42,7 +42,9 @@ export const EDITOR_CSS = `
 .fs-editor-device-tablet .fs-editor-frame { min-height: 70vh; outline: 1px solid var(--fs-line); border-radius: var(--fs-radius-small); }
 .fs-editor-device-phone .fs-editor-frame { min-height: 620px; border: 0; border-radius: 26px; }
 .fs-editor-overlay { position: absolute; inset: 0; pointer-events: none; }
-.fs-editor-overlay > * { pointer-events: auto; }
+/* The parts are laid over the page, so only their own controls may take a press meant for it. */
+.fs-editor-overlay > * { pointer-events: none; }
+.fs-editor-overlay > * > * { pointer-events: auto; }
 .fs-editor-stage { position: relative; min-width: 0; }
 .fs-editor-loading { display: flex; align-items: center; justify-content: center; width: 100%; padding: var(--fs-space-xxl) 0; }
 .fs-editor-loading .fs-loading-card { width: min(360px, 100%); }
