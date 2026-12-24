@@ -340,8 +340,9 @@ class RealPublish(join.Engine):
         approval_id = self.yes(run_id, "publish", "page.publish", page, "ask-publish")
         act = self.engine_command(run_id, "approval.act", {"approval_id": approval_id}, run_id, "act-1", kind="campaign")
         answer = self.result(act, run_id)
-        # Both gates let it through; Skill 6 holds the first live publish for the owner, and that hold is not this test's to lift.
-        self.assertIn("The first live publish is an owner-gated proof run", answer["message"], answer)
+        # Both gates let it through; Skill 6 presses no Publish before the owner-gated proof run, so the owner gets the click for this very page.
+        self.assertIn("Your yes is good and every check passed", answer["message"], answer)
+        self.assertIn(f"/page-builder/{a['page_id']} and click Publish", answer["recovery_action"], answer)
         self.skill_6s_gate(run_id, approval_id, a, b)
 
     def skill_6s_gate(self, run_id, approval_id, a, b):
