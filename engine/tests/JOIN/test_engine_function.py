@@ -409,6 +409,26 @@ class Engine(unittest.TestCase):
         done, answer = self.sandbox(run_id, argv)  # this pack has no Skill 71, and the engine says so in its own Result
         self.assertEqual((answer["action"], answer["failure_code"]), ("page.build", "missing_prerequisite"), done.stderr)
 
+    def test_a_build_whose_job_failed_or_was_stopped_used_no_yes_and_is_built_when_asked_again(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        self.page_yes(run_id, "apr_yes")
+        made = []
+        for number, ended in enumerate(("failed", "stopped", None)):
+            StandInModel.script[:] = [("page__build", inputs)]
+            made.append(self.turn(f"turn-again-{number}", "build it")[1]["long_job_id"])
+            self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+            argv = self.heavy_jobs()[-1][1]["command"]
+            self.assertEqual(argv[argv.index("--approval") + 1], "apr_yes")
+            if ended:
+                self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", ended, self.company, made[-1])
+
+        # The last job is not over, so the yes is used: another page gets nothing from it.
+        StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again."]
+        self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
+        self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables
         run_id = self.start()

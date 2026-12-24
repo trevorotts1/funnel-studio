@@ -328,10 +328,19 @@ class EngineBridge:
         return {**command, "command_id": "command:" + digest(key), "request_key": key, "approval_refs": [yes[0] for yes in given.values()]}
 
     def _kept(self, request_key: str) -> Any:
-        """What the store holds for a request: (the command, the state of its Result), or None."""
+        """What the store holds for a request: (the command, the state of its Result), or None.  A plan build that built nothing is `refused`."""
         kept = rows(self.dispatcher.host, "SELECT command_text, result_state FROM commands WHERE client_id = %s AND request_key = %s",
                     (self.company_id, request_key))
-        return kept[0] if kept else None
+        if not kept:
+            return None
+        text, state = kept[0]
+        # The sandbox answers under a key of its own, so a build whose job is over without a page still reads `running` here.
+        if state == "running" and json.loads(text)["action"] in PLAN_BUILDS:
+            job_id = (self.store.result_of(self.company_id, request_key)["details"] or {}).get("job_id")
+            if job_id and rows(self.dispatcher.host, "SELECT 1 FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid "
+                                                     "AND state IN ('failed', 'stopped')", (self.company_id, job_id)):
+                state = "refused"
+        return text, state
 
     def _run_command(self, name: str, inputs: Mapping[str, Any], *, origin: Mapping[str, Any]) -> Dict[str, Any]:
         from ufa.campaign.commands.dispatcher import present_revision, target_of  # type: ignore
