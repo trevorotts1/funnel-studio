@@ -465,9 +465,10 @@ test('model connections and their keys', async () => {
 
 test('approvals: ask, wait, decide, and the turn that waited hears it', async () => {
   const who = await company();
+  const expires_at = iso(Date.now() + 86_400_000); // once: the same request asked again a second later must still be the same request
   const ask = (approval_id: string) => ({
     approval_id, company_id: who.companyId, location_id: 'loc-1', run_id: 'run-1', status: 'pending' as const, decided_by: null, decided_at: null, decided_in: null, publish_detail: null,
-    request: { kind: 'plan_build' as const, action: 'page.build', object: { kind: 'campaign' as const, id: 'run-1' }, plan: 'One page', audience: 'Neighbours', amount: null, expires_at: iso(Date.now() + 86_400_000), undo: 'Nothing is live yet.' },
+    request: { kind: 'plan_build' as const, action: 'page.build', object: { kind: 'campaign' as const, id: 'run-1' }, plan: 'One page', audience: 'Neighbours', amount: null, expires_at, undo: 'Nothing is live yet.' },
   });
   const mine = person(who);
   const store = new SupabaseApprovalsStore(server);
