@@ -25,6 +25,7 @@ import {
   type PrefsPatch,
   type ScreenPrefs,
   type SetupProgress,
+  type SetupStepId,
 } from '../../lib/setup';
 import { StoreRefusal, validateSession, type StoreSession } from '../../lib/store';
 import {
@@ -48,6 +49,9 @@ export interface MoreSource {
   listCompanyIdeas(companyId: string): Promise<unknown>;
   readCompanyTeam(companyId: string): Promise<unknown>;
 }
+
+// The entry in screen_prefs.setup_progress_seen for a person who has had a report on the screen.
+const FIRST_REPORT_READ: SetupStepId = 'first_report_read';
 
 let connectedSource: MoreSource | null = null;
 
@@ -74,13 +78,13 @@ export function engineMoreSource(client: SupabaseClient | null): MoreSource {
 
   return {
     async readSetupSnapshot(companyId) {
-      const [records, links, approvals] = await Promise.all([
-        read(companyId, ['binding', 'offer', 'audience_set', 'page_revision', 'tracking_plan']),
+      const [records, links, approvals, seen] = await Promise.all([
+        read(companyId, ['binding', 'offer', 'audience_set', 'page_revision', 'tracking_plan', 'daily_reconciliation']),
         appRows('caf_connections', 'state', companyId),
         appRows('approvals', 'status', companyId),
+        appRows('screen_prefs', 'setup_progress_seen', companyId),
       ]);
       const count = (kind: string) => records.filter((record) => record.kind === kind).length;
-      // The engine stores no reconciliation and no "report read" record, so those two steps stay open.
       return {
         company_id: companyId,
         convert_and_flow: links[0]?.state,
@@ -90,6 +94,13 @@ export function engineMoreSource(client: SupabaseClient | null): MoreSource {
         pages_drafted: count('page_revision'),
         approvals_approved: approvals.filter((row) => row.status === 'approved').length,
         tracking_records: count('tracking_plan'),
+        // The daily import stores a record each day; it reconciled something only when a source was read.
+        reconciliations: records.filter(
+          (record) =>
+            record.kind === 'daily_reconciliation' &&
+            [bodyOf(record).sources].flat().some((row) => isRecord(row) && typeof row.total === 'number'),
+        ).length,
+        reports_read: seen.filter((row) => [row.setup_progress_seen].flat().includes(FIRST_REPORT_READ)).length,
       };
     },
 
@@ -196,6 +207,7 @@ export function makeSupabaseScreenPrefsStore(client: SupabaseClient): ScreenPref
       const parsed = parsePrefsPatch(patch);
       if (!parsed.ok) throw new StoreRefusal(parsed.message, 'prefs');
       const clean = parsed.patch;
+      const seen = clean.report_read ? { setup_progress_seen: [FIRST_REPORT_READ] } : {};
       const now = new Date().toISOString();
 
       const { data: existing, error: readError } = await client
@@ -219,6 +231,7 @@ export function makeSupabaseScreenPrefsStore(client: SupabaseClient): ScreenPref
             look: next.look,
             menu_width: next.menu_width,
             dismissed_tips: next.dismissed_tips,
+            ...seen,
             updated_at: now,
           })
           .eq('company_id', bound.companyId)
@@ -244,6 +257,7 @@ export function makeSupabaseScreenPrefsStore(client: SupabaseClient): ScreenPref
           look: fresh.look,
           menu_width: fresh.menu_width,
           dismissed_tips: fresh.dismissed_tips,
+          ...seen,
           updated_at: now,
         })
         .select('*')

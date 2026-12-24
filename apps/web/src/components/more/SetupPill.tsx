@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { useEffect, useState } from 'react';
+import { putInBox } from '../../lib/box';
 import {
   SETUP_STEP_COUNT,
   fetchSetupAndPrefs,
@@ -24,7 +25,7 @@ export type SetupPillProps = {
   load_progress?: () => Promise<SetupProgress | null>;
 };
 
-export function SetupPill({ progress, on_use_sentence, load_progress }: SetupPillProps) {
+export function SetupPill({ progress, on_use_sentence = putInBox, load_progress }: SetupPillProps) {
   const [loaded, setLoaded] = useState<SetupProgress | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>(progress ? 'ready' : 'loading');
   const [open, setOpen] = useState(false);
