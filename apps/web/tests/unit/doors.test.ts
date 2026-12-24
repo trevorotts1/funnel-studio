@@ -1678,7 +1678,7 @@ test('MOVEIN: the database gets every revision from 1, a moved stamp for each ca
 });
 
 // A new database: the engine's tables are missing until its store was opened (and, with `stale`, still unseen then).
-function newDatabase(code: string, { stale = false, engineDown = false } = {}) {
+function newDatabase(code: string, { stale = false, engineDown = false, seenAfterMs = 0 } = {}) {
   let tables = false;
   const opened: string[] = [];
   const company: Record<string, unknown> = { campaigns_moved_at: null, campaigns_move_digest: null };
@@ -1698,7 +1698,8 @@ function newDatabase(code: string, { stale = false, engineDown = false } = {}) {
   const store = new SupabaseDoorStore({ from, schema: () => ({ from }) } as unknown as SupabaseClient, async (companyId) => {
     opened.push(companyId);
     if (engineDown) throw new Error('no engine');
-    tables = !stale;
+    if (seenAfterMs) setTimeout(() => (tables = true), seenAfterMs);
+    else tables = !stale;
   });
   return { h: makeHarness({ store }), store, opened, company, stored };
 }
@@ -1726,6 +1727,10 @@ test('MOVEIN: the first company of a new database moves in: the engine makes its
   const direct = newDatabase('PGRST205');
   await direct.store.importCampaigns(COMPANY_A, file, iso(T0));
   assert.deepEqual([direct.opened.length, direct.stored.length], [1, 2]);
+  // Supabase sees the new tables a moment later: the first try still goes through.
+  const slow = newDatabase('PGRST205', { seenAfterMs: 400 });
+  assert.equal((await callA(slow.h, MOVE_CHECK)).res.status, 200);
+  assert.equal(slow.opened.length, 1);
 });
 
 test('MOVEIN: tables that are still missing are said in plain words, and nobody is marked as moved', async () => {

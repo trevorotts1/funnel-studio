@@ -594,9 +594,13 @@ export class SupabaseDoorStore implements DoorStore {
     } catch {
       throw new RecordsNotReady(ENGINE_NOT_ANSWERING_WORDS);
     }
-    const second = await read();
-    if (isMissingTable(second.error)) throw new RecordsNotReady(RECORDS_NOT_READY_WORDS);
-    return second;
+    // Supabase's data interface sees new tables a moment after they are made, so it is asked for up to three seconds.
+    for (let tries = 0; ; tries += 1) {
+      const again = await read();
+      if (!isMissingTable(again.error)) return again;
+      if (tries === 10) throw new RecordsNotReady(RECORDS_NOT_READY_WORDS);
+      await new Promise((done) => setTimeout(done, 300));
+    }
   }
 
   async getChat(companyId: string, chatId: string): Promise<DoorChat | null> {
