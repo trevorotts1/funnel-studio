@@ -160,9 +160,10 @@ export type LookReceipt = z.infer<typeof lookReceiptSchema>;
 // The engine's stored look receipt, as the page card shows it.
 export function lookOf(value: unknown): LookReceipt | null {
   if (value === null || typeof value !== 'object') return null;
-  const { status, round, failing_lines } = value as Record<string, unknown>;
+  const { status, round, failing_lines, automatic_fails } = value as Record<string, unknown>;
   if (typeof status !== 'string') return null;
-  const look_lines = (Array.isArray(failing_lines) ? failing_lines : [])
+  const look_lines = [failing_lines, automatic_fails]
+    .flatMap((list): unknown[] => (Array.isArray(list) ? list : []))
     .filter((line): line is string => typeof line === 'string')
     .map((line) => oneLine(line).slice(0, 300))
     .filter((line) => line.length > 0);

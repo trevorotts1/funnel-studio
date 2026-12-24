@@ -37,7 +37,7 @@ import {
   type FilesDeps,
   type PreviewDeps,
 } from '../../src/lib/files';
-import { SupabaseEngineFiles, type EngineFiles } from '../../src/lib/engine-files';
+import { SupabaseEngineFiles, engineFileKey, type EngineFiles } from '../../src/lib/engine-files';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -746,6 +746,16 @@ function engineHarness() {
     h.preview(new Request(previewUrl(campaign, name, revision) + part, { headers: token ? sessionHeaders(token) : {} }));
   return { RUN, PAGE, QUIZ, picture, page };
 }
+
+test('SEEIT: an engine file name gives a place inside its own company and run folder, or none', () => {
+  const run = 'run:demo_1';
+  const folder = `runs/${COMPANY_A}/run+demo_1`;
+  assert.equal(engineFileKey(COMPANY_A, run, `${folder}/solo/A/r3.html`), `companies/${COMPANY_A}/runs/${run}/solo/A/r3.html`);
+  assert.equal(engineFileKey(COMPANY_A, run, `${folder}/../../../${COMPANY_B}/runs/run_b/r1.html`), null, 'a path that climbs out');
+  assert.equal(engineFileKey(COMPANY_A, run, `runs/${COMPANY_B}/run_b/r1.png`), null, 'another company\'s file');
+  assert.equal(engineFileKey(COMPANY_A, run, `${folder}/..\\..\\r1.html`), null, 'a backslash');
+  assert.equal(engineFileKey(COMPANY_A, 'run_1:..', `runs/${COMPANY_A}/run_1+../r1.html`), null, 'a run id that climbs');
+});
 
 test('SEEIT: the engine\'s page pictures open for their own company only, and never outside its run folder', async () => {
   const { PAGE, picture } = engineHarness();
