@@ -322,7 +322,7 @@ test('the box doors: chats, turns, owner links, waiting questions and moved camp
   assert.equal((await store.appendTurn({ ...turn, turn_id: randomUUID() })).created, false);
   await store.linkChatRun(who.companyId, chat.chat_id, 'run-1');
   assert.deepEqual(await store.listChatRunIds(who.companyId, chat.chat_id), ['run-1']);
-  await job(who, 'turn', { chat_id: chat.chat_id, state: 'waiting', waiting_on: 'owner', payload: { question_id: 'q1', choices: ['Yes', 'No'] } });
+  await job(who, 'turn', { chat_id: chat.chat_id, state: 'waiting', waiting_on: 'owner', payload: { waiting_question: { question_id: 'q1', choices: ['Yes', 'No'] } } });
   assert.deepEqual(await store.getWaitingQuestion(who.companyId, chat.chat_id), { question_id: 'q1', choices: ['Yes', 'No'] });
   const link = { link_id: randomUUID(), company_id: who.companyId, box_id: randomUUID(), link_hash: hash('link'), created_at: iso(), expires_at: iso(Date.now() + 60_000), used_at: null };
   assert.equal((await store.insertOwnerLink(link)).created, true);
