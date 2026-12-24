@@ -51,67 +51,11 @@ const quizMap = mapSchema.parse(
   JSON.parse(readFileSync(join(webRoot, 'tests/fixtures/map.json'), 'utf8')),
 ) as MapPayload;
 
-// F70's own outputs for the same seeds its tests use (tests/F70/test_map.py):
-// a two-question quiz, a five-step page set and a campaign with form.
-const f70QuizMap: MapPayload = {
-  target: { target_kind: 'quiz', target_id: 'run-a:quiz' },
-  boxes: [
-    { box_id: 'box_q1', box_number: 1, box_name: 'Which sounds most like you?', picture_ref: null, state: 'ready' },
-    { box_id: 'box_q2', box_number: 2, box_name: 'How soon do you want to start?', picture_ref: null, state: 'ready' },
-    { box_id: 'box_audience_solo', box_number: 3, box_name: 'Audience page: Solo founders', picture_ref: null, state: 'ready' },
-    { box_id: 'box_audience_creators', box_number: 4, box_name: 'Audience page: Creators', picture_ref: 'media_creators_page', state: 'ready' },
-    { box_id: 'box_default', box_number: 5, box_name: 'Default page', picture_ref: null, state: 'ready' },
-  ],
-  connections: [
-    { from_box_id: 'box_q1', to_box_id: 'box_q2', label: 'Answer: I work alone' },
-    { from_box_id: 'box_q1', to_box_id: 'box_q2', label: 'Answer: I make videos' },
-    { from_box_id: 'box_q2', to_box_id: 'box_audience_creators', label: 'Answer: This week' },
-    { from_box_id: 'box_q2', to_box_id: 'box_audience_solo', label: 'Answer: When I am ready' },
-    { from_box_id: 'box_q2', to_box_id: 'box_default', label: 'Skipped: optional question' },
-    { from_box_id: 'box_q2', to_box_id: 'box_default', label: 'Tie or no answer: the default page' },
-  ],
-};
-
-const f70PageSetMap: MapPayload = {
-  target: { target_kind: 'page_set', target_id: 'run-a:class' },
-  boxes: [
-    { box_id: 'box_main', box_number: 1, box_name: 'main', picture_ref: 'runs_run_a_class_main_r1_390.png', state: 'passed' },
-    { box_id: 'box_checkout', box_number: 2, box_name: 'checkout', picture_ref: null, state: 'passed' },
-    { box_id: 'box_upsell', box_number: 3, box_name: 'upsell', picture_ref: null, state: 'passed' },
-    { box_id: 'box_downsell', box_number: 4, box_name: 'downsell', picture_ref: null, state: 'passed' },
-    { box_id: 'box_thank_you', box_number: 5, box_name: 'thank_you', picture_ref: null, state: 'passed' },
-  ],
-  connections: [
-    { from_box_id: 'box_main', to_box_id: 'box_checkout', label: 'Always' },
-    { from_box_id: 'box_checkout', to_box_id: 'box_upsell', label: 'Always' },
-    { from_box_id: 'box_upsell', to_box_id: 'box_thank_you', label: 'Accept' },
-    { from_box_id: 'box_upsell', to_box_id: 'box_downsell', label: 'Decline' },
-    { from_box_id: 'box_downsell', to_box_id: 'box_thank_you', label: 'Always' },
-  ],
-};
-
-const f70CampaignMap: MapPayload = {
-  target: { target_kind: 'campaign', target_id: 'run-a' },
-  boxes: [
-    { box_id: 'box_ad', box_number: 1, box_name: 'Ad', picture_ref: null, state: 'draft' },
-    { box_id: 'box_main', box_number: 2, box_name: 'main', picture_ref: null, state: 'draft' },
-    { box_id: 'box_solo_a', box_number: 3, box_name: 'Solo founders (Version A)', picture_ref: 'media_solo_a', state: 'draft' },
-    { box_id: 'box_solo_b', box_number: 4, box_name: 'Solo founders (Version B)', picture_ref: null, state: 'draft' },
-    { box_id: 'box_creators_a', box_number: 5, box_name: 'Creators (Version A)', picture_ref: 'media_creators_a', state: 'draft' },
-    { box_id: 'box_creators_b', box_number: 6, box_name: 'Creators (Version B)', picture_ref: null, state: 'draft' },
-    { box_id: 'box_form', box_number: 7, box_name: 'Form', picture_ref: null, state: 'draft' },
-  ],
-  connections: [
-    { from_box_id: 'box_ad', to_box_id: 'box_main', label: 'Always' },
-    { from_box_id: 'box_main', to_box_id: 'box_solo_a', label: 'aud=solo' },
-    { from_box_id: 'box_solo_a', to_box_id: 'box_solo_b', label: 'Version B' },
-    { from_box_id: 'box_main', to_box_id: 'box_creators_a', label: 'aud=creators' },
-    { from_box_id: 'box_creators_a', to_box_id: 'box_creators_b', label: 'Version B' },
-    { from_box_id: 'box_main', to_box_id: 'box_form', label: 'Always' },
-    { from_box_id: 'box_solo_a', to_box_id: 'box_form', label: 'Always' },
-    { from_box_id: 'box_creators_a', to_box_id: 'box_form', label: 'Always' },
-  ],
-};
+// Recorded from the engine: a quiz with an added question, a page set and a campaign.
+const engineAnswers = JSON.parse(readFileSync(join(webRoot, 'tests/fixtures/engine/quiz.json'), 'utf8'));
+const f70QuizMap = mapSchema.parse(engineAnswers.after_add.map) as MapPayload;
+const f70PageSetMap = mapSchema.parse(engineAnswers.page_set_map) as MapPayload;
+const f70CampaignMap = mapSchema.parse(engineAnswers.campaign_map) as MapPayload;
 
 function render(props: MapViewProps): string {
   return renderToStaticMarkup(createElement(MapView, props));
@@ -233,17 +177,15 @@ test('F85-A1: boxes and connections equal F70 map for quiz, page set and campaig
   assert.ok(anchorFor(quizHtml, 'box_end').includes('No picture'));
   assert.ok(anchorFor(quizHtml, 'box_end').includes('Audience page: solo owners'));
 
-  // The page set's Decline and Accept branches keep F70's words.
+  // The page set's accept and decline branches keep F70's words.
   const setHtml = renderMap(f70PageSetMap);
-  assert.ok(setHtml.includes('>Accept</span>'));
-  assert.ok(setHtml.includes('>Decline</span>'));
+  assert.ok(setHtml.includes('>Answer: accept</span>'));
+  assert.ok(setHtml.includes('>Answer: decline</span>'));
 
-  // The campaign's rule labels and version boxes keep F70's words.
+  // The campaign's rule labels and page boxes keep F70's words.
   const campaignHtml = renderMap(f70CampaignMap);
-  assert.ok(campaignHtml.includes('>aud=solo</span>'));
-  assert.ok(campaignHtml.includes('>aud=creators</span>'));
-  assert.ok(campaignHtml.includes('>Solo founders (Version A)<'));
-  assert.ok(campaignHtml.includes('>Solo founders (Version B)<'));
+  assert.ok(campaignHtml.includes('>Rule: tag solo; ad group adset-solo</span>'));
+  assert.ok(campaignHtml.includes('>Audience page: Solo founders (versions A revision 1, B revision 1)<'));
 
   // A connection to a box outside the map is refused by F64's shape; the map
   // shows an error and invents no line.
@@ -275,55 +217,45 @@ test('F85-A1: boxes and connections equal F70 map for quiz, page set and campaig
 // ---------------------------------------------------------------------------
 
 test('F85-A2: opening a box leads to that step or page for quiz, campaign and page set', () => {
-  // Quiz: a step box opens the quiz view at that step; audience and default
-  // boxes open the quiz view itself.
-  assert.equal(boxHref(quizMap.target, boxOf(quizMap, 'box_step_1')), '/q/quiz_demo_1?step=box_step_1');
-  assert.equal(boxHref(quizMap.target, boxOf(quizMap, 'box_step_2')), '/q/quiz_demo_1?step=box_step_2');
-  assert.equal(boxHref(quizMap.target, boxOf(quizMap, 'box_end')), '/q/quiz_demo_1?step=box_end');
-  assert.equal(boxHref(f70QuizMap.target, boxOf(f70QuizMap, 'box_q1')), '/q/run-a%3Aquiz?step=box_q1');
-  assert.equal(boxHref(f70QuizMap.target, boxOf(f70QuizMap, 'box_audience_solo')), '/q/run-a%3Aquiz');
-  assert.equal(boxHref(f70QuizMap.target, boxOf(f70QuizMap, 'box_default')), '/q/run-a%3Aquiz');
+  const hrefs = (map: MapPayload, options = {}) => map.boxes.map((box) => [box.box_id, boxHref(map.target, box, options)]);
 
-  // Campaign: each page box opens that page in the editor; versions open the
-  // audience page; the ad box opens Ads; form and thank-you open their pages.
-  const campaignTarget = f70CampaignMap.target;
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_ad')), '/ads?campaign=run-a');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_main')), '/p/run-a/main');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_solo_a')), '/p/run-a/solo');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_solo_b')), '/p/run-a/solo');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_creators_a')), '/p/run-a/creators');
-  assert.equal(boxHref(campaignTarget, boxOf(f70CampaignMap, 'box_form')), '/p/run-a/form');
-  assert.equal(
-    boxHref(campaignTarget, {
-      box_id: 'box_thank_you',
-      box_number: 8,
-      box_name: 'Thank you',
-      picture_ref: null,
-      state: 'draft',
-    }),
-    '/p/run-a/thank_you',
-  );
+  // Quiz: a step box opens the quiz view at that step; an audience or default box opens its page.
+  assert.deepEqual(hrefs(f70QuizMap), [
+    ['step:q1', '/q/run-a%3Aquiz?step=q1'],
+    ['step:q4', '/q/run-a%3Aquiz?step=q4'],
+    ['step:q2', '/q/run-a%3Aquiz?step=q2'],
+    ['step:q3', '/q/run-a%3Aquiz?step=q3'],
+    ['audience:solo', '/p/run-a/run-a%3Asolo%3AA'],
+    ['audience:creators', '/p/run-a/run-a%3Acreators%3AA'],
+    ['default:main', '/p/run-a/run-a%3Amain%3AA'],
+  ]);
+  const hyphened = { ...boxOf(f70QuizMap, 'audience:solo'), box_id: 'audience:solo-owners' };
+  assert.equal(boxHref(f70QuizMap.target, hyphened), '/p/run-a/run-a%3Asolo_owners%3AA');
 
-  // Page set: with the campaign known (target id run-a:class, or campaign_id
-  // from the host) each box opens its page; without it, the Pages list names it.
-  assert.equal(boxHref(f70PageSetMap.target, boxOf(f70PageSetMap, 'box_main')), '/p/run-a/main');
-  assert.equal(boxHref(f70PageSetMap.target, boxOf(f70PageSetMap, 'box_checkout')), '/p/run-a/checkout');
+  // Campaign and page set: a stored picture names the page and revision it was taken of.
+  assert.deepEqual(hrefs(f70CampaignMap), [
+    ['ad:creative-1', '/ads?campaign=run-a'],
+    ['page:main', '/p/run-a/run-a%3Amain%3AA?revision=1'],
+    ['page:solo', '/p/run-a/run-a%3Asolo%3AA?revision=1'],
+    ['page:creators', '/p/run-a/run-a%3Acreators%3AA'],
+    ['form:solo', '/p/run-a/run-a%3Asolo%3AA'],
+    ['form:creators', '/p/run-a/run-a%3Acreators%3AA'],
+    ['thanks:ty-1', '/p/run-a/run-a%3Aty-1%3AA?revision=1'],
+  ]);
+  assert.deepEqual(hrefs(f70PageSetMap).slice(0, 3), [
+    ['page:class-main', '/p/run-a/run-a%3Aclass-main%3AA?revision=1'],
+    ['page:class-checkout', '/p/run-a/run-a%3Aclass-checkout%3AA?revision=1'],
+    ['page:class-upsell', '/p/run-a/run-a%3Aclass-upsell%3AA'],
+  ]);
   const bareSet = { target_kind: 'page_set' as const, target_id: 'class' };
-  assert.equal(boxHref(bareSet, boxOf(f70PageSetMap, 'box_checkout'), { campaign_id: 'run-a' }), '/p/run-a/checkout');
-  assert.equal(boxHref(bareSet, boxOf(f70PageSetMap, 'box_checkout')), '/pages?set=class&page=checkout');
+  const upsell = boxOf(f70PageSetMap, 'page:class-upsell');
+  assert.equal(boxHref(bareSet, upsell, { campaign_id: 'run-a' }), '/p/run-a/run-a%3Aclass-upsell%3AA');
+  assert.equal(boxHref(bareSet, upsell), '/pages?set=class&page=class-upsell');
 
   // The rendered boxes are real links with those addresses, in the canvas and
   // in the plain list; the host may override or handle the press.
-  const quizHtml = renderMap(quizMap);
-  assert.ok(anchorFor(quizHtml, 'box_step_1').includes('href="/q/quiz_demo_1?step=box_step_1"'));
-  assert.ok(quizHtml.includes('data-list-box-id="box_step_1"'));
-  assert.equal((quizHtml.match(/href="\/q\/quiz_demo_1\?step=box_step_1"/g) ?? []).length, 2, 'canvas and list both open the step');
-  const campaignHtml = renderMap(f70CampaignMap);
-  assert.ok(anchorFor(campaignHtml, 'box_main').includes('href="/p/run-a/main"'));
-  assert.ok(anchorFor(campaignHtml, 'box_solo_a').includes('href="/p/run-a/solo"'));
-  assert.ok(anchorFor(campaignHtml, 'box_form').includes('href="/p/run-a/form"'));
-  const setHtml = renderMap(f70PageSetMap, { campaign_id: 'run-other' });
-  assert.ok(anchorFor(setHtml, 'box_checkout').includes('href="/p/run-other/checkout"'));
+  const quizHtml = renderMap(f70QuizMap);
+  assert.equal((quizHtml.match(/href="\/q\/run-a%3Aquiz\?step=q1"/g) ?? []).length, 2, 'canvas and list both open the step');
   const customHtml = renderMap(quizMap, { open_href: (box) => `/custom/${box.box_id}` });
   assert.ok(anchorFor(customHtml, 'box_step_1').includes('href="/custom/box_step_1"'));
   assert.ok(customHtml.includes('href="/custom/box_step_2"'));

@@ -8,14 +8,16 @@
 // invents words: only stored fields are read.
 
 import { mapSchema, quizStepsSchema } from '../../../lib/contract/cards';
-import { ID_PATTERN, mediaRefSchema } from '../../../lib/contract/common';
-import type { QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
+import { ID_PATTERN, TIME_PATTERN, mediaRefSchema } from '../../../lib/contract/common';
+import { answerKey, placeholderLines } from '../../../lib/quiz';
+import type { QuizAnswers, QuizDraftInfo, QuizHistoryEntry, QuizMap, QuizSteps } from '../../../lib/quiz';
 import { ENGINE_SCHEMA } from '../../../lib/engine-store';
 
 export type StoredQuizData = {
   quiz_id: string;
   initial_steps: QuizSteps | null;
   initial_map: QuizMap | null;
+  initial_answers: QuizAnswers | null;
   previews: Record<string, string> | null;
   initial_draft: QuizDraftInfo;
   initial_history: QuizHistoryEntry[];
@@ -334,6 +336,48 @@ export function quizMapFromDraft(body: unknown, quizId: string): QuizMap | null 
   return parsed.success ? parsed.data : null;
 }
 
+// F63's stored answer paths, so Preview ends where the quiz itself would.
+export function quizAnswersFromDraft(body: unknown, quizId: string, revision: number): QuizAnswers | null {
+  const map = quizMapFromDraft(body, quizId);
+  if (!map || !isRecord(body) || !Array.isArray(body.answer_paths)) return null;
+  const rows = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
+  const questions = rows(body.questions).map((question) => {
+    const choices: QuizAnswers['questions'][number] = rows(question.options).flatMap((option) =>
+      typeof option.id === 'string' ? [{ answer: option.id, label: oneLine(option.label, 280) || option.id }] : [],
+    );
+    if (question.required === false) choices.push({ answer: null, label: oneLine(body.skip_label, 280) || 'Skip this question' });
+    return choices;
+  });
+  const endBoxes = map.boxes.slice(questions.length);
+  const boxOf = new Map<unknown, string>();
+  rows(body.audiences).forEach((audience, index) => boxOf.set(audience.tag, endBoxes[index].box_id));
+  if (isRecord(body.default)) boxOf.set(body.default_key ?? 'default', endBoxes[endBoxes.length - 1].box_id);
+  const ends: Record<string, string> = {};
+  for (const row of rows(body.answer_paths)) {
+    const end = boxOf.get(row.result);
+    if (end && Array.isArray(row.answers)) ends[answerKey(row.answers as Array<string | null>)] = end;
+  }
+  return { revision, map, questions, ends };
+}
+
+const HISTORY_MAKERS: readonly unknown[] = ['owner_app', 'owner_chat', 'agent'];
+
+// F72's page_history notes name the quiz page's revision; every change moves the draft and its page one step each.
+export function quizHistoryFromNotes(rows: readonly unknown[], record: { body: unknown; revision: number }, companyId?: string): QuizHistoryEntry[] {
+  const page = isRecord(record.body) && isRecord(record.body.page_revision) ? record.body.page_revision : null;
+  if (!page || typeof page.record_id !== 'string' || typeof page.revision !== 'number') return [];
+  const ahead = page.revision - record.revision;
+  return rows.flatMap((row) => {
+    const note = parseStoredRecordRow(row, companyId);
+    if (!note?.recordId?.startsWith(`${page.record_id}:r`)) return [];
+    const { at, by, description } = note.body;
+    const revision = Number(note.body.revision) - ahead;
+    if (!Number.isInteger(revision) || revision < 1 || revision > record.revision) return [];
+    if (typeof at !== 'string' || !TIME_PATTERN.test(at) || !HISTORY_MAKERS.includes(by)) return [];
+    return [{ revision, at, by: by as QuizHistoryEntry['by'], description: oneLine(description) }];
+  });
+}
+
 export function previewsFromDraft(body: unknown): Record<string, string> | null {
   if (!isRecord(body)) return null;
   const raw = body.previews ?? body.html_previews;
@@ -360,22 +404,7 @@ export function previewsFromDraft(body: unknown): Record<string, string> | null 
 
 export function draftFromDraft(body: unknown): QuizDraftInfo {
   if (!isRecord(body)) return {};
-  const placeholders: string[] = [];
-  if (Array.isArray(body.placeholder_words)) {
-    for (const entry of body.placeholder_words) {
-      if (typeof entry === 'string') {
-        const line = oneLine(entry);
-        if (line) placeholders.push(line);
-      } else if (isRecord(entry)) {
-        const field = oneLine(entry.field);
-        const words = oneLine(entry.words);
-        const line = field
-          ? `${field} still carries placeholder words marked "to be written".`
-          : words || 'A placeholder word is marked "to be written".';
-        placeholders.push(line);
-      }
-    }
-  }
+  const placeholders = Array.isArray(body.placeholder_words) ? placeholderLines(body.placeholder_words) : [];
   const blocked = body.publish_blocked === true;
   const offered = body.offered === true && !blocked;
   if (blocked && placeholders.length === 0) {
@@ -391,9 +420,10 @@ export function storedQuizFromRows(input: {
   quizId: string;
   recordRows: readonly unknown[];
   eventRows: readonly unknown[];
+  noteRows?: readonly unknown[];
   companyId?: string;
 }): StoredQuizData | null {
-  const { quizId, recordRows, eventRows, companyId } = input;
+  const { quizId, recordRows, eventRows, noteRows = [], companyId } = input;
   if (!ID_PATTERN.test(quizId)) return null;
 
   let record: ParsedRecord | null = null;
@@ -417,9 +447,10 @@ export function storedQuizFromRows(input: {
     quiz_id: quizId,
     initial_steps: steps,
     initial_map: map,
+    initial_answers: quizAnswersFromDraft(record.body, quizId, record.revision),
     previews: previewsFromDraft(record.body),
     initial_draft: draftFromDraft(record.body),
-    initial_history: [],
+    initial_history: quizHistoryFromNotes(noteRows, record, companyId),
     campaign_run_id: record.runId,
     campaign_href: null,
     convert_and_flow_url: null,
@@ -473,5 +504,15 @@ export async function readStoredQuiz(
     eventRows = [];
   }
 
-  return storedQuizFromRows({ quizId, recordRows, eventRows, companyId });
+  let noteRows: unknown[] = [];
+  try {
+    let query = client.schema(ENGINE_SCHEMA).from('records').select('*').eq('client_id', companyId).eq('kind', 'page_history');
+    if (runId) query = query.eq('run_id', runId);
+    const result = await query.order('seq', { ascending: false }).limit(1000);
+    if (!result.error && Array.isArray(result.data)) noteRows = result.data;
+  } catch {
+    noteRows = [];
+  }
+
+  return storedQuizFromRows({ quizId, recordRows, eventRows, noteRows, companyId });
 }

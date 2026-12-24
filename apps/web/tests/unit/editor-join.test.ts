@@ -4,6 +4,7 @@ import '../setup/safe-assert';
 import { installFakeDom, type FakeElement } from '../setup/fake-dom';
 import { act, createElement, Fragment, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { readFileSync } from 'node:fs';
 
 import { makeCommandHandler } from '../../src/app/api/command/route-factory';
 import { ThreadComposer } from '../../src/app/c/frame-slots';
@@ -11,6 +12,7 @@ import { EditorHost } from '../../src/app/p/[campaign]/[page]/editor-host';
 import { connectFramedRouter } from '../../src/components/frame/open-app';
 import { quizMapFromDraft, quizStepsFromDraft, storedQuizFromRows } from '../../src/app/q/[quiz]/quiz-data';
 import { QuizStepViewHost } from '../../src/app/q/[quiz]/quiz-host';
+import QuizPage from '../../src/app/q/[quiz]/page';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import { SESSION_HEADER } from '../../src/lib/auth/session';
 import type { BlockMap } from '../../src/lib/contract';
@@ -18,7 +20,7 @@ import { BLOCK_TEXT } from '../../src/lib/blocks';
 import { previewHtml } from '../../src/lib/files';
 import { StoredPicture } from '../../src/components/cards/StoredPicture';
 import { setMemorySession } from '../../src/lib/auth/client';
-import { MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
+import { MESSAGE_CHANGE_WORDS, MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
 
 // Fable's job 20: the real /p and /q hosts, mounted, with only fetch standing in.
 
@@ -341,6 +343,44 @@ test('with the engine unreachable the quiz still shows its stored steps', async 
   );
 });
 
+test('the address opens its step, a map box opens its step, and Preview follows a change', async () => {
+  const engine = JSON.parse(readFileSync(new URL('../fixtures/engine/quiz.json', import.meta.url), 'utf8'));
+  const quiz = 'run-a:quiz';
+  const page = await QuizPage({ params: Promise.resolve({ quiz }), searchParams: Promise.resolve({ step: 'q2' }) });
+  assert.equal(page.props.open_step, 'q2');
+
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: quiz, open_step: 'q2', initial_steps: engine.before.steps, initial_map: engine.after_add.map }),
+    (url, command) => {
+      if (url === `/q/${encodeURIComponent(quiz)}/steps`) {
+        const recordRows = [engine.after_add.record];
+        return json({ ok: true, data: storedQuizFromRows({ quizId: quiz, recordRows, eventRows: [], companyId: 'client-a' }) });
+      }
+      if (command?.action === 'quiz.step_pages') return done(command.inputs.revision === 2 ? engine.after_add.steps : engine.before.steps);
+      if (command?.action === 'map.read') return done(engine.after_add.map);
+      if (command?.action === 'quiz.add_step') return json(engine.add);
+      return refused();
+    },
+    async ({ find, press }) => {
+      const openStep = () =>
+        find((entry) => entry.getAttribute('data-step-id') !== null && entry.getAttribute('aria-current') === 'true')?.getAttribute('data-step-id');
+      assert.equal(openStep(), 'q2');
+
+      await press('Map');
+      const box = find((entry) => entry.getAttribute('data-box-id') === 'step:q1');
+      const key = Object.keys(box ?? {}).find((name) => name.startsWith('__reactProps$')) ?? '';
+      await act(async () => (box as unknown as Record<string, any>)[key].onClick({ button: 0, preventDefault() {} }));
+      assert.equal(openStep(), 'q1');
+
+      await press('New step');
+      assert.equal(openStep(), 'q4');
+      await press('Preview');
+      await press('I work alone');
+      await press('To be written: answer a');
+    },
+  );
+});
+
 test('SEEIT: a new quiz shows its open step once the engine has written the step files', async () => {
   const steps = quizStepsFromDraft({ questions: [{ id: 'q1', question: 'Stored question' }] }, QUIZ, 1);
   assert.ok(steps);
@@ -437,6 +477,35 @@ test('SEEIT: the words editor shows each step\'s stored words, and Preview walks
         'Step 2 of 3: Question made_by_engine',
         'Step 3 of 3: Question q2',
       ]);
+    },
+  );
+});
+
+test('words clicked in the frame of a quiz step are sent once, as the quiz\'s own word change', async () => {
+  const engine = JSON.parse(readFileSync(new URL('../fixtures/engine/quiz.json', import.meta.url), 'utf8'));
+  const quiz = 'run-a:quiz';
+  const steps = engine.after_add.steps;
+  const block = steps.steps[0].block_map.blocks.find((item: { block_id: string }) => item.block_id === 'q1_heading_2');
+  await withScreen(
+    createElement(QuizStepViewHost, { quiz_id: quiz, open_step: 'q1', initial_steps: steps, initial_map: engine.after_add.map }),
+    (_url, command) => {
+      if (command?.action === 'quiz.step_pages') return done(steps);
+      if (command?.action === 'quiz.change_text') return json(engine.word);
+      return refused();
+    },
+    async ({ message, sent }) => {
+      const words = 'Which sounds most like you?';
+      await message({
+        type: MESSAGE_CHANGE_WORDS,
+        channel: selectionChannel(`${quiz}:q1`, 2),
+        block_id: block.block_id,
+        run_start: block.start + 30,
+        run_end: block.start + 30 + words.length,
+        old_words: words,
+        new_words: 'Who are you?',
+      });
+      const inputs = { page: quiz, revision: 2, block_id: 'q1_heading_2', offset: block.start + 30, old_words: words, new_words: 'Who are you?' };
+      assert.deepEqual(sent.filter((command) => command.action.endsWith('change_text')), [{ action: 'quiz.change_text', inputs }]);
     },
   );
 });
