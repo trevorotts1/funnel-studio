@@ -14,7 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { authenticateRequest, jsonResponse } from './auth/http';
+import { jsonResponse, requireSession } from './auth/http';
 import type { SessionVerifier } from './auth/issuer';
 import { normalizeEmail } from './auth/keys';
 import { issuePairingCode } from './auth/pairing';
@@ -1286,10 +1286,8 @@ export function makeWhoLookedRoute(getDeps: () => SupportDeps | null): WhoLooked
         503,
       );
     }
-    const found = await authenticateRequest(request, deps.companyVerifier, { allowCookie: true });
-    if (!found.ok) {
-      return jsonResponse({ ok: false, refusal: found.refusal, message: found.message }, 401);
-    }
+    const found = await requireSession(request, deps.companyVerifier);
+    if (!found.ok) return found.response;
     const claims: SessionClaims = found.claims;
     if (claims.role !== 'owner') {
       return jsonResponse(

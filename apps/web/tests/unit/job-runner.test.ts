@@ -71,6 +71,10 @@ class StandInDatabase {
   async rpc(fn: string, args: Row) {
     this.rpcs.push({ fn, args });
     if (fn === 'app_open_job_login') return { data: this.jobLogin, error: this.jobLogin ? null : this.jobLoginError };
+    if (fn === 'caf_mark_needs_sign_in') {
+      const link = this.tables.caf_connections.find((row) => row.company_id === args.p_company_id);
+      return { data: Object.assign(link ?? {}, { state: 'needs_attention', note: args.p_note }), error: null };
+    }
     const name = args.p_name ?? args.p_secret_name;
     return { data: this.secrets[`${args.p_company_id}|${name}`] ?? null, error: null };
   }
@@ -180,6 +184,7 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
   let clock = NOW.getTime();
   const told: Row[] = [];
   const events = { emit: async (approval: Row) => void told.push(approval) };
+  let exitCode = 0;
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as Row;
     calls.push({ url: String(url), authorization: new Headers(init.headers).get('authorization'), body });
@@ -200,7 +205,7 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
           writeFiles: async (written: Array<{ content: Buffer }>) => void files.push(...written.map((file) => file.content.toString('utf8'))),
           runCommand: async () => {
             clock += 30_000;
-            return { exitCode: 0, stdout: async () => '', stderr: async () => '' };
+            return { exitCode, stdout: async () => '', stderr: async () => '' };
           },
           readFileToBuffer: async () => null,
           stop: async () => void (stopped += 1),
@@ -218,6 +223,7 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
     db, jobs, calls, sandboxes, files, makeRunner, keep, events, told,
     stopped: () => stopped,
     later: (ms: number) => void (clock += ms),
+    sandboxEndsWith: (code: number) => void (exitCode = code),
     now: () => new Date(clock),
   };
 }
@@ -289,6 +295,33 @@ test('a queued turn goes to the engine once with its chat, its model and its key
 
   const stored = JSON.stringify(await h.jobs.listJobs());
   for (const secret of [MODEL_KEY, OTHER_KEY, ENGINE_SECRET]) assert.ok(!stored.includes(secret), 'no secret in a job row');
+});
+
+test("the company's Memory notes and the asker's own go with the turn as background, and the message is untouched", async () => {
+  const h = harness(() => ({ state: 'done' }));
+  const note = (company_id: string, scope: string, author_id: string, text: string) => ({ company_id, scope, author_id, text });
+  h.db.tables.notes = [
+    note(A, 'company', B, 'We close on Mondays.\nNever call before ten.'),
+    note(A, 'me', OWNER, 'Keep answers short.'),
+    note(A, 'me', B, "Another owner's private note."),
+    note(A, 'company', OWNER, 'x'.repeat(500)),
+    note(B, 'company', OWNER, "Another company's note."),
+  ];
+  const client = h.db as unknown as SupabaseClient;
+  const deps = { ...createSessionThreadDeps({ url: 'x', publicKey: 'x', token: 'x', client, engineClient: client, now: h.now }), jobs: h.jobs };
+  await sendOwnerMessage(deps, { companyId: A, userId: OWNER, role: 'owner' }, {
+    chat_id: CHAT, text: 'Make it warmer.', request_key: 'with_notes',
+  } as Parameters<typeof sendOwnerMessage>[2]);
+  await h.keep(false);
+  assert.equal(h.calls.at(-1)?.body.owner_message, 'Make it warmer.');
+  assert.deepEqual(h.calls.at(-1)?.body.notes, ['Keep answers short.', 'We close on Mondays. Never call before ten.', 'x'.repeat(500)]);
+
+  // A message that does not say who sent it gets nobody's private notes while two people have some.
+  await queueTurn(h.jobs);
+  await h.keep(false);
+  assert.deepEqual(h.calls.at(-1)?.body.notes, [
+    'The page the owner has open: page_1', 'We close on Mondays. Never call before ten.', 'x'.repeat(500),
+  ]);
 });
 
 const APPROVAL = {
@@ -709,6 +742,20 @@ test('an approved action is carried out on the stored campaign and account', asy
   assert.deepEqual(command.principal, { kind: 'owner', id: OWNER });
 });
 
+test('a yes the engine leaves to the agent is no failed job, and any other refusal still is', async () => {
+  for (const [recovery_action, state] of [['Ask the agent to do it with this yes.', 'done'], ['Put right what is named here.', 'failed']]) {
+    const h = harness((body) =>
+      body.op === 'records'
+        ? { records: body.kinds[0] === 'campaign' ? [{ client_id: A, run_id: RUN, revision: 7, workspace_id: 'ws_1', location_id: 'loc_1' }] : [] }
+        : { state: 'refused', failure_code: 'missing_prerequisite', message: 'The yes does not say: page_key.', recovery_action });
+    const payload = { action: 'approval.run', approval_id: 'approval_1', decided_by: OWNER };
+    const job = await queue(h.jobs, 'light', 'approval_action:approval_1', payload, { run_id: RUN });
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, state);
+    assert.equal((await h.jobs.getJob(job.job_id))?.reason, 'The yes does not say: page_key.');
+  }
+});
+
 test('a heavy job starts one sandbox, saved copies off, with only its own secrets and a short address list', async () => {
   const h = harness(() => ({}));
   const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3', '-m', 'ufa.campaign.commands.run'] }, { run_id: RUN });
@@ -725,6 +772,10 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.ok(!('*' in allow));
   assert.ok('project.supabase.example.test' in allow);
   assert.deepEqual(allow['models.example.test'], [{ transform: [{ headers: { authorization: `Bearer ${MODEL_KEY}` } }] }]);
+  const look = JSON.parse(String(params.env?.UFA_LOOK_CONNECTION));
+  assert.deepEqual(Object.keys(look), ['kind', 'address', 'model'], 'the look can ask the chosen model');
+  assert.equal(look.address, 'https://models.example.test/v1');
+  assert.match(look.model, /^model-of-/);
   const env = JSON.stringify(params.env);
   for (const value of ['planted-location', 'planted-private-token', 'planted-signin-token']) assert.ok(env.includes(value));
   for (const value of [MODEL_KEY, ENGINE_SECRET, 'planted-server-key', SIGNING_SECRET, 'planted-db-password']) assert.ok(!env.includes(value));
@@ -881,6 +932,26 @@ test('a heavy job with no Convert & Flow link waits for the sign-in, and starts 
   await h.keep(false);
   assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
   assert.equal(h.sandboxes.length, 1);
+});
+
+test('F104-A5: a dead sign-in token flips the link, the job waits and no keeper starts it again until the owner signs in', async () => {
+  const h = harness(() => ({}));
+  const link = h.db.tables.caf_connections[0];
+  h.db.tables.caf_connections.push({ ...link, company_id: B });
+  const job = await queue(h.jobs, 'heavy', 'heavy_1', { command: ['python3'] }, { run_id: RUN });
+  h.sandboxEndsWith(77);
+  for (let keeper = 0; keeper < 3; keeper += 1) await h.keep(false);
+  const waited = await h.jobs.getJob(job.job_id);
+  assert.deepEqual([waited?.state, waited?.waiting_on, waited?.reason, waited?.attempts], ['waiting', 'sign-in', 'needs you to sign in again', 1]);
+  assert.equal(h.sandboxes.length, 1);
+  assert.deepEqual(h.db.tables.caf_connections.map((row) => row.state), ['needs_attention', 'linked'], 'this company only');
+
+  Object.assign(link, { state: 'linked', note: null });
+  h.sandboxEndsWith(3); // the engine's own "refused" says nothing about the sign-in
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(job.job_id))?.state, 'failed');
+  assert.equal(h.sandboxes.length, 2);
+  assert.equal(link.state, 'linked');
 });
 
 test('a job that would start too late in a keeper call is left for the next one', async () => {

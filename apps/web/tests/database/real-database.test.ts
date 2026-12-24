@@ -24,7 +24,7 @@ import { makeSupabaseScreenPrefsStore } from '../../src/components/more/server';
 import { makeSupabaseEventsStore } from '../../src/components/steps/events-server';
 import { SupabaseApprovalsStore, SupabaseApprovalTurnStates, SupabasePublishRecordSource } from '../../src/lib/approvals';
 import { SupabaseAuthStore, SupabaseSessionVerifier } from '../../src/lib/auth/supabase-store';
-import { SupabaseCafLinkStore } from '../../src/lib/caf-link';
+import { CAF_NOT_LINKED_LINE, CAF_SECRET_NAMES, SupabaseCafLinkStore } from '../../src/lib/caf-link';
 import { makeSupabaseChangesStore } from '../../src/lib/changes';
 import { engineChangesFeed } from '../../src/lib/changes-feed';
 import { SupabaseDoorStore } from '../../src/lib/doors';
@@ -264,6 +264,9 @@ test('chats, dashboards, notes, preferences, files and lists as the signed-in pe
   const picture = { file_id: randomUUID(), company_id: who.companyId, storage_path: `${who.companyId}/a.png`, file_name: 'a.png', mime_type: 'image/png', bytes: 3, kind: 'upload' as const, created_by: who.userId, created_at: iso() };
   await files.insertFile(picture);
   assert.equal((await files.getFile(who.companyId, picture.file_id))?.bytes, 3);
+  const known = await makeSupabaseLibraryStore(server, who).addFile(picture.file_id); // as the wired route does it
+  assert.deepEqual([known.file_id, known.file_name, known.bytes], [picture.file_id, 'a.png', 3]);
+  assert.deepEqual((await library.listFiles()).map((row) => row.file_id), [picture.file_id]);
 
   // Another company, and a support session, change nothing here.
   const other = await company();
@@ -378,6 +381,31 @@ test('Convert & Flow: a running job is handed each value, and every read is on t
   const { data } = await person(who).from('secret_reads').select('job_id, reader, secret_name').order('read_at');
   assert.deepEqual(data?.map((read) => read.secret_name), ['caf_location_id', 'caf_private_token', 'caf_signin_token']);
   assert.ok(data?.every((read) => read.job_id === job_id && read.reader === 'job_runner'));
+});
+
+test('F104-A1 and A4: the three values are in the Vault alone, and an unlink takes out all of that company and nothing of another', async () => {
+  const [who, other] = [await company(), await company()];
+  const store = new SupabaseCafLinkStore(server);
+  const planted = `planted${randomBytes(8).toString('hex')}`;
+  const values = { location_id: `${planted}a`, private_token: `${planted}b`, signin_token: `${planted}c` };
+  await store.storeValues(other.companyId, VALUES);
+  await store.storeValues(who.companyId, values);
+  const { job_id } = await job(who, 'heavy');
+  await claim(who, job_id);
+  for (const name of CAF_SECRET_NAMES) await store.handOverSecret(who.companyId, name, job_id, 'keeper');
+  await store.recordWork(who.companyId, `${planted}d`);
+  const holding = () => sql(`with tables as materialized (
+      select format('%I.%I', schemaname, tablename) name from pg_tables where schemaname not in ('pg_catalog', 'information_schema'))
+    select string_agg(name, ',') from tables where query_to_xml('select * from ' || name, true, true, '')::text like '%${planted}%'`);
+  const kept = (id: string) => sql(`select count(*) from vault.secrets where name like '%${id}%'`);
+  assert.equal(holding(), 'vault.secrets');
+  assert.equal(kept(who.companyId), '3');
+
+  await store.unlink(who.companyId);
+  assert.equal(holding(), '');
+  assert.deepEqual([kept(who.companyId), kept(other.companyId)], ['0', '3']);
+  const after = await new SupabaseJobStore({ client: server }).getJob(job_id, who.companyId);
+  assert.deepEqual([after?.state, after?.waiting_on, after?.reason], ['waiting', 'sign-in', CAF_NOT_LINKED_LINE]);
 });
 
 test('Convert & Flow: a dead sign-in and an unlink hold for a company with several page jobs', async () => {
