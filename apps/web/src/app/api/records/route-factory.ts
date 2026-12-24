@@ -14,6 +14,7 @@ import { readSessionCookieToken, readSessionHeader } from '../../../lib/auth/ses
 import { VERSION_RECORD_KINDS, editorPictures, pageVersionParts, pageVersionRecords } from '../../../lib/editor-records';
 import { readEngineRecords } from '../../../lib/engine-records';
 import { isListKind, type ListKind } from '../../../lib/lists';
+import { STORED_PAGE_KINDS, storedPage } from '../../../lib/stored-page';
 import { validateSession, type StoreSession } from '../../../lib/store';
 
 // The engine's own record kinds behind each Funnels list.
@@ -60,6 +61,9 @@ export function makeRecordsHandler(getVerifier: () => SessionVerifier | null, ge
         return jsonResponse({ ok: true, pictures: editorPictures(await readEngineRecords(session, ['media_upload'])) });
       }
       const page = query.get('page') ?? '';
+      if (kind === 'page') {
+        return jsonResponse({ ok: true, page: storedPage(await readEngineRecords(session, STORED_PAGE_KINDS), page) });
+      }
       if (kind === 'versions' && pageVersionParts(page)) {
         const stored = await readEngineRecords(session, VERSION_RECORD_KINDS);
         return jsonResponse({ ok: true, ...pageVersionRecords(stored, page) });

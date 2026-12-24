@@ -23,6 +23,7 @@ import {
   EDITOR_MODES,
   MODE_LABELS,
   OPEN_IN_CONVERT_AND_FLOW_LABEL,
+  OPEN_WEB_ADDRESS_LABEL,
   OPENING_PAGE_LABEL,
   PAGE_LOAD_FAILED_TITLE,
   PREVIEW_SANDBOX,
@@ -70,6 +71,8 @@ export type EditorSelectionSlotProps = {
   page_ref: string;
   revision: number;
   block_map: BlockMap;
+  html?: string;
+  brand_colours?: readonly string[];
   run_command?: EditorFrameRunCommand;
   on_revision?: (revision: number) => void;
   on_select_block?: (block_id: string | null) => void;
@@ -120,6 +123,7 @@ export type EditorFrameProps = {
   approval?: Approval | null;
   publish_request?: ApprovalRequest | null;
   is_draft?: boolean;
+  brand_colours?: readonly string[];
   run_command?: EditorFrameRunCommand;
   on_revision?: (revision: number) => void;
   // The last change's answer from the engine, for the saved mark.
@@ -259,7 +263,8 @@ function NotProductPage({
   chatId?: string | null;
 }) {
   const picture = safePictureSrc(pageInfo.picture_src);
-  const target = safeHttpsUrl(pageInfo.convert_and_flow_url ?? pageInfo.address);
+  const convertAndFlow = safeHttpsUrl(pageInfo.convert_and_flow_url);
+  const target = convertAndFlow ?? safeHttpsUrl(pageInfo.address);
   return (
     <div className="fs-editor" data-screen="editor" data-source="none">
       <style>{EDITOR_CSS}</style>
@@ -284,9 +289,9 @@ function NotProductPage({
             href={target}
             target="_blank"
             rel="noopener noreferrer"
-            data-convert-and-flow-action="true"
+            data-convert-and-flow-action={convertAndFlow ? 'true' : undefined}
           >
-            {OPEN_IN_CONVERT_AND_FLOW_LABEL}
+            {convertAndFlow ? OPEN_IN_CONVERT_AND_FLOW_LABEL : OPEN_WEB_ADDRESS_LABEL}
           </a>
         ) : null}
       </div>
@@ -316,6 +321,7 @@ export function EditorFrame({
   approval,
   publish_request,
   is_draft,
+  brand_colours,
   run_command,
   on_revision,
   saved_outcome,
@@ -544,6 +550,8 @@ export function EditorFrame({
                 page_ref: pageRef,
                 revision: shownRevision,
                 block_map: blockMap,
+                html: currentHtml ?? '',
+                brand_colours,
                 ...(slotExtras
                   ? {
                       ...(run_command !== undefined ? { run_command } : {}),
