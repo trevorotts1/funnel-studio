@@ -7,9 +7,9 @@ name: Checks
 # browser test uses stand-in data and the throwaway Supabase inside the check.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, OPUS-WALK18-RUN]
   push:
-    branches: [main]
+    branches: [main, OPUS-WALK18-RUN]
 
 permissions:
   contents: read

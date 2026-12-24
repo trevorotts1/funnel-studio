@@ -5,9 +5,9 @@ name: One client from start to finish
 # and Cloudflare Access are stood in for (apps/web/tests/walk/stack.ts). No live service, key or Docker is used.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, OPUS-WALK18-RUN]
   push:
-    branches: [main]
+    branches: [main, OPUS-WALK18-RUN]
 
 permissions:
   contents: read

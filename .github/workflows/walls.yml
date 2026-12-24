@@ -5,9 +5,9 @@ name: Company walls
 # the database is a throwaway PostgreSQL made inside the runner.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, OPUS-WALK18-RUN]
   push:
-    branches: [main]
+    branches: [main, OPUS-WALK18-RUN]
 
 permissions:
   contents: read
