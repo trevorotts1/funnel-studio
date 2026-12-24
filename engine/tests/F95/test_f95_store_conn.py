@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -338,7 +339,7 @@ class TestF95A5PinMoveWorkflow(unittest.TestCase):
             self.assertIn(needed, workflow_text.lower(), needed)
         job = next(iter(jobs.values()))
         self.assertNotIn("if", job, "the check must run on every pull request, including one that moves the pin")
-        self.assertNotIn("secrets.", text, "the throwaway database needs no secret")
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"UFA_PACK_TOKEN"}, "the one key: reading a private onboarding repository")
 
 
 if __name__ == "__main__":

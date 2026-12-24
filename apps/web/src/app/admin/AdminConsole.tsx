@@ -11,6 +11,7 @@
 import * as React from 'react';
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { apiFetch } from '../../lib/auth/client';
 import { Button, Card, Tag } from '../../components/ui/primitives';
 
 const API = '/admin/actions';
@@ -20,6 +21,7 @@ type Company = {
   company_name: string;
   app_on: boolean;
   frozen_at: string | null;
+  campaigns_moved_at: string | null;
   daily_jobs_cap: number | null;
   daily_sandbox_seconds_cap: number | null;
   daily_pictures_cap: number | null;
@@ -52,7 +54,7 @@ type CapsDraft = { jobs: string; sandbox_seconds: string; pictures: string };
 async function api(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (init?.body !== undefined) headers['content-type'] = 'application/json';
-  const response = await fetch(`${API}/${path}`, {
+  const response = await apiFetch(`${API}/${path}`, {
     method: init?.method ?? 'GET',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -327,6 +329,7 @@ export function AdminConsole({
                       <strong className="text-[13px] text-[color:var(--fs-ink)]">{company.company_name}</strong>
                       <Tag tone={company.app_on ? 'green' : 'neutral'}>{company.app_on ? 'App on' : 'App off'}</Tag>
                       {company.frozen_at ? <Tag tone="amber">Frozen</Tag> : null}
+                      {company.campaigns_moved_at ? null : <Tag tone="amber">Campaigns not moved yet</Tag>}
                       <span className="fs-muted text-[11px]">{company.company_id}</span>
                     </div>
                     <p className="fs-muted m-0 my-1 text-[11px]">

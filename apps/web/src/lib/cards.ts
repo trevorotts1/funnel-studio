@@ -157,6 +157,21 @@ export const lookReceiptSchema = z.object({
 });
 export type LookReceipt = z.infer<typeof lookReceiptSchema>;
 
+// The engine's stored look receipt, as the page card shows it.
+export function lookOf(value: unknown): LookReceipt | null {
+  if (value === null || typeof value !== 'object') return null;
+  const { status, round, failing_lines, automatic_fails } = value as Record<string, unknown>;
+  if (typeof status !== 'string') return null;
+  const look_lines = [failing_lines, automatic_fails]
+    .flatMap((list): unknown[] => (Array.isArray(list) ? list : []))
+    .filter((line): line is string => typeof line === 'string')
+    .map((line) => oneLine(line).slice(0, 300))
+    .filter((line) => line.length > 0);
+  if (status === 'failed' || status === 'third_look_needed') return { look: `round ${round ?? 1} of 3`, look_lines };
+  if (status === 'blocked') return { look: 'blocked', look_lines };
+  return { look: status === 'passed' ? 'passed' : 'not looked at' };
+}
+
 export function isLookedAt(receipt: LookReceipt | null | undefined): boolean {
   if (!receipt) return false;
   const look = receipt.look.trim().toLowerCase();
@@ -480,10 +495,6 @@ export type FileHref = (mediaRef: string) => string;
 // default matches its address and callers may pass their own fileHref.
 export function defaultFileHref(mediaRef: string): string {
   return `/api/files/${encodeURIComponent(mediaRef)}`;
-}
-
-export function fileHrefOr(fileHref?: FileHref): FileHref {
-  return fileHref ?? defaultFileHref;
 }
 
 // ---------------------------------------------------------------------------

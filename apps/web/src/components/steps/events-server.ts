@@ -27,7 +27,7 @@ import {
   type ChatEvent,
   type StepEvent,
 } from '../../lib/steps';
-import { ENGINE_SCHEMA } from '../../lib/engine-store';
+import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from '../../lib/engine-store';
 
 export type StoredEventRow = {
   seq: number;
@@ -129,16 +129,19 @@ export function makeSupabaseEventsStore(client: SupabaseClient, session: StoreSe
     async listEvents() {
       // shortcut: reads this company's events each poll to notice new links by
       // origin; add a filtered read when F105 names its index.
-      const { data, error } = await client
-        .schema(ENGINE_SCHEMA).from('events')
-        .select('*')
-        .eq('client_id', bound.companyId)
-        .order('seq', { ascending: true });
+      const { data, error } = await readAllRows((from, to) =>
+        client
+          .schema(ENGINE_SCHEMA).from('events')
+          .select('*')
+          .eq('client_id', bound.companyId)
+          .order('seq', { ascending: true })
+          .range(from, to),
+      );
       // The engine makes its tables at its first use: until then nobody has an event.
       if (error && ['42P01', 'PGRST205'].includes((error as { code?: string }).code ?? '')) return [];
       if (error) throw new StoreRefusal('events could not be read', 'events');
       const rows: StoredEventRow[] = [];
-      for (const raw of Array.isArray(data) ? data : []) {
+      for (const raw of data) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
           throw new StoreRefusal('event row is malformed', 'events');
         }
@@ -173,7 +176,7 @@ export function makeSupabaseEventsStore(client: SupabaseClient, session: StoreSe
           if (row.kind === 'step_event') event.event_type = 'step';
           else if (row.kind === 'card_event') event.event_type = 'card';
         }
-        rows.push({ seq, company_id: bound.companyId, event });
+        rows.push({ seq, company_id: bound.companyId, event: liftChatEvent(event) });
       }
       return rows;
     },

@@ -34,6 +34,7 @@ import {
 import { StoreRefusal, validateSession, type StoreSession } from './store';
 import { createJob, resumeWaitingJob, SupabaseJobStore, type JobStore } from './jobs';
 import { callEngine } from './engine';
+import { pagePictureRef } from './engine-files';
 import { ENGINE_SCHEMA } from './engine-store';
 
 export const APPROVALS_ROUTE = '/api/approvals';
@@ -155,7 +156,7 @@ export class MemoryPublishRecordSource implements PublishRecordSource {
 
 // Stored engine records of a page that can go live: Skill 6's current install
 // and publish records, and Skill 71's page revisions (look and pictures).
-const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision']);
+const PAGE_PUBLICATION_KINDS = new Set(['skill06_current', 'skill06_publish', 'page_revision', 'page_checks']);
 
 function storedLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -186,6 +187,31 @@ function storedLookValue(receipt: Record<string, unknown> | null): 'passed' | 'r
   return 'blocked';
 }
 
+// The look of a stored receipt, and the lines that failed, as the owner reads them.
+export function storedLook(value: unknown): { look: ReturnType<typeof storedLookValue>; look_lines: string[] } {
+  const receipt = isObject(value) ? value : null;
+  const look_lines: string[] = [];
+  for (const field of ['failing_lines', 'automatic_fails'] as const) {
+    const list = receipt?.[field];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const line = storedLine(item);
+      if (line) look_lines.push(line);
+    }
+  }
+  return { look: storedLookValue(receipt), look_lines };
+}
+
+export function storedMeasuredChecks(value: unknown): Array<{ check_name: string; passed: boolean; detail: string | null }> {
+  const checks: Array<{ check_name: string; passed: boolean; detail: string | null }> = [];
+  for (const check of Array.isArray(value) ? value : []) {
+    if (!isObject(check) || typeof check.passed !== 'boolean') continue;
+    const name = storedLine(check.check_name);
+    if (name) checks.push({ check_name: name, passed: check.passed, detail: storedLine(check.detail) });
+  }
+  return checks;
+}
+
 // Reads stored page publication records (the engine's `records` rows) and
 // copies their fields into the publish detail unchanged. Records of another
 // company are refused; records of another location are skipped.
@@ -197,6 +223,7 @@ export function publishPagesFromStoredRecords(
 ): StoredPublishPage[] {
   type Latest = { revision: number; body: Record<string, unknown> };
   const latest = new Map<string, Latest>();
+  const revisions = new Map<string, Record<string, unknown>>();
   for (const raw of rows) {
     if (!isObject(raw)) continue;
     if (typeof raw.client_id === 'string' && raw.client_id !== companyId) {
@@ -228,12 +255,14 @@ export function publishPagesFromStoredRecords(
     if (typeof envRun !== 'string' || envRun !== runId) continue;
     const rawRevision = typeof raw.revision === 'number' ? raw.revision : Number(envelope.revision);
     const revision = Number.isFinite(rawRevision) ? rawRevision : 0;
+    if (kind === 'page_revision') revisions.set(`${recordId}|${revision}`, body);
     const key = `${kind}|${recordId}`;
     const prior = latest.get(key);
     if (!prior || revision >= prior.revision) latest.set(key, { revision, body });
   }
 
   type VersionState = {
+    recordId: string;
     current: Record<string, unknown> | null;
     revisionBody: Record<string, unknown> | null;
     published: Record<string, unknown> | null;
@@ -258,6 +287,7 @@ export function publishPagesFromStoredRecords(
 
   for (const [key, entry] of latest) {
     const kind = key.slice(0, key.indexOf('|'));
+    if (kind === 'page_checks') continue;
     const recordId = key.slice(key.indexOf('|') + 1);
     const version = versionOf(entry.body, recordId);
     if (!version) continue;
@@ -270,7 +300,7 @@ export function publishPagesFromStoredRecords(
     }
     let state = page.versions.get(version);
     if (!state) {
-      state = { current: null, revisionBody: null, published: null };
+      state = { recordId: `${runId}:${pageKey}:${version}`, current: null, revisionBody: null, published: null };
       page.versions.set(version, state);
     }
     if (kind === 'skill06_current') state.current = entry.body;
@@ -285,42 +315,24 @@ export function publishPagesFromStoredRecords(
       const state = page.versions.get(letter);
       if (!state?.current) continue;
       const current = state.current;
-      const revision = state.revisionBody ?? {};
+      // A publish puts the installed revision live, so its picture, look and checks are shown, not a later draft's.
+      const installed = current.page_revision;
+      const revision = revisions.get(`${state.recordId}|${installed}`) ?? state.revisionBody ?? {};
       const published = state.published ?? {};
-      const receipt = isObject(revision.look_receipt) ? revision.look_receipt : null;
-      const lookLines: string[] = [];
-      if (receipt) {
-        for (const field of ['failing_lines', 'automatic_fails'] as const) {
-          const list = receipt[field];
-          if (!Array.isArray(list)) continue;
-          for (const item of list) {
-            const line = storedLine(item);
-            if (line) lookLines.push(line);
-          }
-        }
-      }
-      const checks: Array<{ check_name: string; passed: boolean; detail: string | null }> = [];
-      if (Array.isArray(revision.measured_checks)) {
-        for (const check of revision.measured_checks) {
-          if (!isObject(check) || typeof check.passed !== 'boolean') continue;
-          const name = storedLine(check.check_name);
-          if (!name) continue;
-          checks.push({ check_name: name, passed: check.passed, detail: storedLine(check.detail) });
-        }
-      }
-      const pictures = [
-        ...(Array.isArray(revision.pictures) ? revision.pictures : []),
-        ...(Array.isArray(current.pictures) ? current.pictures : []),
-      ];
+      const checked = latest.get(`page_checks|${state.recordId}:r${installed}`)?.body ?? revision;
       const pictureRef = (view: 'phone' | 'desktop'): string | null => {
-        for (const entry of pictures) {
-          if (!isObject(entry) || entry.view !== view) continue;
-          const ref =
-            storedIdOrNull(entry.media_id) ??
-            storedIdOrNull(entry.media_ref) ??
-            storedIdOrNull(entry.ref) ??
-            storedIdOrNull(entry.file);
-          if (ref) return ref;
+        for (const [entries, live] of [[current.pictures, true], [revision.pictures, false]] as const) {
+          for (const entry of Array.isArray(entries) ? entries : []) {
+            if (!isObject(entry) || entry.view !== view) continue;
+            const ref =
+              storedIdOrNull(entry.media_id) ??
+              storedIdOrNull(entry.media_ref) ??
+              storedIdOrNull(entry.ref) ??
+              storedIdOrNull(entry.file);
+            if (ref) return ref;
+          }
+          const kept = pagePictureRef(state.recordId, installed, entries, view, live);
+          if (kept) return kept;
         }
         return null;
       };
@@ -329,11 +341,10 @@ export function publishPagesFromStoredRecords(
       versions.push({
         version: letter,
         version_name: versionName,
-        look: storedLookValue(receipt),
-        look_lines: lookLines,
+        ...storedLook(revision.look_receipt),
         narrow_picture_ref: pictureRef('phone'),
         wide_picture_ref: pictureRef('desktop'),
-        measured_checks: checks,
+        measured_checks: storedMeasuredChecks(checked.measured_checks),
       });
     }
     if (versions.length === 0) continue;
@@ -398,8 +409,9 @@ export function currentPublishRecordSource(): PublishRecordSource | null {
   return source && typeof source === 'object' ? (source as PublishRecordSource) : null;
 }
 
-// Runs once, on the first decision, a no included. Answers false when the
-// decision set nothing going.
+// Called on the first decision, a no included, and again when the same approval is
+// decided again, because the first call may have failed: it must do its work once per
+// approval, however often it is called. Answers false when it set nothing going.
 export type ApprovedActionRunner = (approval: ApprovalRecord) => Promise<boolean | void> | boolean | void;
 
 const APPROVED_ACTION_SLOT = Symbol.for('funnel-studio.approvals.action-runner');
@@ -430,7 +442,9 @@ export function decidedTurnState(state: Record<string, unknown>, approval: Appro
   const answer =
     approval.status === 'approved'
       ? `The owner said yes to ${approval.request.action}. The engine is carrying it out now.`
-      : `The owner asked for changes to ${approval.request.action}. It is not approved.`;
+      : approval.status === 'expired'
+        ? `The owner did not answer in time, so the request for ${approval.request.action} ran out. It is not approved and nothing was done. It needs a new request if the owner still wants it.`
+        : `The owner asked for changes to ${approval.request.action}. It is not approved.`;
   const steps = (Array.isArray(state.steps) ? state.steps : []).map((step: unknown) => {
     const result = isObject(step) && isObject(step.result) ? step.result : null;
     const details = result && isObject(result.details) ? result.details : null;
@@ -462,7 +476,8 @@ export class SupabaseApprovalTurnStates implements ApprovalTurnStates {
         .from('turn_states')
         .update({ state: decidedTurnState(row.state, approval), updated_at: isoSeconds(now.getTime()) })
         .eq('company_id', approval.company_id)
-        .eq('state_key', row.state_key);
+        .eq('state_key', row.state_key)
+        .eq('state->outcome->>approval_id', approval.approval_id); // never over a turn that has gone on since
       if (saved.error) throw new Error('the waiting turn could not be updated');
       turnIds.push(row.state.turn_id);
     }
@@ -471,8 +486,8 @@ export class SupabaseApprovalTurnStates implements ApprovalTurnStates {
 }
 
 // A yes queues one durable job per approval id that carries the action out.
-// Both answers put the turn that asked back in the keeper's queue, so the agent
-// hears them and the chat is not left waiting.
+// Both answers, and a request that ran out, put the turn that asked back in the
+// keeper's queue, so the agent hears it and the chat is not left waiting.
 export function makeApprovalActionRunner(
   jobs: JobStore,
   turns: ApprovalTurnStates,
@@ -510,7 +525,9 @@ export function makeApprovalActionRunner(
     let resumed = false;
     const waiting = await jobs.listJobs({ company_id: approval.company_id, kind: 'turn', states: ['waiting'] });
     for (const job of waiting) {
-      if (job.waiting_on !== 'approval' || !turnIds.includes(String(job.payload.turn_id))) continue;
+      const asked =
+        job.payload.waiting_approval_id === approval.approval_id || turnIds.includes(String(job.payload.turn_id));
+      if (job.waiting_on !== 'approval' || !asked) continue;
       const row = await resumeWaitingJob(jobs, job.job_id, approval.company_id, now());
       if (row?.state === 'queued') resumed = true;
     }
@@ -885,6 +902,17 @@ function approvalFromRow(row: ApprovalDbRow, companyId: string): ApprovalRecord 
   return parsed.data;
 }
 
+// One company's row that cannot be read holds up no other company.
+function readableApprovals(data: unknown): ApprovalRecord[] {
+  return (Array.isArray(data) ? (data as ApprovalDbRow[]) : []).flatMap((row) => {
+    try {
+      return [approvalFromRow(row, String(row.company_id))];
+    } catch {
+      return [];
+    }
+  });
+}
+
 function isUniqueViolation(error: { code?: unknown; message?: unknown } | null): boolean {
   return error?.code === '23505' || /duplicate key/i.test(String(error?.message ?? ''));
 }
@@ -1003,6 +1031,40 @@ export class SupabaseApprovalsStore implements ApprovalsStore {
     const existing = await this.get(companyId, approvalId);
     return { updated: null, existing };
   }
+
+  // For the keeper, over all companies. A stored time is always YYYY-MM-DDTHH:MM:SSZ, so the text sorts as the time.
+  async listRunOut(at: Date): Promise<ApprovalRecord[]> {
+    const { data, error } = await this.client
+      .from('approvals')
+      .select('*')
+      .eq('status', 'pending')
+      .lte('request->>expires_at', isoSeconds(at.getTime()));
+    if (error) throw new Error('the approvals that ran out could not be read');
+    return readableApprovals(data);
+  }
+
+  // The yeses that may still be acted on, newest first.
+  // shortcut: one answer of the database (1,000 rows); read every page if that many yeses are ever open at once.
+  async listOpenYeses(at: Date): Promise<ApprovalRecord[]> {
+    const { data, error } = await this.client
+      .from('approvals')
+      .select('*')
+      .eq('status', 'approved')
+      .gt('request->>expires_at', isoSeconds(at.getTime()))
+      .order('decided_at', { ascending: false });
+    if (error) throw new Error('the open yeses could not be read');
+    return readableApprovals(data);
+  }
+
+  async expire(companyId: string, approvalId: string): Promise<void> {
+    const { error } = await this.client
+      .from('approvals')
+      .update({ status: 'expired' })
+      .eq('company_id', companyId)
+      .eq('approval_id', approvalId)
+      .eq('status', 'pending');
+    if (error) throw new Error('an approval that ran out could not be closed');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1090,14 +1152,25 @@ export async function decideApproval(input: {
   const record = parseApprovalRecord(existing);
   const nowMs = input.now.getTime();
   const eventWriter = input.events === undefined ? currentApprovalEventWriter() : input.events;
-  if (record.status !== 'pending') {
-    await recordApprovalEvent(eventWriter, record);
-    return { approval: record, replayed: true, action_ran: false };
-  }
-  if (Date.parse(record.request.expires_at) <= nowMs) {
+  const runner = input.runApprovedAction === undefined ? currentApprovalActionRunner() : input.runApprovedAction;
+  const setGoing = async (decided: ApprovalRecord): Promise<boolean> => {
+    if (!runner) return false;
+    try {
+      return (await runner(decided)) !== false;
+    } catch {
+      // The decision is stored; deciding again calls the runner again.
+      throw new ApprovalsError('action_failed', 500, 'The decision was saved, but the action could not run.');
+    }
+  };
+  const replay = async (first: ApprovalRecord): Promise<DecisionResult> => {
+    await setGoing(first);
+    await recordApprovalEvent(eventWriter, first);
+    return { approval: first, replayed: true, action_ran: false };
+  };
+  if (record.status !== 'pending' && record.status !== 'expired') return replay(record);
+  if (record.status === 'expired' || Date.parse(record.request.expires_at) <= nowMs) {
     throw new ApprovalsError('approval_expired', 409, 'This approval has run out.');
   }
-  const runner = input.runApprovedAction === undefined ? currentApprovalActionRunner() : input.runApprovedAction;
   if (input.decision === 'approved' && !runner) {
     throw new ApprovalsError(
       'action_failed',
@@ -1117,21 +1190,10 @@ export async function decideApproval(input: {
   );
   if (outcome.updated === null) {
     if (!outcome.existing) throw new ApprovalsError('not_found', 404, 'That approval is not in this company.');
-    const winner = parseApprovalRecord(outcome.existing);
-    await recordApprovalEvent(eventWriter, winner);
-    return { approval: winner, replayed: true, action_ran: false };
+    return replay(parseApprovalRecord(outcome.existing));
   }
   const updated = parseApprovalRecord(outcome.updated);
-  let actionRan = false;
-  if (runner) {
-    try {
-      actionRan = (await runner(updated)) !== false;
-    } catch {
-      // The decision is stored and only the winning caller reaches the runner;
-      // a retry returns the first decision and never runs the action twice.
-      throw new ApprovalsError('action_failed', 500, 'The decision was saved, but the action could not run.');
-    }
-  }
+  const actionRan = await setGoing(updated);
   await recordApprovalEvent(eventWriter, updated);
   return { approval: updated, replayed: false, action_ran: actionRan };
 }

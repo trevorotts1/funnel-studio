@@ -10,9 +10,17 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import https from 'node:https';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { agentParagraphsForTurn, eventsForTurns, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
+import { agentWordsForTurn, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
 import { createSupabaseConnectRecordStore, createSupabaseSecretVault } from '../components/connect/supabase-adapters';
-import { APPROVAL_ACTION_JOB_ACTION } from './approvals';
+import {
+  APPROVAL_ACTION_JOB_ACTION,
+  approvalActionRequestKey,
+  type ApprovalEventWriter,
+  EngineApprovalEventWriter,
+  makeApprovalActionRunner,
+  SupabaseApprovalsStore,
+  SupabaseApprovalTurnStates,
+} from './approvals';
 import { SupabaseAuthStore } from './auth/supabase-store';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { CafLinkService, createSupabaseCafLinkStore } from './caf-link';
@@ -61,6 +69,10 @@ const HEARTBEAT_MS = 30_000;
 // written, inside that; a job that would start too late is left for the next keeper.
 const KEEPER_BUDGET_MS = 760_000;
 const LATEST_START_MS = 460_000;
+// The engine function may work for 800 seconds (vercel.json), so longer than what is left of
+// this keeper call. The last beats of the call hold the job until the engine is surely over.
+const ENGINE_LONGEST_MS = 830_000;
+const LAST_BEATS_MS = 90_000;
 const MAX_ENGINE_REFUSALS = 3;
 // shortcut: the agent reads the chat's last 40 messages; send a summary of the older ones if owners miss them.
 const CONVERSATION_MAX = 40;
@@ -132,14 +144,6 @@ function cafLinkService(client: SupabaseClient, now: () => Date): CafLinkService
 // turn
 // ---------------------------------------------------------------------------
 
-function questionPrompts(events: readonly ThreadEvent[], turnId: string): string[] {
-  return eventsForTurns(events, [turnId]).flatMap((event) => {
-    if (event.kind !== 'card' || event.card_kind !== 'question' || !isRecord(event.card)) return [];
-    const questions = Array.isArray(event.card.questions) ? event.card.questions : [];
-    return questions.flatMap((question) => (isRecord(question) ? [words(question.prompt)] : []));
-  }).filter((prompt): prompt is string => prompt !== null);
-}
-
 // The owner's earlier words are turns; what the agent said is in the engine's events.
 async function earlierConversation(
   rt: Runtime,
@@ -155,7 +159,7 @@ async function earlierConversation(
     .map((raw) => normalizeThreadEvent(raw, chatId))
     .filter((event): event is ThreadEvent => event !== null);
   const said = turns.flatMap((turn) => {
-    const reply = [...agentParagraphsForTurn(events, [turn.id]), ...questionPrompts(events, turn.id)].join('\n\n');
+    const reply = agentWordsForTurn(events, turn.id);
     const own = { role: turn.role, text: turn.text };
     return reply ? [own, { role: 'agent' as const, text: reply.slice(0, 20_000) }] : [own];
   });
@@ -175,31 +179,30 @@ async function closeAnsweredTurns(rt: Runtime, job: JobRow): Promise<void> {
   }
 }
 
-async function approvalIsDecided(rt: Runtime, companyId: string, approvalId: unknown): Promise<boolean> {
-  if (typeof approvalId !== 'string') return false;
-  const { data, error } = await rt.client
-    .from('approvals')
-    .select('company_id, status')
-    .eq('company_id', companyId)
-    .eq('approval_id', approvalId)
-    .maybeSingle();
-  if (error) throw new Error('an approval could not be read');
-  return isRecord(data) && data.company_id === companyId && data.status !== 'pending';
-}
-
 const TURN_WAITS: readonly WaitingOn[] = ['owner', 'model', 'approval'];
 
-async function turnOutcome(rt: Runtime, job: JobRow, answer: unknown): Promise<JobOutcome> {
+function turnOutcome(job: JobRow, answer: unknown): JobOutcome {
   const state = isRecord(answer) ? answer.state : null;
   const reason = isRecord(answer) ? words(answer.reason) : null;
   if (state === 'done') return { state: 'done' };
   if (isRecord(answer) && state === 'waiting') {
     const on = TURN_WAITS.find((value) => value === answer.waiting_on);
     if (on) {
-      // The engine answers a finished turn with its stored outcome, so a turn taken
-      // up again after the owner's decision still says "waiting": it is over.
-      if (on === 'approval' && (await approvalIsDecided(rt, job.company_id, answer.approval_id))) return { state: 'done' };
-      return { state: 'waiting', waiting_on: on, reason: reason ?? 'Waiting before this turn can go on.' };
+      return {
+        state: 'waiting',
+        waiting_on: on,
+        reason: reason ?? 'Waiting before this turn can go on.',
+        payload: {
+          ...job.payload,
+          // Read by the door's answer_question (lib/doors.ts).
+          waiting_question:
+            on === 'owner' && typeof answer.question_id === 'string'
+              ? { question_id: answer.question_id, choices: Array.isArray(answer.choices) ? answer.choices : [] }
+              : null,
+          // Read by wakeDecidedTurn and by the owner's decision (lib/approvals.ts).
+          waiting_approval_id: on === 'approval' && typeof answer.approval_id === 'string' ? answer.approval_id : null,
+        },
+      };
     }
   }
   return { state: 'failed', reason: reason ?? 'The agent could not finish this turn.' };
@@ -245,7 +248,7 @@ async function runTurn(rt: Runtime, job: JobRow): Promise<JobOutcome> {
     },
     { fetchImpl: rt.fetchImpl },
   );
-  return turnOutcome(rt, job, answer);
+  return turnOutcome(job, answer);
 }
 
 // The chat list reads the chat's own row, so the row says when the agent is done.
@@ -503,21 +506,76 @@ async function canGoOn(client: SupabaseClient, job: JobRow, now: () => Date): Pr
   return now().getTime() - since >= Math.min(WAKE_MOST_MS, WAKE_STEP_MS * job.attempts);
 }
 
-// Before a keeper run: a job that waited for a model or for the Convert & Flow sign-in
-// goes back in line once its own company has it. The owner's answer and an approval
-// start their jobs from their own doors.
+// The owner's decision wakes its turn by itself, but it can come before the turn is saved
+// as waiting, and the waking can fail after the decision is saved. The next keeper makes
+// both good: what the decision sets going is set going once, however often it is asked.
+async function wakeDecidedTurn(client: SupabaseClient, jobs: JobStore, job: JobRow, now: () => Date, events: ApprovalEventWriter): Promise<void> {
+  const approvalId = job.payload.waiting_approval_id;
+  if (typeof approvalId !== 'string') return;
+  const approval = await new SupabaseApprovalsStore(client).get(job.company_id, approvalId);
+  if (!approval || approval.status === 'pending') return;
+  await events.emit(approval); // not sent when the waking failed; the engine keeps the same event once
+  await makeApprovalActionRunner(jobs, new SupabaseApprovalTurnStates(client), now)(approval);
+}
+
+// Longer than one decision takes: a yes given in the last second is saved before its request is closed.
+const RUN_OUT_GRACE_MS = 60_000;
+
+// A request nobody answered in time is closed: the turn that asked hears it, the chat and
+// Command Center see it, and nothing is carried out. The row is closed last, so whatever
+// failed on the way is done again by the next keeper.
+async function closeRunOutApprovals(client: SupabaseClient, jobs: JobStore, now: () => Date, events: ApprovalEventWriter): Promise<void> {
+  const store = new SupabaseApprovalsStore(client);
+  const tell = makeApprovalActionRunner(jobs, new SupabaseApprovalTurnStates(client), now);
+  for (const approval of await store.listRunOut(new Date(now().getTime() - RUN_OUT_GRACE_MS))) {
+    try {
+      const closed = { ...approval, status: 'expired' as const };
+      await tell(closed);
+      await events.emit(closed);
+      await store.expire(approval.company_id, approval.approval_id);
+    } catch {
+      // The next keeper tries again; one approval holds up no other.
+    }
+  }
+}
+
+// A yes whose waking failed after it was saved, asked from a screen with no turn waiting:
+// its action has no job yet, and the chat and Command Center were not told. The job's key
+// keeps the action to one run.
+async function carryOutForgottenYeses(client: SupabaseClient, jobs: JobStore, now: () => Date, events: ApprovalEventWriter): Promise<void> {
+  const run = makeApprovalActionRunner(jobs, new SupabaseApprovalTurnStates(client), now);
+  for (const approval of await new SupabaseApprovalsStore(client).listOpenYeses(now())) {
+    try {
+      const started = await jobs.listJobs({ company_id: approval.company_id, run_id: approval.run_id, kind: 'light' });
+      const key = approvalActionRequestKey(approval.approval_id);
+      if (started.some((job) => job.request_key === key)) continue;
+      await events.emit(approval); // first, so an event that failed is sent again by the next keeper
+      await run(approval);
+    } catch {
+      // The next keeper tries again.
+    }
+  }
+}
+
+// Before a keeper run: approvals that ran out are closed and forgotten yeses are set going.
+// Then a job that waited for a model, for the Convert & Flow sign-in or for a decision goes back in line once its own company has it. The owner's answer to a
+// question is a turn of its own.
 export async function wakeWaitingJobs(
-  options: { client?: SupabaseClient; jobs?: JobStore; now?: () => Date } = {},
+  options: { client?: SupabaseClient; jobs?: JobStore; now?: () => Date; events?: ApprovalEventWriter } = {},
 ): Promise<void> {
   const env = readSupabaseAdminEnv();
   if (!env) return;
   const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
   const jobs = options.jobs ?? createSupabaseJobStore({ client });
   const now = options.now ?? (() => new Date());
+  const events = options.events ?? new EngineApprovalEventWriter();
+  await closeRunOutApprovals(client, jobs, now, events).catch(() => undefined);
+  await carryOutForgottenYeses(client, jobs, now, events).catch(() => undefined);
   for (const job of await jobs.listJobs({ states: ['waiting'] })) {
-    if (job.waiting_on !== 'model' && job.waiting_on !== 'sign-in') continue;
+    if (job.waiting_on === 'owner') continue;
     try {
-      if (await canGoOn(client, job, now)) await resumeWaitingJob(jobs, job.job_id, job.company_id, now());
+      if (job.waiting_on === 'approval') await wakeDecidedTurn(client, jobs, job, now, events);
+      else if (await canGoOn(client, job, now)) await resumeWaitingJob(jobs, job.job_id, job.company_id, now());
     } catch {
       // One company's row that cannot be read holds up no other company; the next keeper looks again.
     }
@@ -552,7 +610,11 @@ export function createProductionJobRunner(options: ProductionJobRunnerOptions = 
     if (now().getTime() - createdAt > LATEST_START_MS) return { state: 'running' };
     if (job.kind === 'heavy') return runHeavy(rt, job, ctx); // the sandbox runner beats and stops by itself
 
-    const beat = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
+    const engineOverAt = now().getTime() + ENGINE_LONGEST_MS;
+    const beat = setInterval(() => {
+      const hold = rt.remainingMs() < LAST_BEATS_MS ? Math.ceil((engineOverAt - now().getTime()) / 1000) : undefined;
+      void ctx.heartbeat(hold).catch(() => undefined);
+    }, HEARTBEAT_MS);
     try {
       let outcome: JobOutcome;
       try {

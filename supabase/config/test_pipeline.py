@@ -469,6 +469,10 @@ def test_a3_live_apply_needs_the_named_approval_step():
     assert "LIVE_SUPABASE_DB_URL" not in job_text(apply_test)
     assert "apply-migrations.sh" in job_text(apply_test)
 
+    assert "test-clock.sql" in job_text(apply_test)
+    assert [name for name, job in jobs.items() if "test-clock.sql" in job_text(job)] == ["apply-test"], "Live's clock is Vercel"
+    assert "supportsCancellation" not in (REPO / "apps/web/vercel.json").read_text(encoding="utf-8")
+
     for name, job in jobs.items():
         if name != "apply-live":
             assert "LIVE_SUPABASE_DB_URL" not in job_text(job), name
@@ -536,8 +540,8 @@ def test_a4_every_check_runs_on_pull_requests_and_none_may_fail():
         assert isinstance(doc.get("jobs"), dict) and doc["jobs"], path.name
         assert not may_fail_marks(doc), f"{path.name} marks a job or step may fail"
         on = on_config(doc)
-        if path.name == "release.yml":
-            assert "pull_request" not in on, "the release workflow never runs on a pull request"
+        if path.name in ("release.yml", "worker-image.yml"):  # these two make something; they check nothing
+            assert "pull_request" not in on, f"{path.name} never runs on a pull request"
             continue
         assert "pull_request" in on, f"{path.name} does not run on a pull request"
         trigger = on["pull_request"]

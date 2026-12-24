@@ -595,6 +595,9 @@ class TestQuestionsAndApprovals(ConductorTestCase):
         self.assertEqual(outcome["state"], "waiting")
         self.assertEqual(outcome["waiting_on"], "owner")
         self.assertEqual(outcome["question_id"], "question_demo_1")
+        (asked,) = [event for event in events if event.get("card_kind") == "question"]
+        self.assertEqual(outcome["choices"], [row["label"] for row in asked["payload"]["questions"][0]["choices"]])
+        self.assertTrue(outcome["choices"])
         self.assertIn("Which audience", outcome["reason"])
         self.assertEqual(len(model.calls), 1)
         self.assertEqual([call["action"] for call in engine.submitted], ["audience.ask"])
@@ -1115,7 +1118,7 @@ class TestTurnEntry(ConductorTestCase):
         events: List[Dict[str, Any]] = []
         store = MemoryTurnStateStore()
         req = self.request(turn_id="turn_entry_1", pack_dir=_DROP)
-        with mock.patch.dict(os.environ, {"UFA_PACK_DIR": self.pack}):
+        with mock.patch.dict(os.environ, {"UFA_PACK_ROOT": self.pack}):
             outcome = turn_handler(
                 req,
                 {

@@ -5,6 +5,7 @@
 // company's record is dropped even if a source hands one over.
 
 import { z } from 'zod';
+import { apiFetch } from '../../lib/auth/client';
 import { ID_PATTERN, lineSchema, timeSchema } from '../../lib/contract/common';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -101,7 +102,7 @@ export function parseAdsAnswer(raw: unknown): AdsPayload | null {
 
 export type AdsFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-export async function loadAds(fetchImpl: AdsFetch = fetch): Promise<AdsPayload> {
+export async function loadAds(fetchImpl: AdsFetch = apiFetch): Promise<AdsPayload> {
   const response = await fetchImpl(ADS_ROUTE, {
     method: 'GET',
     headers: { accept: 'application/json' },

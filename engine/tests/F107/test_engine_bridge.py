@@ -27,6 +27,7 @@ from engine.host.approvals import (  # noqa: E402
     SupabaseApprovalStore,
     cloud_approvals_module,
 )
+from engine.host.approvals.bridge import StoredPublishPages  # noqa: E402
 from engine.host.conductor import Conductor, MemoryTurnStateStore  # noqa: E402
 from engine.host.store_conn import CloudStoreHost  # noqa: E402
 
@@ -94,6 +95,11 @@ class FakeStudioStore:
     def find(self, client_id, kind, *, run_id=None):
         return [r for r in self.stored if (r["client_id"], r["kind"], r["run_id"]) == (client_id, kind, run_id)]
 
+    def get(self, client_id, kind, record_id, *, revision=None):
+        found = [r for r in self.stored if (r["client_id"], r["kind"], r["record_id"]) == (client_id, kind, record_id)
+                 and revision in (None, r["revision"])]
+        return max(found, key=lambda r: r["revision"]) if found else None
+
     def events(self, client_id, run_id, *, after=None):
         return [e for e in self.emitted if (e["client_id"], e["run_id"]) == (client_id, run_id)]
 
@@ -145,6 +151,40 @@ def expected_page():
              "narrow_picture_ref": "media_page_b_phone", "wide_picture_ref": "media_page_b_desktop", "measured_checks": checks},
         ],
     }
+
+
+class StoredPublishPagesTests(unittest.TestCase):
+    def test_the_installed_revision_is_shown_with_the_engines_kept_pictures_and_page_checks(self):
+        """The same records and the same answer as the SEEIT test in apps/web/tests/unit/approvals.test.ts."""
+        page = f"{RUN}:solo:A"
+
+        def files(name):
+            return [{"view": view, "file": f"runs/{COMPANY_A}/{RUN}/solo/{name}-{view}.png"} for view in ("phone", "desktop")]
+
+        def looked(status):
+            return {"status": status, "round": 1, "failing_lines": [], "automatic_fails": []}
+
+        checks = [{"check_name": "Page check", "passed": True, "detail": None},
+                  {"check_name": "Measured design check", "passed": False, "detail": "the button is 40 pixels high"}]
+
+        def shown(live):
+            draft = {**stored_record("page_revision", "A", {"pictures": files("r4"), "look_receipt": looked("failed")}), "revision": 4}
+            built = {**stored_record("page_revision", "A", {"pictures": files("r3"), "look_receipt": looked("passed")}), "revision": 3}
+            store = FakeStudioStore([
+                built, draft,
+                stored_record("page_checks", "A", {"revision": 3, "measured_checks": checks}, suffix=":r3"),
+                stored_record("page_checks", "A", {"revision": 4, "measured_checks": []}, suffix=":r4"),
+                stored_record("skill06_current", "A", {"page_revision": 3, "funnel_name": "Solo owners page",
+                                                       "preview_address": "https://www.example.com/solo", "pictures": live}),
+            ])
+            return StoredPublishPages(lambda: store).load_publish_pages(COMPANY_A, LOCATION, RUN)[0]["versions"][0]
+
+        version = shown(files("live-A-r3"))
+        self.assertEqual(version["look"], "passed")
+        self.assertEqual(version["narrow_picture_ref"], f"{page}:r3:live_phone")
+        self.assertEqual(version["wide_picture_ref"], f"{page}:r3:live_desktop")
+        self.assertEqual(version["measured_checks"], checks)
+        self.assertEqual(shown([])["wide_picture_ref"], f"{page}:r3:desktop")
 
 
 class FakeApprovalError(Exception):
@@ -511,6 +551,14 @@ class TestWriteGateYes(BridgeTestCase):
         self.assertRegex(yes["plan_sha256"], r"^[0-9a-f]{64}$")
         self.assertIn("Follow-up: only drafted, not switched on; one person can go through it once only.",
                       self.module.approvals.display(COMPANY_A, approval_id)["lines"])
+
+    def test_a_long_plan_is_asked_and_shown_whole_and_one_character_more_is_refused(self):
+        plan = "\U0001F642" * 2499 + "."
+        approval_id = self.ask(plan_request(plan=plan))
+        self.assertIn(f"Plan: {plan}", self.module.approvals.display(COMPANY_A, approval_id)["lines"])
+        for patch in ({"plan": plan + "."}, {"plan": "One line.\n"}, {"audience": "x" * 301}, {"undo": "One line.\n"}):
+            result = self.module.handle(engine_command(request=plan_request(**patch)))
+            self.assertEqual((result["state"], result["failure_code"]), ("refused", "invalid_input"))
 
     def test_no_yes_an_old_yes_and_another_campaign_are_refused(self):
         approval_id = self.ask(plan_request())

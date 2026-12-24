@@ -10,6 +10,7 @@
 // installs, removes or switches a skill: skills arrive with the pinned pack.
 
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { ID_PATTERN, lineSchema, timeSchema } from './contract/common';
 
 export const OUR_DESIGN_WORDS = 'our design';
@@ -548,7 +549,7 @@ function libraryRequest(
   path: string,
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  return fetch(path, {
+  return apiFetch(path, {
     method,
     credentials: 'same-origin',
     cache: 'no-store',

@@ -16,6 +16,7 @@ import {
   type Look,
   type MenuWidth,
 } from '../components/ui/tokens';
+import { apiFetch } from './auth/client';
 import { ID_PATTERN } from './contract/common';
 import {
   LINK_TOOLS_STRIP_KEY,
@@ -482,7 +483,7 @@ function setupRequest(method: string, body?: unknown): RequestInit {
 
 export type SetupAnswer = { setup: SetupProgress | null; prefs: ScreenPrefs };
 
-export async function fetchSetupAndPrefs(fetchImpl: SetupFetch = fetch): Promise<SetupAnswer> {
+export async function fetchSetupAndPrefs(fetchImpl: SetupFetch = apiFetch): Promise<SetupAnswer> {
   const response = await fetchImpl(SETUP_ROUTE, setupRequest('GET'));
   const data = await readAnswer(response);
   if (!response.ok || !data || data.ok !== true) throw answerError(response, data, 'Setup progress could not be loaded.');
@@ -496,7 +497,7 @@ export async function fetchSetupAndPrefs(fetchImpl: SetupFetch = fetch): Promise
   return { setup, prefs };
 }
 
-export async function saveScreenPrefs(patch: PrefsPatch, fetchImpl: SetupFetch = fetch): Promise<ScreenPrefs> {
+export async function saveScreenPrefs(patch: PrefsPatch, fetchImpl: SetupFetch = apiFetch): Promise<ScreenPrefs> {
   const parsed = parsePrefsPatch(patch);
   if (!parsed.ok) throw new Error(parsed.message);
   const response = await fetchImpl(SETUP_ROUTE, setupRequest('PATCH', parsed.patch));

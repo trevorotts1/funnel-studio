@@ -294,7 +294,7 @@ needs_attention`, `last_worked_at`, `note`), `browser` (`lane` is always
 
 **`approval`** (`approval.json`): `approval_id`, `company_id`, `location_id`,
 `run_id`, `request` (`kind` one of phase one's seven approval kinds, `action`,
-`object`, `plan`, `audience`, `amount` or null, `expires_at`, `undo`; a
+`object`, `plan` (one line, up to 2500 characters), `audience`, `amount` or null, `expires_at`, `undo`; a
 `plan_build` request for a follow-up also carries `plan_answers`: `publish` is
 `DRAFT`, `reentry` is `ONCE` or `ALLOW-MULTIPLE`),
 `status` (`pending | approved | changes_requested | revoked | superseded |
@@ -302,7 +302,9 @@ expired`), `decided_by` (`{ "kind": "owner", "id": <owner id> }` or null),
 `decided_at`, `decided_in` (`chat | command_center | terminal | app` or null),
 `publish_detail`. Only an owner decision can decide; the app can ask, never
 say yes. A decided approval names the owner, the time and the place; a pending
-one carries none. A `publish` approval carries `publish_detail`: each page's
+one carries none. The keeper closes a pending approval as `expired` about a
+minute after `expires_at`: the turn that asked is told and goes on, and nothing
+is carried out. A `publish` approval carries `publish_detail`: each page's
 id, name, address and split, and each version's name, look result in words
 (`passed`, `round 2 of 3`, `blocked`, `not looked at`), failed look lines,
 phone-width (`narrow_picture_ref`) and desktop-width (`wide_picture_ref`)

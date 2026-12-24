@@ -10,7 +10,6 @@ import {
   approvalDecisionWords,
   approvalTargetWords,
   decideApprovalRequest,
-  fileHrefOr,
   isValidApprovalKind,
   lookWords,
   moneyWords,
@@ -22,6 +21,7 @@ import {
   type FileHref,
 } from '../../lib/cards';
 import { cx } from '../ui/primitives';
+import { StoredPicture } from './StoredPicture';
 
 // S4 — the approval card: exactly what goes live and where, decided only by
 // the signed-in owner, through F107's host decision path. A request already
@@ -45,10 +45,11 @@ function PictureRef({ mediaRef, label, fileHref }: { mediaRef: string | null; la
     );
   }
   return (
-    <img
-      src={fileHrefOr(fileHref)(mediaRef)}
+    <StoredPicture
+      pictureRef={mediaRef}
+      fileHref={fileHref}
+      openLarge
       alt={`${label} width look picture`}
-      data-picture-ref={mediaRef}
       className="block h-[72px] w-[56px] rounded-[4px] border border-[color:var(--fs-line)] object-contain"
     />
   );

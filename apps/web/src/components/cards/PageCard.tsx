@@ -4,7 +4,6 @@ import * as React from 'react';
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
-  fileHrefOr,
   isLookedAt,
   lookLines,
   lookWords,
@@ -15,6 +14,7 @@ import {
 } from '../../lib/cards';
 import { cx } from '../ui/primitives';
 import { StaleBanner, StateLine } from './CardShell';
+import { StoredPicture } from './StoredPicture';
 
 // S4 — a page or quiz card: its stored picture, name, state word (Building,
 // Editing, Draft, Waiting for yes, Live) and Open button. A page still being
@@ -24,6 +24,7 @@ import { StaleBanner, StateLine } from './CardShell';
 
 export type PageCardProps = {
   view: PageCardView;
+  state_word?: string; // the Pages list's own word, the one its filter uses
   show_open?: boolean;
   href?: string;
   open_now?: boolean;
@@ -32,7 +33,6 @@ export type PageCardProps = {
 };
 
 function LookPictures({ view, fileHref }: { view: PageCardView; fileHref?: FileHref }) {
-  const hrefFor = fileHrefOr(fileHref);
   const pictures: Array<{ label: string; ref: string | null; alt: string; missing: string }> = [
     { label: 'Phone width', ref: view.narrow_picture_ref, alt: `${view.name} at phone width`, missing: 'No phone picture stored.' },
     { label: 'Desktop width', ref: view.wide_picture_ref, alt: `${view.name} at desktop width`, missing: 'No desktop picture stored.' },
@@ -43,10 +43,11 @@ function LookPictures({ view, fileHref }: { view: PageCardView; fileHref?: FileH
         <div key={picture.label} className="flex flex-col gap-0.5">
           <span className="text-[11px] text-[color:var(--fs-ink-muted)]">{picture.label}</span>
           {picture.ref ? (
-            <img
-              src={hrefFor(picture.ref)}
+            <StoredPicture
+              pictureRef={picture.ref}
+              fileHref={fileHref}
+              openLarge
               alt={picture.alt}
-              data-picture-ref={picture.ref}
               className="block h-[72px] w-[56px] rounded-[4px] border border-[color:var(--fs-line)] object-contain"
             />
           ) : (
@@ -77,6 +78,7 @@ function LookBlock({ view, fileHref }: { view: PageCardView; fileHref?: FileHref
 
 export function PageCard({
   view,
+  state_word,
   show_open = true,
   href,
   open_now = false,
@@ -85,8 +87,7 @@ export function PageCard({
 }: PageCardProps) {
   const [askState, setAskState] = useState<'idle' | 'asking' | 'asked'>('idle');
   const [askError, setAskError] = useState('');
-  const hrefFor = fileHrefOr(fileHref);
-  const stateWord = pageStateWord(view.state);
+  const stateWord = state_word ?? pageStateWord(view.state);
   const building = view.state === 'building' || view.state === 'editing';
   const target = href ?? pageOpenHref(view);
   const kindWord = view.kind === 'quiz' ? 'Quiz' : 'Page';
@@ -127,10 +128,10 @@ export function PageCard({
           {stateWord}
         </div>
       ) : view.picture_ref ? (
-        <img
-          src={hrefFor(view.picture_ref)}
+        <StoredPicture
+          pictureRef={view.picture_ref}
+          fileHref={fileHref}
           alt={`${view.name} preview`}
-          data-picture-ref={view.picture_ref}
           className="block h-[112px] w-full rounded-[4px] border border-[color:var(--fs-line)] object-contain"
         />
       ) : (
@@ -324,14 +325,14 @@ export type PageChipProps = {
 
 export function PageChip({ page_ref, page, fileHref, href }: PageChipProps) {
   const view = page ?? null;
-  const hrefFor = fileHrefOr(fileHref);
   const label = view ? `${view.name}, ${pageStateWord(view.state)}` : page_ref;
   const target = href ?? (view ? pageOpenHref(view) : undefined);
   const inner = (
     <>
       {view?.picture_ref ? (
-        <img
-          src={hrefFor(view.picture_ref)}
+        <StoredPicture
+          pictureRef={view.picture_ref}
+          fileHref={fileHref}
           alt=""
           aria-hidden="true"
           className="h-4 w-4 shrink-0 rounded-[4px] object-cover"

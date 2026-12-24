@@ -42,7 +42,6 @@ import {
   emptyThreadView,
   mergeThreadEvents,
   normalizeThreadEvent,
-  questionIdFromEvents,
   type AnswerMarkView,
   type Chat,
   type ChatSummary,
@@ -52,7 +51,9 @@ import {
   type Turn,
   type WorkingMode,
 } from '../components/thread/view';
-import { ENGINE_SCHEMA } from './engine-store';
+import { lookOf } from './cards';
+import { pagePictureRef } from './engine-files';
+import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from './engine-store';
 
 export type { WorkingMode };
 export type JobStateContract = JobState;
@@ -972,25 +973,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 type StoredEngineEvent = { seq: number; event: Record<string, unknown> };
-const EVENT_PAGE = 1000;
 
 // The same stored events read as the events route (components/steps/events-server.ts):
 // one company's rows from the engine's events table, in stored order.
 async function readEngineEvents(client: SupabaseClient, companyId: string): Promise<StoredEngineEvent[]> {
-  // Supabase answers at most 1,000 rows a read, so the newest events need the later pages.
-  const stored: unknown[] = [];
-  for (;;) {
-    const { data, error } = await client
+  const { data: stored, error } = await readAllRows((from, to) =>
+    client
       .schema(ENGINE_SCHEMA).from('events')
       .select('*')
       .eq('client_id', companyId)
       .order('seq', { ascending: true })
-      .range(stored.length, stored.length + EVENT_PAGE - 1);
-    if (error) throw new Error('events could not be read');
-    const page: unknown[] = Array.isArray(data) ? data : [];
-    stored.push(...page);
-    if (page.length < EVENT_PAGE) break;
-  }
+      .range(from, to),
+  );
+  if (error) throw new Error('events could not be read');
   const rows: StoredEngineEvent[] = [];
   for (const raw of stored) {
     if (!isRecord(raw)) throw new Error('event row is malformed');
@@ -1016,11 +1011,7 @@ async function readEngineEvents(client: SupabaseClient, companyId: string): Prom
       if (raw.kind === 'step_event') event.event_type = 'step';
       else if (raw.kind === 'card_event') event.event_type = 'card';
     }
-    // The engine stores the agent's own messages and questions as named events: the chat's words sit in body.
-    if (isRecord(event.body) && typeof event.body.chat_id === 'string') {
-      event = { ...event, ...event.body, event_id: event.event_id };
-    }
-    rows.push({ seq, event });
+    rows.push({ seq, event: liftChatEvent(event) });
   }
   return rows.sort((a, b) => a.seq - b.seq);
 }
@@ -1094,15 +1085,6 @@ function isScreenRead(event: Record<string, unknown>): boolean {
 }
 
 // The look of a stored revision in the words lib/cards.ts reads.
-function lookOf(receipt: unknown): { look: string; look_lines?: string[] } | null {
-  if (!isRecord(receipt) || typeof receipt.status !== 'string') return null;
-  if (receipt.status === 'failed' || receipt.status === 'third_look_needed') {
-    return { look: `round ${receipt.round} of 3`, look_lines: receipt.failing_lines as string[] };
-  }
-  if (receipt.status === 'blocked') return { look: 'blocked', look_lines: receipt.failing_lines as string[] };
-  return { look: receipt.status === 'passed' ? 'passed' : 'not looked at' };
-}
-
 const PAGE_CARD_STATES: Record<string, string> = { live: 'live', waiting_on_owner: 'waiting_for_yes' };
 
 // The engine's page and quiz cards name their stored record; the card on screen
@@ -1154,7 +1136,14 @@ async function withRecordPayloads(
       payload: {
         ...(isQuiz
           ? { quiz_id: record.id, quiz_name: body.title ?? event.title }
-          : { page_id: record.id, page_name: event.title, campaign_run_id: event.run_id }),
+          : {
+              page_id: record.id,
+              page_name: event.title,
+              campaign_run_id: event.run_id,
+              picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'phone'),
+              narrow_picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'phone'),
+              wide_picture_ref: pagePictureRef(record.id, record.revision, body.pictures, 'desktop'),
+            }),
         state: PAGE_CARD_STATES[String(event.state)] ?? 'draft',
         layout_name: design.layout ?? null,
         art_direction: design.direction ?? null,
@@ -2040,7 +2029,9 @@ export async function loadThreadView(
     notice = latest.reason ?? 'The turn failed.';
   }
 
-  const questionId = active && active.waiting_on === 'owner' ? questionIdFromEvents(events) : null;
+  // From the waiting job, not the events: a poll reads only new events, and an old question stays among them.
+  const asked = active?.waiting_on === 'owner' ? active.payload.waiting_question : null;
+  const questionId = isRecord(asked) && typeof asked.question_id === 'string' ? asked.question_id : null;
 
   return {
     chat: toChatContract(chatForView, links),

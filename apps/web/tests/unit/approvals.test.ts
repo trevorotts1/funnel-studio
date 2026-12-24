@@ -250,6 +250,8 @@ function makeWorld(options: { withStoredPages?: boolean } = {}) {
     store,
     publishRecords,
     runApprovedAction: (approval) => {
+      // Like the real runner: asked again for the same approval, it does nothing more.
+      if (actionRuns.some((ran) => ran.approval_id === approval.approval_id)) return;
       if (approval.status === 'approved') actionRuns.push(approval);
     },
     now: () => new Date(nowMs),
@@ -1377,6 +1379,39 @@ test('FA-2: the publish detail source reads stored page records and a publish as
   assert.equal((await askWorld.store.list(COMPANY_A)).length, 0);
 });
 
+test('SEEIT: a publish ask shows the installed revision, with the engine\'s own kept pictures and page checks', () => {
+  const page = `${RUN}:solo:A`;
+  const files = (name: string) => ['phone', 'desktop'].map((view) => ({ view, file: `runs/${COMPANY_A}/${RUN}/solo/${name}-${view}.png` }));
+  const looked = (average: number, status = 'passed') => ({ status, round: 1, average, failing_lines: [], automatic_fails: [] });
+  const checks = [
+    { check_name: 'Page check', passed: true, detail: null },
+    { check_name: 'Measured design check', passed: false, detail: 'the button is 40 pixels high' },
+  ];
+  const engineRows = (live: unknown[]) => [
+    ...publicationRows().slice(0, 1),
+    storedEnvelope('page_revision', page, 3, { page_key: 'solo', version: 'A', pictures: files('r3'), look_receipt: looked(9) }),
+    // A later draft that nobody installed is not what this yes puts live.
+    storedEnvelope('page_revision', page, 4, { page_key: 'solo', version: 'A', pictures: files('r4'), look_receipt: looked(5, 'failed') }),
+    storedEnvelope('page_checks', `${page}:r3`, 1, { page_key: 'solo', version: 'A', revision: 3, measured_checks: checks }),
+    storedEnvelope('page_checks', `${page}:r4`, 1, { page_key: 'solo', version: 'A', revision: 4, measured_checks: [] }),
+    storedEnvelope('skill06_current', page, 1, {
+      page_key: 'solo',
+      version: 'A',
+      page_revision: 3,
+      funnel_name: 'Solo owners page',
+      preview_address: 'https://www.example.com/solo',
+      pictures: live,
+    }),
+  ];
+  const shown = (live: unknown[]) => publishPagesFromStoredRecords(engineRows(live), COMPANY_A, LOCATION, RUN)[0].versions;
+  const [version] = shown(files('live-A-r3'));
+  assert.equal(version.look, 'passed');
+  assert.equal(version.narrow_picture_ref, `${page}:r3:live_phone`);
+  assert.equal(version.wide_picture_ref, `${page}:r3:live_desktop`);
+  assert.deepEqual(version.measured_checks, checks);
+  assert.equal(shown([])[0].wide_picture_ref, `${page}:r3:desktop`, 'without a live picture, the built one is shown');
+});
+
 function stoppedTurn(turnId: string, approvalId: string, companyId = COMPANY_A): FakeRow {
   const details = { approval_id: approvalId, status: 'pending' };
   return {
@@ -1436,11 +1471,7 @@ test('FA-3: the first decision queues the approved action once and wakes the tur
     new SupabaseApprovalTurnStates(fake.client as unknown as SupabaseClient),
     () => new Date(T0),
   );
-  let resumes = 0;
-  world.deps.runApprovedAction = async (approval) => {
-    resumes += 1;
-    return run(approval);
-  };
+  world.deps.runApprovedAction = run;
   const stateOf = async (id: string) => (await jobs.getJob(id))?.state;
 
   assert.equal((await askViaRoute(world, { approval_id: 'approval_fa3', request: planRequest() })).res.status, 201);
@@ -1471,7 +1502,8 @@ test('FA-3: the first decision queues the approved action once and wakes the tur
   const second = await decideViaRoute(world, 'approval_fa3', { decision: 'decline' });
   assert.equal(second.json.replayed, true);
   assert.equal(second.json.approval.status, 'approved');
-  assert.equal(resumes, 1);
+  assert.equal((await actionJobs()).length, 1);
+  assert.equal((await jobs.listJobs({ company_id: COMPANY_A, states: ['queued'] })).length, 2, 'the turn and the action, once each');
 
   // A no wakes its turn too, so the chat is not left waiting for ever.
   assert.equal((await askViaRoute(world, { approval_id: 'approval_fa3_no', request: planRequest() })).res.status, 201);
@@ -1519,6 +1551,107 @@ test('FA-3: the first decision queues the approved action once and wakes the tur
   const expected = [asked, declinedTurn, ...(await actionJobs()).map((job) => job.job_id)];
   assert.equal(expected.length, 4);
   assert.deepEqual([...claimed].sort(), expected.sort());
+});
+
+test('FA-3: when waking the turn fails after the decision is saved, a second click does it, once', async () => {
+  for (const broken of ['insertJob', 'listJobs'] as const) {
+    const world = makeWorld();
+    const jobs = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });
+    const { job: asked } = await createJob(
+      jobs,
+      {
+        company_id: COMPANY_A,
+        kind: 'turn',
+        request_key: 'turn_asked',
+        waiting_on: 'approval',
+        reason: 'Waiting for the yes.',
+        payload: { turn_id: 'turn_asked', waiting_approval_id: 'approval_again' },
+      },
+      new Date(T0),
+    );
+    const fake = makeFakeSupabase({ turn_states: [stoppedTurn('turn_asked', 'approval_again')] });
+    const working = (jobs[broken] as (input: unknown) => Promise<unknown>).bind(jobs);
+    let down = true;
+    (jobs as unknown as Record<string, unknown>)[broken] = async (input: unknown) => {
+      if (down) throw new Error('the database did not answer');
+      return working(input);
+    };
+    world.deps.runApprovedAction = makeApprovalActionRunner(
+      jobs,
+      new SupabaseApprovalTurnStates(fake.client as unknown as SupabaseClient),
+      () => new Date(T0),
+    );
+    assert.equal((await askViaRoute(world, { approval_id: 'approval_again', request: planRequest() })).res.status, 201);
+
+    const first = await decideViaRoute(world, 'approval_again', { decision: 'approve' });
+    assert.equal(first.res.status, 500);
+    assert.equal(first.json.refusal, 'action_failed');
+    assert.equal((await jobs.getJob(asked.job_id))?.state, 'waiting');
+    assert.equal((await decideViaRoute(world, 'approval_again', { decision: 'approve' })).res.status, 500, 'still down');
+
+    down = false;
+    for (let click = 0; click < 2; click += 1) {
+      const again = await decideViaRoute(world, 'approval_again', { decision: 'approve' });
+      assert.equal(again.res.status, 200);
+      assert.equal(again.json.replayed, true);
+    }
+    assert.equal((await jobs.getJob(asked.job_id))?.state, 'queued', broken);
+    assert.equal(fake.tables.get('turn_states')![0].state.outcome, null);
+    assert.equal((await jobs.listJobs({ company_id: COMPANY_A, kind: 'light' })).length, 1);
+  }
+});
+
+test('FA-3: a decision heard twice never writes over a turn that has gone on since', async () => {
+  const fake = makeFakeSupabase({ turn_states: [stoppedTurn('turn_asked', 'approval_twice')] });
+  const row = fake.tables.get('turn_states')![0];
+  const goneOn = { turn_id: 'turn_asked', steps: ['one', 'two', 'three'], done: false, outcome: null };
+  let reads = 0;
+  const client = {
+    from: (table: string) => {
+      const query = fake.client.from(table);
+      const answer = query.then;
+      // Between this reader's read and its write, the other hearer woke the turn and the engine worked on.
+      query.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+        answer((value: { data: FakeRow[] }) => {
+          const seen = structuredClone(value);
+          if ((reads += 1) === 1) row.state = structuredClone(goneOn);
+          return resolve(seen);
+        }, reject);
+      return query;
+    },
+  };
+  const world = makeWorld();
+  assert.equal((await askViaRoute(world, { approval_id: 'approval_twice', request: planRequest() })).res.status, 201);
+  assert.equal((await decideViaRoute(world, 'approval_twice', { decision: 'approve' })).res.status, 200);
+  const approval = await world.store.get(COMPANY_A, 'approval_twice');
+  assert.ok(approval);
+  await new SupabaseApprovalTurnStates(client as unknown as SupabaseClient).decided(approval, new Date(T0));
+  assert.equal(reads, 2);
+  assert.deepEqual(row.state, goneOn);
+});
+
+test('a run-out approval takes no decision, before and after the keeper closes it', async () => {
+  const world = makeWorld();
+  assert.equal((await askViaRoute(world, { approval_id: 'approval_late', request: planRequest() })).res.status, 201);
+  const stored = await world.store.get(COMPANY_A, 'approval_late');
+  assert.ok(stored);
+  for (const [status, now] of [['pending', Date.parse(stored.request.expires_at)], ['expired', T0]] as const) {
+    const store = { ...world.store, get: async () => ({ ...stored, status }), decide: () => assert.fail('nothing is saved') };
+    await assert.rejects(
+      decideApproval({
+        store: store as unknown as typeof world.store,
+        companyId: COMPANY_A,
+        approvalId: 'approval_late',
+        decision: 'approved',
+        actor: { kind: 'owner', id: OWNER_A },
+        decidedIn: 'app',
+        now: new Date(now),
+        runApprovedAction: () => assert.fail('nothing is carried out'),
+        events: null,
+      }),
+      (error: unknown) => error instanceof ApprovalsError && error.code === 'approval_expired' && error.status === 409,
+    );
+  }
 });
 
 test('FA-3: an approve with no runner fails loudly and leaves the record pending', async () => {
