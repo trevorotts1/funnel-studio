@@ -95,6 +95,7 @@ export type ComposerSlotProps = {
   chat_id: string | null;
   page_ref: string | null;
   working_mode: WorkingMode;
+  campaign_run_id: string | null;
 };
 export type StepsSlotProps = { chat_id: string; origin_tag: string; turn_id: string };
 export type CardsSlotProps = {

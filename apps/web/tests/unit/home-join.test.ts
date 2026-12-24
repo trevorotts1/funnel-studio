@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
 import { FakeElement, installFakeDom } from '../setup/fake-dom';
+import * as React from 'react';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { getAdsRouteDeps, makeAdsRoute } from '../../src/app/api/ads/route';
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import { DockedAgentSlot, makeThreadSlots, rememberOpenChat } from '../../src/app/c/frame-slots';
 import { HomeHost } from '../../src/components/home/HomeHost';
 import type { AdPicker } from '../../src/components/picker/AdPicker';
 import type { AdView } from '../../src/lib/ads';
@@ -251,7 +254,7 @@ test('HOME: the first-campaign line shows only with no campaign, read from the c
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      assert.deepEqual(calls.map((call) => call.url), ['/api/chats']);
+      assert.deepEqual(calls.map((call) => call.url).sort(), ['/api/ads', '/api/chats', '/api/command', '/api/connect']);
       const words = container.textContent ?? '';
       await act(async () => root.unmount());
       return words;
@@ -271,4 +274,116 @@ test('HOME: the first-campaign line shows only with no campaign, read from the c
       else globals[key] = value;
     }
   }
+});
+
+// The app's own routes as the browser sees them; each named address gets its answer.
+async function onScreen(
+  element: React.ReactElement,
+  answers: Record<string, unknown>,
+  look: (screen: { container: FakeElement; calls: Array<{ url: string; init: RequestInit }>; settle: () => Promise<void> }) => Promise<void>,
+): Promise<void> {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const saved = { document: globals.document, window: globals.window, IS_REACT_ACT_ENVIRONMENT: globals.IS_REACT_ACT_ENVIRONMENT, fetch: globals.fetch };
+  const { document, window } = installFakeDom();
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  Object.assign(globals, {
+    document, window, IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      calls.push({ url: String(input), init });
+      const found = answers[String(input).split('?')[0]];
+      return found ? Response.json(found) : new Response('no', { status: 503 });
+    },
+  });
+  const container = document.createElement('div') as FakeElement;
+  document.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 5))));
+  try {
+    await act(async () => root.render(element));
+    await settle();
+    await look({ container, calls, settle });
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete globals[key];
+      else globals[key] = value;
+    }
+  }
+}
+
+const CONNECTED = {
+  ok: true,
+  report: {
+    model_connections: [],
+    convert_and_flow: { state: 'linked', last_worked_at: null, note: null },
+    browser: { lane: 'cloud_browser' },
+    checked_at: '2026-12-23T10:00:00Z',
+  },
+};
+
+test('F74-A3: Home reads what is linked, so only a starter whose tool is not linked says "link it first"', async () => {
+  const state = homeReducer(initialHomeState(), { type: 'select_starter', id: 'make_page' });
+  const element = createElement(HomeHost, { initial_state: state, has_campaign: true });
+  const blocked = async (answers: Record<string, unknown>) => {
+    let count = -1;
+    await onScreen(element, answers, async ({ container }) => {
+      count = (container.textContent ?? '').split('link it first').length - 1;
+    });
+    return count;
+  };
+  const figma = { ok: true, state: 'done', message: 'linked', details: { linked: true } };
+  assert.equal(await blocked({}), 3, 'ads, Figma and Convert & Flow');
+  assert.equal(await blocked({ '/api/connect': CONNECTED }), 2);
+  assert.equal(await blocked({ '/api/connect': CONNECTED, '/api/command': figma }), 1);
+});
+
+type Handlers = { onClick?: () => void };
+function handlersOf(node: unknown): Handlers {
+  const key = Object.keys(node as object).find((name) => name.startsWith('__reactProps'));
+  return key ? (node as Record<string, Handlers>)[key] : {};
+}
+function everyNode(node: { childNodes?: unknown }): unknown[] {
+  return [node, ...Array.from((node.childNodes ?? []) as Iterable<{ childNodes?: unknown }>).flatMap(everyNode)];
+}
+
+test('F74-A4: the mode chip of a conversation changes the stored mode of its own campaign through the mode command', async () => {
+  const props = { chat_id: 'chat_1', page_ref: null, working_mode: 'do_it_for_me' as const, campaign_run_id: 'run_spring' };
+  const element = createElement(React.Fragment, null, (makeThreadSlots().composer as (p: typeof props) => React.ReactNode)(props));
+  await onScreen(element, { '/api/connect': CONNECTED, '/api/command': { state: 'done', message: 'Changed.' } }, async ({ container, calls, settle }) => {
+    const press = async (words: string) => {
+      const found = everyNode(container).filter((node) => handlersOf(node).onClick && ((node as FakeElement).textContent ?? '').includes(words)).at(-1);
+      assert.ok(found, words);
+      await act(async () => handlersOf(found).onClick!());
+      await settle();
+    };
+    await press('Do it for me');
+    await press('Let me drive');
+    const sent = calls.filter((call) => call.url === '/api/command').map((call) => JSON.parse(String(call.init.body)).command);
+    assert.deepEqual(sent.find((command) => command.action === 'campaign.set_mode'), {
+      action: 'campaign.set_mode', inputs: { working_mode: 'drive_it_myself' }, run_id: 'run_spring',
+    });
+    assert.ok((container.textContent ?? '').includes('Let me drive'), 'the chip shows the mode the engine took');
+  });
+});
+
+test('F75-A5: the docked agent keeps the chat that was open, and after a reload takes the newest chat of the open campaign', async () => {
+  const chat = (chat_id: string, last_activity_at: string, campaign_run_ids: string[]) => ({
+    chat_id, company_id: COMPANY, title: chat_id, state: 'idle', last_activity_at, hidden: false, campaign_run_ids, created_at: '2026-12-01T10:00:00Z',
+  });
+  const answers = {
+    '/api/chats': { ok: true, chats: [chat('chat_new', '2026-12-23T10:00:00Z', []), chat('chat_spring', '2026-12-22T10:00:00Z', ['run_spring'])] },
+  };
+  const docked = (path: string) => createElement(PathnameContext.Provider, { value: path }, createElement(DockedAgentSlot));
+  const asked = async (path: string) => {
+    let found: string | null = null;
+    await onScreen(docked(path), answers, async ({ calls }) => {
+      const last = calls.filter((call) => call.url.startsWith('/api/message')).at(-1);
+      found = last ? new URL(last.url, APP).searchParams.get('chat_id') : null;
+    });
+    return found;
+  };
+  assert.equal(await asked('/pages'), 'chat_new');
+  assert.equal(await asked('/p/run_spring/run_spring:home:A'), 'chat_spring');
+  rememberOpenChat('chat_open');
+  assert.equal(await asked('/pages'), 'chat_open');
 });

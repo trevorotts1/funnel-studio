@@ -25,7 +25,15 @@ import {
 } from '../../src/lib/jobs';
 import type { SandboxCreateParams, SandboxLike } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
-import { createSessionThreadDeps, sendOwnerMessage } from '../../src/lib/thread';
+import { stoppedCardsForEvents } from '../../src/components/thread/view';
+import {
+  confirmUndoAfter,
+  createSessionThreadDeps,
+  loadThreadView,
+  previewUndoAfter,
+  sendOwnerMessage,
+  stopTurn,
+} from '../../src/lib/thread';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -896,4 +904,99 @@ test('the keeper route starts work with the production runner and keeps the dail
     globalThis.fetch = realFetch;
     engine.close();
   }
+});
+
+// ---------------------------------------------------------------------------
+// F75: what a chat queues is carried out by this same runner
+// ---------------------------------------------------------------------------
+
+const PAGE = `${RUN}:home:A`;
+const SCOPE = { schema_version: '1.0', client_id: A, workspace_id: 'ws_1', location_id: 'loc_1', run_id: RUN };
+const asOwner = { companyId: A, userId: OWNER, role: 'owner' as const };
+const chatDeps = (h: ReturnType<typeof harness>) => {
+  const client = h.db as unknown as SupabaseClient;
+  return { ...createSessionThreadDeps({ url: '', publicKey: '', token: '', client, engineClient: client, now: h.now }), jobs: h.jobs };
+};
+
+// The engine's side: its records, and its own answer to one command.
+function commandEngine(run: (command: Row, h: ReturnType<typeof harness>) => Row): ReturnType<typeof harness> {
+  const h: ReturnType<typeof harness> = harness((body) => {
+    if (body.op === 'turn') return { state: 'done' };
+    if (body.op === 'command') return run(body.command, h);
+    return { records: body.kinds[0] === 'campaign' ? [{ ...SCOPE, revision: 7 }] : [{ ...SCOPE, binding_id: 'binding_1' }] };
+  });
+  return h;
+}
+
+test('F75-A3: Stop has the engine stop the campaign for this chat, and its stopped card comes into the conversation', async () => {
+  const h = commandEngine((command, { db }) => {
+    if (command.action !== 'campaign.stop' || command.target.id !== RUN || command.expected_revision !== 7) return { state: 'refused' };
+    db.tables.events.push({
+      client_id: A, event_id: 'card:stopped', run_id: RUN, seq: 3, kind: 'card_event',
+      text: JSON.stringify({
+        ...SCOPE, event_id: 'card:stopped', occurred_at: T, event_type: 'card', card_kind: 'stopped', origin: command.origin,
+        record: { kind: 'campaign', id: RUN }, title: 'Stopped', state: 'done', pictures: [], next_actions: [],
+        content: { stopped: ['Stopped writing the page'], finished: ['Finished the offer'], could_not_stop: [] },
+      }),
+    });
+    return { state: 'done', message: 'Stopped.' };
+  });
+  const deps = chatDeps(h);
+  const turn = await queueTurn(h.jobs);
+  await h.jobs.claimQueued(turn.job_id, A, 0, T, '2026-12-23T19:00:00Z', null); // a keeper is at work on it
+  assert.equal((await stopTurn(deps, asOwner, CHAT)).already, false);
+  assert.equal((await stopTurn(deps, asOwner, CHAT)).already, true);
+  await h.keep(false);
+
+  assert.equal(h.calls.filter((call) => call.body.op === 'command').length, 1, 'pressing Stop twice stops once');
+  const view = await loadThreadView(deps, asOwner, CHAT);
+  assert.deepEqual(stoppedCardsForEvents(view.events).map(({ card }) => card), [
+    { stopped: ['Stopped writing the page'], finished: ['Finished the offer'], could_not_stop: [] },
+  ]);
+});
+
+test('F75-A3: a queued message starts after the running turn although nobody opens the chat', async () => {
+  const h = harness(() => ({ state: 'done' }));
+  h.db.tables.queued_messages = [
+    { id: '66666666-6666-4666-8666-666666666666', company_id: A, chat_id: CHAT, text: 'And a thank-you page.', page_ref: null, request_key: 'req_3', turn_id: null, created_at: T, consumed_at: null },
+  ];
+  await queueTurn(h.jobs);
+  await h.keep(false);
+  await h.keep(false);
+  await h.keep(false);
+  assert.deepEqual(h.calls.map((call) => call.body.owner_message), ['The evening class.', 'And a thank-you page.'], 'in order and once');
+  assert.ok(h.db.tables.queued_messages[0].consumed_at);
+});
+
+test('F75-A4: confirmed undos are carried out one after another by the runner, and are not offered again', async () => {
+  const record = (kind: string, id: string, revision: number, body: Row): Row => ({
+    client_id: A, kind, record_id: id, run_id: RUN, revision, seq: revision,
+    text: JSON.stringify({ ...SCOPE, kind, record_id: id, revision, body }),
+  });
+  let present = 0;
+  // As the engine saves a revision: the page record and the note that says how it was made.
+  const save = (h: ReturnType<typeof harness>, change_kind: string) => {
+    present += 1;
+    h.db.tables.records.push(
+      record('page_revision', PAGE, present, {}),
+      record('page_history', `${PAGE}:r${present}`, present, { revision: present, at: '2026-12-23T18:01:00Z', change_kind, description: `Revision ${present}` }),
+    );
+  };
+  // The engine undoes only the revision that is the page's newest one.
+  const h = commandEngine((command, own) => {
+    const right = command.action === 'page.undo_revision' && command.target.id === PAGE;
+    if (!right || command.inputs.revision !== present || command.expected_revision !== present) return { state: 'refused', message: 'It has changed.' };
+    save(own, 'undo');
+    return { state: 'done' };
+  });
+  h.db.tables.turns[1].created_at = '2026-12-23T18:00:30Z';
+  for (let made = 0; made < 3; made += 1) save(h, 'change');
+  const deps = chatDeps(h);
+  await confirmUndoAfter(deps, asOwner, CHAT, TURN_1, true);
+  await h.keep(false);
+
+  const jobs = await h.jobs.listJobs({ kind: 'light' });
+  assert.deepEqual(jobs.map((job) => [job.state, job.reason]), [['done', null], ['done', null], ['done', null]]);
+  assert.equal(present, 6);
+  assert.deepEqual((await previewUndoAfter(deps, asOwner, CHAT, TURN_1)).revisions, []);
 });

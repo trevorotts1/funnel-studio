@@ -36,7 +36,7 @@ import {
 } from '../../lib/starters';
 import { COMING_IN_BUILD } from '../../lib/nav';
 import { Tag } from '../ui/primitives';
-import { ComposerBox } from '../composer/ComposerBox';
+import { ComposerBox, useLinkedTools } from '../composer/ComposerBox';
 import { ToolIcons } from '../composer/ToolIcon';
 
 export type AdPickerChoice = { name: string; ad_id?: string };
@@ -55,6 +55,8 @@ export type HomeScreenProps = {
   campaign_run_id?: string | null;
   model_connections?: readonly ModelConnection[];
   linked_tools?: LinkedTools;
+  // Asked in the browser when linked_tools is left out.
+  load_linked_tools?: () => Promise<LinkedTools>;
   strip_dismissed?: boolean;
   initial_state?: Partial<HomeState>;
   run_command?: (command: PhaseOneCommand) => Promise<unknown> | unknown;
@@ -211,7 +213,8 @@ export function HomeScreen({
   working_mode = 'do_it_for_me',
   campaign_run_id = null,
   model_connections = [],
-  linked_tools = {},
+  linked_tools: given_tools,
+  load_linked_tools,
   strip_dismissed = false,
   initial_state,
   run_command,
@@ -233,6 +236,7 @@ export function HomeScreen({
   const pageStarters = startersOnPage(state.page);
   const connectionsReady = brainFolded();
   const [campaignFound, setCampaignFound] = useState(false);
+  const linked_tools = useLinkedTools(given_tools, load_linked_tools);
 
   useEffect(() => {
     if (has_campaign || !load_has_campaign) return;

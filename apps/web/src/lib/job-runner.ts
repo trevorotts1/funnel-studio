@@ -10,6 +10,7 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import https from 'node:https';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { engineCommand, readCommand } from '../app/api/command/route-factory';
 import { agentWordsForTurn, normalizeThreadEvent, type ThreadEvent } from '../components/thread/view';
 import { createSupabaseConnectRecordStore, createSupabaseSecretVault } from '../components/connect/supabase-adapters';
 import {
@@ -46,7 +47,7 @@ import {
   type ModelCredential,
   type SandboxFactory,
 } from './sandbox';
-import { createSessionThreadDeps, prepareTurnForAgent, type ThreadDeps } from './thread';
+import { createSessionThreadDeps, prepareTurnForAgent, promoteQueuedAfterTurn, type ThreadDeps } from './thread';
 
 // The engine function's own host-level action for the pinned engine's timed work.
 export const ENGINE_TICK_ACTION = 'engine.tick';
@@ -297,6 +298,17 @@ async function approvedActionCommand(rt: Runtime, job: JobRow): Promise<Answer |
   };
 }
 
+// An app command queued from a chat ({ name, input }): made whole the way the command route does it.
+async function queuedAppCommand(rt: Runtime, job: JobRow): Promise<Answer | null> {
+  const { command, asked_by: ownerId, origin_tag: origin } = job.payload;
+  const checked = readCommand({ command: { ...(command as Answer), origin } });
+  if (!checked || typeof ownerId !== 'string') return null;
+  const session = { userId: ownerId, companyId: job.company_id, role: 'owner' as const };
+  const whole = await engineCommand(session, checked, { fetchImpl: rt.fetchImpl });
+  const key = `app_${job.job_id}`; // a second try after a cut-off call is the same request to the engine
+  return whole && { ...whole, command_id: key, request_key: key };
+}
+
 async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
   const tick = job.request_key.startsWith(TIMED_ENGINE_PREFIX);
   let command: unknown;
@@ -310,6 +322,7 @@ async function runLight(rt: Runtime, job: JobRow): Promise<JobOutcome> {
     command = await approvedActionCommand(rt, job);
   } else {
     command = job.payload.command;
+    if (isRecord(command) && typeof command.name === 'string') command = await queuedAppCommand(rt, job);
   }
   if (!isRecord(command)) return { state: 'failed', reason: 'This job names no work the engine can do.' };
   if (command.client_id !== job.company_id) return { state: 'failed', reason: 'This job names another company.' };
@@ -514,6 +527,21 @@ async function wakeDecidedTurn(client: SupabaseClient, jobs: JobStore, job: JobR
   await makeApprovalActionRunner(jobs, new SupabaseApprovalTurnStates(client), now)(approval);
 }
 
+// A message queued while the agent worked goes on when that turn is over, with no screen open.
+async function promoteQueuedMessages(client: SupabaseClient, jobs: JobStore, now: () => Date): Promise<void> {
+  const { data } = await client
+    .from('queued_messages')
+    .select('company_id, chat_id')
+    .is('consumed_at', null)
+    .order('created_at', { ascending: true });
+  const deps = { ...createSessionThreadDeps({ url: '', publicKey: '', token: '', client, engineClient: client, now }), jobs };
+  const chats = new Map((data ?? []).map((row) => [row.chat_id as string, row.company_id as string]));
+  for (const [chatId, companyId] of chats) {
+    // One chat that cannot be read holds up no other; the next keeper looks again.
+    await promoteQueuedAfterTurn(deps, { companyId, userId: 'keeper', role: 'owner' }, chatId).catch(() => undefined);
+  }
+}
+
 // Before a keeper run: a job that waited for a model, for the Convert & Flow sign-in or for
 // a decision goes back in line once its own company has it. The owner's answer to a
 // question is a turn of its own.
@@ -525,6 +553,7 @@ export async function wakeWaitingJobs(
   const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
   const jobs = options.jobs ?? createSupabaseJobStore({ client });
   const now = options.now ?? (() => new Date());
+  await promoteQueuedMessages(client, jobs, now).catch(() => undefined);
   for (const job of await jobs.listJobs({ states: ['waiting'] })) {
     if (job.waiting_on === 'owner') continue;
     try {
