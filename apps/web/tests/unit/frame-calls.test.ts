@@ -2,8 +2,8 @@
 // Center the page has no cookie, so any other call is refused with 401.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import '../setup/safe-assert';
@@ -31,12 +31,28 @@ const ALLOWED: Record<string, string> = {
   'lib/auth/client.ts': 'apiFetch itself',
   'app/embed/embed-frame.tsx': 'the framed sign-in: there is no session yet',
   'app/sign-in/sign-in-form.tsx': 'the top-page sign-in: there is no session yet',
-  'lib/auth/frame-boxes.ts': 'server only: reads the paired boxes',
-  'lib/engine.ts': 'server only: calls the engine function',
 };
 const OTHER_WAYS = new Set(['fetch', 'EventSource', 'WebSocket', 'XMLHttpRequest', 'sendBeacon']);
 const ADDRESS_ATTRIBUTES = new Set(['src', 'srcSet', 'href', 'action', 'formAction', 'poster', 'data']);
 const OWN_CALL = /['"`]\/api\/|\b[A-Z_]+_ROUTE\b/;
+
+// Browser code: every 'use client' file and every file those import as more than a type. The rest runs on the server.
+function browserFiles(): string[] {
+  const queue = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
+    .filter((name) => /\.tsx?$/.test(name) && /^\s*['"]use client['"]/.test(readFileSync(join(SRC, name), 'utf8')));
+  const seen = new Set(queue);
+  for (const name of queue) {
+    for (const [, path] of readFileSync(join(SRC, name), 'utf8').matchAll(/^(?:import|export)\s+(?!type\b)(?:[^'";]*?from\s+)?['"](\.[^'"]+)['"]/gm)) {
+      const base = resolve(SRC, name, '..', path);
+      const found = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].find(existsSync);
+      assert.ok(found, `${name} imports ${path}`);
+      const next = relative(SRC, found);
+      if (!seen.has(next)) queue.push(next);
+      seen.add(next);
+    }
+  }
+  return queue;
+}
 
 function otherWays(file: string, text: string): string[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
@@ -62,8 +78,10 @@ function otherWays(file: string, text: string): string[] {
 }
 
 test('no browser code calls the app any other way than apiFetch', () => {
-  const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((name) => /\.tsx?$/.test(name) && !(name in ALLOWED));
-  assert.ok(files.length > 150, `the source files were found: ${files.length}`);
+  const files = browserFiles().filter((name) => !(name in ALLOWED));
+  for (const known of ['components/thread/view.ts', 'lib/steps.ts', 'lib/setup.ts', 'components/more/model.ts', 'components/cards/PictureCard.tsx']) {
+    assert.ok(files.includes(known), `${known} is browser code`);
+  }
   assert.deepEqual(files.flatMap((name) => otherWays(name, readFileSync(join(SRC, name), 'utf8'))), []);
 });
 
