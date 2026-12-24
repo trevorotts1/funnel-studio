@@ -1,10 +1,12 @@
 // What the engine's stored records say about one page of the signed-in company:
 // its name and address, whether its source is stored, and the brand's colours.
 
+import { defaultFileHref } from './cards';
+import { pagePictureRef } from './engine-files';
 import type { EditorPageInfo } from './preview';
 import type { EngineRecord } from './engine-records';
 
-export const STORED_PAGE_KINDS = ['page_revision', 'skill06_current', 'skill06_publish', 'destination', 'offer'] as const;
+export const STORED_PAGE_KINDS = ['page_revision', 'skill06_current', 'skill06_publish', 'destination', 'offer', 'placed_picture'] as const;
 
 export type StoredPage = { page_info: EditorPageInfo | null; brand_colours: string[] };
 
@@ -12,6 +14,14 @@ const isObject = (value: unknown): value is Record<string, any> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const word = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter(isObject) : []);
+
+// A page's own place in Convert & Flow, as Skill 6 opens it (engine adapters/skill06/module.py, _builder_url).
+export function pageBuilderUrl(locationId: unknown, pageId: unknown): string | null {
+  const [location, page] = [word(locationId), word(pageId)];
+  return location && page
+    ? `https://app.convertandflow.com/v2/location/${encodeURIComponent(location)}/page-builder/${encodeURIComponent(page)}`
+    : null;
+}
 
 // Records of one kind arrive oldest first, one per record id.
 export function storedPage(records: readonly EngineRecord[], pageRef: string): StoredPage {
@@ -37,9 +47,11 @@ export function storedPage(records: readonly EngineRecord[], pageRef: string): S
     .filter((hex): hex is string => Boolean(hex))
     .map((hex) => `#${hex.length === 3 ? [...hex].map((digit) => digit + digit).join('') : hex}`);
 
-  // The page's own place in Convert & Flow, as Skill 6 opens it (engine adapters/skill06/module.py, _builder_url).
-  const location = word(place?.location_id);
-  const pageId = word(placedVersion?.page_id);
+  // The picture taken of the address this page has now; one of an earlier address shows another page.
+  const pictureId = `${runId}:${pageKey}`;
+  const taken = records.filter((record) => record.kind === 'placed_picture' && record.record_id === pictureId).at(-1);
+  const picture = isObject(taken?.body) && word(placed?.address) && taken.body.address === placed?.address ? taken.body : null;
+  const pictureRef = picture && pagePictureRef(pictureId, taken?.revision, picture.pictures, 'desktop', 'placed_');
 
   let pageInfo: EditorPageInfo | null = null;
   if (source || current || published || placedVersion) {
@@ -47,10 +59,8 @@ export function storedPage(records: readonly EngineRecord[], pageRef: string): S
       name: word(current?.seo?.title) || word(current?.funnel_name) || pageKey,
       address: word(published?.address) || word(placed?.address) || word(current?.preview_address),
       has_source: source !== null,
-      convert_and_flow_url:
-        location && pageId
-          ? `https://app.convertandflow.com/v2/location/${encodeURIComponent(location)}/page-builder/${encodeURIComponent(pageId)}`
-          : null,
+      ...(pictureRef ? { picture_src: defaultFileHref(pictureRef), picture_taken_at: word(picture?.taken_at) } : {}),
+      convert_and_flow_url: pageBuilderUrl(place?.location_id, placedVersion?.page_id),
     };
   }
   return { page_info: pageInfo, brand_colours: [...new Set(colours)] };

@@ -706,6 +706,7 @@ function engineHarness() {
       pictures: [{ view: 'phone', file: `runs/${COMPANY_B}/run_b/r1.png` }],
     },
     [`skill06_install|${PAGE}:r3|1`]: { pictures: [{ view: 'phone', file: `${kept}solo/live-A-r3-390.png` }] },
+    [`placed_picture|${RUN}:old|2`]: { pictures: [{ view: 'desktop', file: `${kept}placed/old-r2-1440.png` }] },
     [`page_checks|${PAGE}:r3|1`]: { measured_checks: [{ check_name: 'Page check', passed: true, detail: null }] },
     [`quiz|${QUIZ}|2`]: { questions: [{ id: 'q1' }] },
   };
@@ -723,6 +724,7 @@ function engineHarness() {
     [`${key}solo/A/r3.html`, bytes(`<html><body>${PRIVATE_MARKER}</body></html>`)],
     [`${key}solo/A/r3-390.png`, bytes('phone picture')],
     [`${key}solo/live-A-r3-390.png`, bytes('live phone picture')],
+    [`${key}placed/old-r2-1440.png`, bytes('placed page picture')],
     [`${key}creative/ad.png`, bytes('ad picture')],
     [`${key}quiz-view/run_demo_1_quiz/q1/r2.html`, bytes('<html><body>Step one</body></html>')],
     [`companies/${COMPANY_B}/runs/run_b/r1.html`, bytes('other company')],
@@ -764,6 +766,9 @@ test('SEEIT: the engine\'s page pictures open for their own company only, and ne
   assert.equal(await own.text(), 'phone picture');
   assert.equal(await (await picture(`${PAGE}:r3:live_phone`, TOKEN_A)).text(), 'live phone picture');
 
+  assert.equal(await (await picture('run:demo_1:old:r2:placed_desktop', TOKEN_A)).text(), 'placed page picture');
+
+  assert.equal((await picture('run:demo_1:old:r2:placed_desktop', TOKEN_B)).status, 404);
   assert.equal((await picture(`${PAGE}:r3:phone`)).status, 401);
   assert.equal((await picture(`${PAGE}:r3:phone`, TOKEN_B)).status, 404);
   assert.equal((await picture(`${PAGE}:r4:phone`, TOKEN_A)).status, 404, 'another company\'s file');

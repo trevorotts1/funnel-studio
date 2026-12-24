@@ -55,6 +55,8 @@ import {
 } from '../../lib/preview';
 import { blockMapSchema } from '../../lib/contract';
 import { annotateHtml, hiddenBlockIds, selectionChannel, selectionScriptBody } from '../../lib/select';
+import { timeWords } from '../../lib/cards';
+import { StoredPicture } from '../cards/StoredPicture';
 import { slotElementId } from '../frame/AppFrame';
 import { OlderVersionMark } from '../history';
 import { Button, LoadingCard, cx } from '../ui/primitives';
@@ -263,6 +265,8 @@ function NotProductPage({
   chatId?: string | null;
 }) {
   const picture = safePictureSrc(pageInfo.picture_src);
+  const stored = /^\/api\/files\/([^?]+)$/.exec(picture ?? '')?.[1]; // asked for with the session, as inside Command Center there is no cookie
+  const shown = { className: 'fs-editor-not-product-picture', alt: `Picture of ${pageInfo.name || 'this page'}` };
   const convertAndFlow = safeHttpsUrl(pageInfo.convert_and_flow_url);
   const target = convertAndFlow ?? safeHttpsUrl(pageInfo.address);
   return (
@@ -276,7 +280,12 @@ function NotProductPage({
       <div className="fs-editor-not-product" data-not-product-page="true">
         <h1 className="fs-editor-not-product-title">{pageInfo.name || 'This page'}</h1>
         {picture ? (
-          <img className="fs-editor-not-product-picture" src={picture} alt={`Picture of ${pageInfo.name || 'this page'}`} />
+          <>
+            {stored ? <StoredPicture pictureRef={decodeURIComponent(stored)} {...shown} /> : <img src={picture} {...shown} />}
+            {pageInfo.picture_taken_at ? (
+              <p className="fs-editor-not-product-line">Picture taken {timeWords(pageInfo.picture_taken_at)}.</p>
+            ) : null}
+          </>
         ) : (
           <p className="fs-editor-not-product-line">No picture is stored for this page.</p>
         )}
