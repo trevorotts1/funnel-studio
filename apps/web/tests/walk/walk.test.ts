@@ -174,8 +174,6 @@ test('WALK: one client from start to finish', async (t) => {
         const made = await support('companies', { company_name: client.name });
         assert.equal(made.status, 201, made.text);
         client.company = made.json.company.company_id;
-        const on = await support(`companies/${client.company}/app`, { app_on: true });
-        assert.equal(on.status, 200, on.text);
         const code = await support('pairing-codes', { company_id: client.company, owner_email: client.box.owner });
         assert.equal(code.status, 201, code.text);
         client.code = code.json.code;
@@ -193,6 +191,19 @@ test('WALK: one client from start to finish', async (t) => {
         const paired = await pair(client.code);
         assert.equal(paired.status, 201, paired.text);
         assert.equal(paired.json.company_id, client.company);
+      }
+    });
+
+    // The order of the go-live steps: a company is switched on once its box has moved its campaigns in, even when it has none.
+    await step('each box moves its campaigns in and support switches the app on', null, async () => {
+      for (const client of clients) {
+        const switchOn = () => support(`companies/${client.company}/app`, { app_on: true });
+        const early = await switchOn();
+        assert.deepEqual([early.status, early.json?.refusal], [409, 'campaigns_not_moved'], early.text);
+        const moved = await stack.moveIn(client.box);
+        assert.match(moved, /"state": ?"done"/, moved);
+        const on = await switchOn();
+        assert.equal(on.status, 200, on.text);
       }
     });
 
