@@ -39,6 +39,9 @@ import { approvalsPass, signJobPass } from './launch-approvals';
 import {
   createSupabaseJobStore,
   easternDay,
+  finishJob,
+  heartbeatJob,
+  makesPicture,
   REASON_DATABASE_BUSY,
   resumeWaitingJob,
   TIMED_ENGINE_PREFIX,
@@ -51,9 +54,12 @@ import {
   type WaitingOn,
 } from './jobs';
 import {
+  computerAtWork,
   createSandboxJobRunner,
   DEFAULT_JOB_TIME_LIMIT_SECONDS,
   hostOfAddress,
+  jobComputer,
+  type JobSandboxFinder,
   type ModelCredential,
   type SandboxFactory,
 } from './sandbox';
@@ -98,6 +104,7 @@ export type ProductionJobRunnerOptions = {
   jobs?: JobStore;
   fetchImpl?: typeof fetch;
   createSandbox?: SandboxFactory;
+  findSandbox?: JobSandboxFinder;
   resolveCname?: (host: string) => Promise<string[]>;
   now?: () => Date;
 };
@@ -109,6 +116,7 @@ type Runtime = {
   supabaseUrl: string;
   fetchImpl?: typeof fetch;
   createSandbox?: SandboxFactory;
+  findSandbox?: JobSandboxFinder;
   resolveCname: (host: string) => Promise<string[]>;
   now: () => Date;
   remainingMs: () => number;
@@ -540,10 +548,12 @@ function notSetUp(setting: string): JobOutcome {
   return { state: 'failed', reason: `Pages cannot be built yet: the setting ${setting} is missing or not right.` };
 }
 
+// Starts the job's own cloud computer, which works on with no keeper holding it, or looks in on the one at work.
 async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
   const caf = cafLinkService(rt.client, rt.now);
-  const gate = await caf.browserJobGate(job.company_id);
-  if (!gate.allowed) return { state: 'waiting', waiting_on: gate.waiting_on, reason: gate.line };
+  const atWork = computerAtWork(job);
+  const gate = atWork ? null : await caf.browserJobGate(job.company_id);
+  if (gate && !gate.allowed) return { state: 'waiting', waiting_on: gate.waiting_on, reason: gate.line };
 
   const signingSecret = process.env.SUPABASE_JWT_SECRET;
   if (!signingSecret) return notSetUp('SUPABASE_JWT_SECRET');
@@ -557,21 +567,20 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   // The company's own model writes the page and looks at it, so no sandbox is started without one.
   const noModel = missingModelLine(connection);
   const { command } = job.payload;
-  if (noModel && Array.isArray(command) && ['page.build', 'page.build_version_b'].includes(command[command.indexOf('--action') + 1])) {
+  if (!atWork && noModel && Array.isArray(command) && ['page.build', 'page.build_version_b'].includes(command[command.indexOf('--action') + 1])) {
     return { state: 'waiting', waiting_on: 'model', reason: noModel };
   }
-  const pageHosts = await ownPageHosts(rt, job);
-  const timeLimitSeconds = Math.min(DEFAULT_JOB_TIME_LIMIT_SECONDS, rt.remainingMs() / 1000);
-  const startedAt = rt.now().getTime();
+  const timeLimitSeconds = DEFAULT_JOB_TIME_LIMIT_SECONDS;
+  let startedAt = atWork ? jobComputer(job)?.started_at : undefined;
   let login: string | null = null;
   let databaseBusy = false;
   const runInSandbox = createSandboxJobRunner({
     image: process.env.UFA_SANDBOX_IMAGE || undefined,
-    // shortcut: a longer build is carried on from its stored steps by the next keeper;
-    // start the sandbox detached if builds often outlive one keeper run.
+    // shortcut: a build over 30 minutes is carried on from its stored steps in a new computer; a longer limit
+    // needs a longer job login too (0015_job_logins.sql).
     timeLimitSeconds,
-    addresses: () => ({
-      convertAndFlow: [...CAF_HOSTS, ...pageHosts],
+    addresses: async () => ({
+      convertAndFlow: [...CAF_HOSTS, ...(await ownPageHosts(rt, job))],
       signInMint: SIGN_IN_MINT_HOSTS,
       model: connection ? [connection.address] : [],
       supabase: [rt.supabaseUrl, database.host, appOrigin], // the app's own places
@@ -601,18 +610,23 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       const key = await createSupabaseSecretVault(rt.client).read(job.company_id, connection.key_name);
       return key ? { host: hostOfAddress(connection.address), headers: modelHeaders(connection.kind, key) } : null;
     },
+    readHandedSecrets: async (row) => Object.values(await caf.handOverForJob(row, 'keeper')),
+    keepComputer: async (row, computer) => {
+      startedAt = computer.started_at;
+      const guard = { company_id: row.company_id, state: 'running' as const, attempts: row.attempts };
+      return Boolean(await rt.jobs.transition(row.job_id, guard, { payload: { ...row.payload, computer } }));
+    },
     files: { url: new URL(rt.supabaseUrl).origin },
     confirmPreview: (row, link) => confirmPreview(rt, row, link),
     createSandbox: rt.createSandbox,
+    findSandbox: rt.findSandbox,
   });
-  let outcome: JobOutcome;
-  try {
-    outcome = await runInSandbox(job, ctx);
-  } finally {
-    if (login) await closeJobLogins(rt.client, login).catch(() => undefined);
-  }
+  const outcome = await runInSandbox(job, ctx);
+  if (outcome.state === 'running') return outcome; // the login ends with the job, or when its attempt is over
+  if (login) await closeJobLogins(rt.client, login).catch(() => undefined);
   if (databaseBusy) return { state: 'queued', reason: REASON_DATABASE_BUSY };
-  const seconds = Math.ceil((rt.now().getTime() - startedAt) / 1000);
+  const worked = startedAt ? Math.ceil((rt.now().getTime() - Date.parse(startedAt)) / 1000) : 0;
+  const seconds = Math.min(worked, timeLimitSeconds);
   // A count that could not be written must not turn finished work into a failed job.
   await rt.jobs
     .bumpDailyUsage(job.company_id, easternDay(rt.now()), { sandbox_seconds: seconds })
@@ -622,6 +636,34 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
     await caf.handleSkill6Exit(job.company_id, SKILL6_REVOKED_EXIT_CODE);
   }
   return outcome;
+}
+
+// Every minute's keeper looks in once on each cloud computer at work: the lease is renewed, a Preview question
+// answered, a stop carried out and the end written down. This is no new start, so nothing is counted again.
+async function lookInOnBuilds(rt: Runtime): Promise<void> {
+  const heavy = await rt.jobs.listJobs({ states: ['running'], kind: 'heavy' });
+  await Promise.all(heavy.filter(computerAtWork).map(async (job) => {
+    try {
+      const outcome = await runHeavy(rt, job, {
+        now: rt.now,
+        heartbeat: async (leaseSeconds) => {
+          const kept = await heartbeatJob(rt.jobs, job.job_id, job.company_id, job.attempts, { leaseSeconds, now: rt.now });
+          if (!kept) throw new Error('The job lease was lost.');
+          return kept;
+        },
+        shouldStop: async () => Boolean((await rt.jobs.getJob(job.job_id, job.company_id))?.stop_requested),
+      });
+      if (outcome.state === 'running') return;
+      const ended = await finishJob(rt.jobs, job.job_id, job.company_id, job.attempts, outcome, { now: rt.now });
+      if (!ended) return;
+      if (ended.state === 'done' && makesPicture(job)) {
+        await rt.jobs.bumpDailyUsage(job.company_id, easternDay(rt.now()), { pictures: 1 }).catch(() => undefined);
+      }
+      await closeJobLogins(rt.client).catch(() => undefined);
+    } catch {
+      // One computer that cannot be looked at holds up no other; the next keeper looks again.
+    }
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -709,17 +751,19 @@ async function carryOutForgottenYeses(client: SupabaseClient, jobs: JobStore, no
   }
 }
 
-// Before a keeper run: approvals that ran out are closed and forgotten yeses are set going.
+// Before a keeper run: the cloud computers at work are looked in on, approvals that ran out are closed and forgotten yeses are set going.
 // Then a job that waited for a model, for the Convert & Flow sign-in or for a decision goes back in line once its own company has it. The owner's answer to a
 // question is a turn of its own.
 export async function wakeWaitingJobs(
-  options: { client?: SupabaseClient; jobs?: JobStore; now?: () => Date; events?: ApprovalEventWriter } = {},
+  options: ProductionJobRunnerOptions & { events?: ApprovalEventWriter } = {},
 ): Promise<void> {
   const env = readSupabaseAdminEnv();
   if (!env) return;
   const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
   const jobs = options.jobs ?? createSupabaseJobStore({ client });
   const now = options.now ?? (() => new Date());
+  const rt = runtime({ ...options, client, jobs, now });
+  if (rt) await lookInOnBuilds(rt).catch(() => undefined);
   await promoteQueuedMessages(client, jobs, now).catch(() => undefined);
   const events = options.events ?? new EngineApprovalEventWriter();
   await closeRunOutApprovals(client, jobs, now, events).catch(() => undefined);
@@ -739,30 +783,37 @@ export async function wakeWaitingJobs(
 // The runner
 // ---------------------------------------------------------------------------
 
-// Null when a setting the runner needs is missing: the keeper then answers 503
-// and claims nothing.
-export function createProductionJobRunner(options: ProductionJobRunnerOptions = {}): JobRunner | null {
+function runtime(options: ProductionJobRunnerOptions): Runtime | null {
   const env = readSupabaseAdminEnv();
   if (!env || !process.env.APP_ADDRESS || !process.env.UFA_ENGINE_SECRET) return null;
   const client = options.client ?? createSupabaseAdminClient(env.url, env.key);
   const now = options.now ?? (() => new Date());
   const createdAt = now().getTime();
-  const rt: Runtime = {
+  return {
     client,
     jobs: options.jobs ?? createSupabaseJobStore({ client }),
     thread: createSessionThreadDeps({ url: env.url, publicKey: '', token: '', client, engineClient: client, now }),
     supabaseUrl: env.url,
     fetchImpl: options.fetchImpl ?? patientFetch,
     createSandbox: options.createSandbox,
+    findSandbox: options.findSandbox,
     resolveCname: options.resolveCname ?? resolveCname,
     now,
     remainingMs: () => createdAt + KEEPER_BUDGET_MS - now().getTime(),
   };
+}
 
+// Null when a setting the runner needs is missing: the keeper then answers 503
+// and claims nothing.
+export function createProductionJobRunner(options: ProductionJobRunnerOptions = {}): JobRunner | null {
+  const rt = runtime(options);
+  if (!rt) return null;
+  const { now } = rt;
+  const createdAt = now().getTime();
   return async (job, ctx) => {
     // Left as it is, the lease runs out and the next keeper takes the job back.
     if (now().getTime() - createdAt > LATEST_START_MS) return { state: 'running' };
-    if (job.kind === 'heavy') return runHeavy(rt, job, ctx); // the sandbox runner beats and stops by itself
+    if (job.kind === 'heavy') return runHeavy(rt, job, ctx);
 
     const engineOverAt = now().getTime() + ENGINE_LONGEST_MS;
     const beat = setInterval(() => {

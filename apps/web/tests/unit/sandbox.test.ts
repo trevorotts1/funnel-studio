@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../setup/safe-assert';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,10 +13,13 @@ import {
   DEFAULT_SANDBOX_IMAGE,
   DEFAULT_SIGNIN_TIME_LIMIT_MS,
   RUNNER_HEARTBEAT_PATH,
+  RUNNER_ONCE_PATH,
   RUNNER_SPEC_PATH,
+  RUN_ONCE,
   buildJobEnv,
   buildJobSpec,
   buildNetworkPolicy,
+  computerAtWork,
   createSandboxJobRunner,
   hostOfAddress,
   normalizeAddresses,
@@ -21,17 +27,21 @@ import {
   startJobSandbox,
   startSandbox,
   startSignInSandbox,
+  type JobComputer,
+  type JobSandbox,
   type ModelCredential,
   type SandboxAddresses,
+  type SandboxCommand,
   type SandboxCreateParams,
   type SandboxFactory,
-  type SandboxLike,
   type SandboxRunCommandParams,
 } from '../../src/lib/sandbox';
 import {
   REASON_PICKED_UP,
   createInMemoryJobStore,
   createJob,
+  finishJob,
+  heartbeatJob,
   keeperRun,
   requestJobStop,
   utcSeconds,
@@ -78,8 +88,11 @@ const MODEL_CREDENTIAL: ModelCredential = {
 type RunResult = { exitCode: number; stdout?: string; stderr?: string };
 type RunBehaviour = (params: SandboxRunCommandParams, sandbox: StandInSandbox) => Promise<RunResult>;
 
-class StandInSandbox implements SandboxLike {
+// Its command works on by itself, as a detached one does: `behaviour` says when and how it ends.
+class StandInSandbox implements JobSandbox {
   readonly name: string;
+  status = 'running';
+  private command: (SandboxCommand & { exitCode: number | null; broke?: unknown }) | null = null;
   readonly files = new Map<string, Buffer>();
   readonly writes: Array<{ path: string; content: Buffer }> = [];
   readonly commands: SandboxRunCommandParams[] = [];
@@ -102,14 +115,25 @@ class StandInSandbox implements SandboxLike {
     }
   }
 
-  async runCommand(params: SandboxRunCommandParams): Promise<{ exitCode: number; stdout(): Promise<string>; stderr(): Promise<string> }> {
+  async runCommand(params: SandboxRunCommandParams & { detached?: boolean }): Promise<any> {
     this.commands.push(params);
-    const result = await this.behaviour(params, this);
-    return {
-      exitCode: result.exitCode,
-      stdout: async () => result.stdout ?? '',
-      stderr: async () => result.stderr ?? '',
+    assert.equal(params.detached, true, 'no keeper call holds the command');
+    let said: RunResult = { exitCode: 0 };
+    const command: NonNullable<StandInSandbox['command']> = {
+      cmdId: `cmd_${this.name}`, exitCode: null, stdout: async () => said.stdout ?? '', stderr: async () => said.stderr ?? '',
     };
+    this.command = command;
+    void this.behaviour(params, this).then(
+      (result) => { said = result; command.exitCode = result.exitCode; },
+      (error) => { command.broke = error; },
+    );
+    return { ...command };
+  }
+
+  async getCommand(id: string): Promise<SandboxCommand> {
+    assert.equal(id, this.command?.cmdId, 'the command kept on the row is asked for');
+    if (this.command?.broke) throw this.command.broke;
+    return { ...this.command! };
   }
 
   async readFileToBuffer(file: { path: string }): Promise<Buffer | null> {
@@ -120,6 +144,7 @@ class StandInSandbox implements SandboxLike {
 
   async stop(): Promise<unknown> {
     this.stopCalls += 1;
+    this.status = 'stopped';
     return { status: 'stopped' };
   }
 }
@@ -128,6 +153,11 @@ function makeFactory(...behaviours: RunBehaviour[]): {
   creates: SandboxCreateParams[];
   sandboxes: StandInSandbox[];
   factory: SandboxFactory;
+  kept: {
+    findSandbox: (name: string) => Promise<JobSandbox | null>;
+    keepComputer: (job: JobRow, computer: JobComputer) => Promise<boolean>;
+    readHandedSecrets: () => Promise<string[]>;
+  };
 } {
   const creates: SandboxCreateParams[] = [];
   const sandboxes: StandInSandbox[] = [];
@@ -138,17 +168,35 @@ function makeFactory(...behaviours: RunBehaviour[]): {
     sandboxes.push(sandbox);
     return sandbox;
   };
-  return { creates, sandboxes, factory };
+  const kept = {
+    findSandbox: async (name: string) => sandboxes.find((sandbox) => sandbox.name === name) ?? null,
+    keepComputer: async (job: JobRow, computer: JobComputer) => Boolean(Object.assign(job.payload, { computer: { ...computer } })),
+    readHandedSecrets: async () => Object.values(JOB_SECRETS),
+  };
+  return { creates, sandboxes, factory, kept };
 }
 
-function waitForAbort(signal?: AbortSignal): Promise<never> {
-  return new Promise((_resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('aborted'));
-      return;
-    }
-    signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-  });
+const worksOn: RunBehaviour = () => new Promise(() => undefined);
+
+// The computer written on the row of the store, for the attempt that owns it, as lib/job-runner.ts does.
+const keptIn = (store: InMemoryJobStore) => async (job: JobRow, computer: JobComputer) =>
+  Boolean(await store.transition(job.job_id, { company_id: job.company_id, state: 'running', attempts: job.attempts }, { payload: { ...job.payload, computer: { ...computer } } }));
+
+// One minute's keeper: it looks in on each computer at work, then does its own run (lookInOnBuilds in lib/job-runner.ts).
+async function minute(store: InMemoryJobStore, runner: JobRunner, now: () => Date) {
+  for (const job of (await store.listJobs({ states: ['running'] })).filter(computerAtWork)) {
+    const outcome = await runner(job, {
+      now,
+      heartbeat: async (leaseSeconds) => {
+        const beat = await heartbeatJob(store, job.job_id, job.company_id, job.attempts, { leaseSeconds, now });
+        if (!beat) throw new Error('The job lease was lost.');
+        return beat;
+      },
+      shouldStop: async () => Boolean((await store.getJob(job.job_id))?.stop_requested),
+    });
+    if (outcome.state !== 'running') await finishJob(store, job.job_id, job.company_id, job.attempts, outcome, { now });
+  }
+  return keeperRun(keeper(store, runner, now));
 }
 
 function sourceFiles(dir: string): string[] {
@@ -423,7 +471,7 @@ test('F101-A2: the written job spec and every file started with carry no secret 
     assert.deepEqual(spec.secret_env_names, Object.keys(JOB_SECRETS).sort());
     assert.equal(spec.heartbeat_path, RUNNER_HEARTBEAT_PATH);
     assert.equal(sandbox.dirs.includes('/vercel/sandbox/ufa'), true);
-    assert.deepEqual(sandbox.commands[0].args, ['-m', 'engine.host.runner', 'run', '--spec', RUNNER_SPEC_PATH]);
+    assert.deepEqual(sandbox.commands[0].args, ['-c', RUN_ONCE, RUNNER_ONCE_PATH, 'python3', '-m', 'engine.host.runner', 'run', '--spec', RUNNER_SPEC_PATH]);
     assert.equal(sandbox.commands[0].env, undefined, 'secrets only ride on the sandbox env, never a command');
     return { exitCode: 0 };
   });
@@ -435,9 +483,8 @@ test('F101-A2: the written job spec and every file started with carry no secret 
     },
     readModelCredential: () => MODEL_CREDENTIAL,
     createSandbox: cap.factory,
+    ...cap.kept,
     timeLimitSeconds: 5,
-    heartbeatEveryMs: 20,
-    pollMs: 10,
   });
   const outcome = await runner(job, {
     now: () => at(0),
@@ -484,9 +531,8 @@ test('F101-A3: the runner takes the company from the job row and never from the 
     addresses: ADDRESSES,
     readJobSecrets: (row) => ({ GOHIGHLEVEL_API_KEY: `secret-for-${row.company_id}` }),
     createSandbox: cap.factory,
+    ...cap.kept,
     timeLimitSeconds: 5,
-    heartbeatEveryMs: 1000,
-    pollMs: 10,
   });
   const runFor = async (companyId: string, jobId: string, runId: string): Promise<void> => {
     const row = jobRow({ job_id: jobId, company_id: companyId, run_id: runId });
@@ -519,9 +565,7 @@ test('F101-A4: a sandbox over its time limit is destroyed and the keeper takes t
   const clock = (): Date => at(nowSeconds);
   const attemptsSeen: number[] = [];
   const reasonsSeen: Array<string | null> = [];
-  const hang: RunBehaviour = (params) => waitForAbort(params.signal);
-  const finish: RunBehaviour = async () => ({ exitCode: 0 });
-  const cap = makeFactory(hang, finish);
+  const cap = makeFactory(worksOn, async () => ({ exitCode: 0 }));
   const runner = createSandboxJobRunner({
     addresses: ADDRESSES,
     readJobSecrets: (row) => {
@@ -531,41 +575,33 @@ test('F101-A4: a sandbox over its time limit is destroyed and the keeper takes t
     },
     readModelCredential: () => MODEL_CREDENTIAL,
     createSandbox: cap.factory,
-    timeLimitSeconds: 0.08,
-    heartbeatEveryMs: 500,
-    pollMs: 10,
+    ...cap.kept,
+    keepComputer: keptIn(store),
   });
 
-  const first = await keeperRun(keeper(store, runner, clock));
+  const first = await minute(store, runner, clock);
   assert.deepEqual(first.started.map((entry) => [entry.job_id, entry.state]), [[job.job_id, 'running']]);
-  assert.equal(cap.creates.length, 1);
+  assert.equal(cap.creates[0].timeout, 30 * 60 * 1000, 'its limit is its own and does not depend on the keeper');
+
+  // Every keeper before the limit leaves it at work, and nothing is started beside it.
+  for (nowSeconds = 60; nowSeconds <= 30 * 60; nowSeconds += 60) {
+    const run = await minute(store, runner, clock);
+    assert.deepEqual([run.reclaimed, run.started, cap.creates.length, cap.sandboxes[0].stopCalls], [[], [], 1, 0]);
+  }
+  assert.equal((await store.getJob(job.job_id))?.attempts, 1);
+
+  // Vercel ends it at its limit; one that is still there a minute later is destroyed here.
+  nowSeconds = 31 * 60 + 1;
+  const second = await minute(store, runner, clock);
   assert.equal(cap.sandboxes[0].stopCalls, 1, 'the sandbox was destroyed at its time limit');
-  const stillRunning = (await store.getJob(job.job_id)) as JobRow;
-  assert.equal(stillRunning.state, 'running');
-  assert.equal(stillRunning.attempts, 1);
-  assert.equal(stillRunning.lease_expires_at, utcSeconds(at(5)), 'the lease was set at claim and not renewed');
-  assert.equal(cap.creates[0].timeout, 80);
-
-  // A keeper run before the lease runs out leaves the job be.
-  nowSeconds = 3;
-  const early = await keeperRun(keeper(store, runner, clock));
-  assert.deepEqual(early.reclaimed, []);
-  assert.equal(cap.creates.length, 1);
-
-  // Once the lease runs out the keeper takes the job back and runs it again.
-  nowSeconds = 10;
-  const second = await keeperRun(keeper(store, runner, clock));
-  assert.deepEqual(second.reclaimed, [job.job_id], 'the keeper took the job back');
-  assert.deepEqual(second.started.map((entry) => [entry.job_id, entry.state]), [[job.job_id, 'done']]);
+  assert.deepEqual(second.started.map((entry) => [entry.job_id, entry.state]), [[job.job_id, 'done']], 'the keeper took the job back');
   assert.deepEqual(attemptsSeen, [1, 2]);
   assert.deepEqual(reasonsSeen, [null, REASON_PICKED_UP]);
   assert.equal(cap.creates.length, 2);
   assert.equal(cap.sandboxes[0].stopCalls, 1, 'destroyed once');
   assert.equal(cap.sandboxes[1].stopCalls, 1, 'the second sandbox was destroyed when the job ended');
   const finished = (await store.getJob(job.job_id)) as JobRow;
-  assert.equal(finished.state, 'done');
-  assert.equal(finished.attempts, 2);
-  assert.equal(finished.lease_expires_at, null);
+  assert.deepEqual([finished.state, finished.attempts, finished.lease_expires_at], ['done', 2, null]);
 });
 
 test('F101-A4: a running job renews its lease while the sandbox runs and a stop destroys the sandbox', async () => {
@@ -573,49 +609,109 @@ test('F101-A4: a running job renews its lease while the sandbox runs and a stop 
   const job = await seedHeavy(store, 'req_f101_hb', 'run_f101_hb');
   let nowSeconds = 0;
   const clock = (): Date => at(nowSeconds);
-  const cap = makeFactory(async (params) => {
-    await sleep(30);
-    await requestJobStop(store, job.job_id, A, at(1));
-    return waitForAbort(params.signal);
-  });
+  let finish: (result: RunResult) => void = () => undefined;
+  const cap = makeFactory(worksOn, () => new Promise((ended) => (finish = ended)));
   const runner = createSandboxJobRunner({
-    addresses: ADDRESSES,
-    readJobSecrets: () => JOB_SECRETS,
-    createSandbox: cap.factory,
-    timeLimitSeconds: 5,
-    heartbeatEveryMs: 10,
-    pollMs: 10,
+    addresses: ADDRESSES, readJobSecrets: () => JOB_SECRETS, createSandbox: cap.factory, ...cap.kept, keepComputer: keptIn(store),
   });
-  const run = await keeperRun(keeper(store, runner, clock));
-  assert.deepEqual(run.started.map((entry) => [entry.job_id, entry.state]), [[job.job_id, 'stopped']]);
+  await minute(store, runner, clock);
+  await requestJobStop(store, job.job_id, A, at(1));
+  nowSeconds = 60;
+  // Vercel does not answer the first stop: the job is not called stopped while it may still work.
+  const stop = cap.sandboxes[0].stop.bind(cap.sandboxes[0]);
+  cap.sandboxes[0].stop = async () => { throw new Error('no answer'); };
+  await minute(store, runner, clock);
+  assert.equal((await store.getJob(job.job_id))?.state, 'running');
+  cap.sandboxes[0].stop = stop;
+  nowSeconds = 120;
+  await minute(store, runner, clock);
   assert.equal(cap.sandboxes[0].stopCalls, 1, 'a stop request destroys the sandbox');
   const stopped = (await store.getJob(job.job_id)) as JobRow;
   assert.equal(stopped.state, 'stopped');
   assert.equal(stopped.stop_requested, true);
-  assert.ok(store.heartbeatsFor(job.job_id).length >= 1, 'the running job wrote a heartbeat');
-  nowSeconds = 1;
 
   // Same runner path, normal end: the lease was renewed, so no take-back.
-  const store2 = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
-  const job2 = await seedHeavy(store2, 'req_f101_hb2', 'run_f101_hb2');
-  const cap2 = makeFactory(async () => {
-    await sleep(60);
-    return { exitCode: 0 };
+  const job2 = await seedHeavy(store, 'req_f101_hb2', 'run_f101_hb2');
+  for (let looks = 0; looks < 20; looks += 1, nowSeconds += 60) {
+    await minute(store, runner, clock);
+    const lease = Date.parse(String((await store.getJob(job2.job_id))?.lease_expires_at));
+    assert.ok(lease > clock().getTime() + 120_000, 'one missed keeper loses nothing');
+  }
+  finish({ exitCode: 0 });
+  await sleep(0);
+  await minute(store, runner, clock);
+  const done = (await store.getJob(job2.job_id)) as JobRow;
+  assert.deepEqual([done.state, done.attempts, cap.creates.length], ['done', 1, 2]);
+  assert.ok(store.heartbeatsFor(job2.job_id).length >= 20, 'the running job renewed its lease');
+  assert.equal(cap.sandboxes[1].stopCalls, 1);
+});
+
+test('one job never works in two sandboxes: a lost lease destroys its own, and a new attempt first ends the old one', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedHeavy(store, 'req_two', 'run_two');
+  const cap = makeFactory(worksOn);
+  let answers = true;
+  const runner = createSandboxJobRunner({
+    addresses: ADDRESSES, readJobSecrets: () => JOB_SECRETS, createSandbox: cap.factory, ...cap.kept, keepComputer: keptIn(store),
+    findSandbox: async (name) => {
+      if (!answers) throw new Error('no answer');
+      return cap.kept.findSandbox(name);
+    },
   });
-  const runner2 = createSandboxJobRunner({
-    addresses: ADDRESSES,
-    readJobSecrets: () => JOB_SECRETS,
-    createSandbox: cap2.factory,
-    timeLimitSeconds: 5,
-    heartbeatEveryMs: 15,
-    pollMs: 10,
+  const working = () => cap.sandboxes.filter((sandbox) => sandbox.status === 'running').length;
+  const nothing = { now: () => at(0), shouldStop: async () => false, heartbeat: async () => { throw new Error('The job lease was lost.'); } };
+  await minute(store, runner, () => at(0));
+  const looked = (await store.getJob(job.job_id)) as JobRow;
+
+  // Vercel does not answer for so long that the lease runs out: nothing starts beside a computer that may still work.
+  answers = false;
+  await store.transition(job.job_id, { state: 'running' }, { lease_expires_at: utcSeconds(at(30)) });
+  await keeperRun(keeper(store, runner, () => at(60)));
+  assert.deepEqual([(await store.getJob(job.job_id))?.attempts, cap.creates.length, working()], [2, 1, 1]);
+  answers = true;
+  await keeperRun(keeper(store, runner, () => at(600)));
+  assert.deepEqual([(await store.getJob(job.job_id))?.attempts, cap.creates.length, working()], [3, 2, 1], 'the old one ended before the new one was made');
+
+  // A keeper that still held the first attempt's row finds the lease gone.
+  cap.sandboxes[0].status = 'running';
+  assert.deepEqual(await runner(looked, nothing), { state: 'running' });
+  assert.deepEqual([cap.sandboxes[0].status, cap.sandboxes[1].status], ['stopped', 'running']);
+
+  // The lease lost while the sandbox was being made: the job is never started in it.
+  const row = jobRow({ job_id: 'job_late' });
+  let beats = 0;
+  const late = { ...nothing, heartbeat: async () => ((beats += 1) > 1 ? nothing.heartbeat() : row) };
+  assert.deepEqual(await createSandboxJobRunner({
+    addresses: ADDRESSES, readJobSecrets: () => JOB_SECRETS, createSandbox: cap.factory, ...cap.kept,
+  })(row, late), { state: 'running' });
+  assert.deepEqual([cap.sandboxes[2].commands.length, cap.sandboxes[2].status], [0, 'stopped']);
+});
+
+test('a start that arrives twice runs the job once, and both ends say the same', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'once-'));
+  const start = () => new Promise<[number | null, string]>((ended) => {
+    const child = spawn('sh', ['-c', RUN_ONCE, join(dir, 'job'), 'sh', '-c', `echo x >>"${dir}/runs"; sleep 1; echo why >&2; exit 77`]);
+    let said = '';
+    child.stderr.on('data', (part) => (said += part));
+    child.on('close', (code) => ended([code, said.trim()]));
   });
-  const run2 = await keeperRun(keeper(store2, runner2, () => at(0)));
-  assert.deepEqual(run2.started.map((entry) => [entry.job_id, entry.state]), [[job2.job_id, 'done']]);
-  assert.ok(store2.heartbeatsFor(job2.job_id).length >= 1, 'the running job renewed its lease');
-  const beatRow = store2.heartbeatsFor(job2.job_id)[0];
-  assert.ok(Date.parse(beatRow.lease_expires_at) > Date.parse(beatRow.beat_at));
-  assert.equal(cap2.sandboxes[0].stopCalls, 1);
+  assert.deepEqual(await Promise.all([start(), start()]), [[77, 'why'], [77, 'why']]);
+  assert.equal(readFileSync(join(dir, 'runs'), 'utf8'), 'x\n');
+  rmSync(dir, { recursive: true });
+});
+
+test("a failure's words lose the job's own pass and its database address, and are not shown when they cannot be checked", async () => {
+  const words = ['Broken at postgresql:', '//ufa_job_1.ref:planted-own-password', '@pooler.example:6543/postgres with eyJhbGci.eyJyb2xl.c2ln'].join('');
+  for (const [readable, expected] of [[true, /^Broken at \[hidden\]pooler\.example:6543\/postgres with \[hidden\]$/], [false, /^The sandbox job exited with code 1\.$/]] as const) {
+    const cap = makeFactory(async () => ({ exitCode: 1, stderr: words }));
+    const row = jobRow();
+    const outcome = await createSandboxJobRunner({
+      addresses: ADDRESSES, readJobSecrets: () => JOB_SECRETS, createSandbox: cap.factory, ...cap.kept,
+      readHandedSecrets: async () => (readable ? [] : Promise.reject(new Error('not now'))),
+    })(row, { now: () => at(0), heartbeat: async () => row, shouldStop: async () => false });
+    assert.equal(outcome.state, 'failed');
+    assert.match('reason' in outcome ? String(outcome.reason) : '', expected);
+  }
 });
 
 test('F101-A4: a failed job keeps its plain reason and never echoes a secret', async () => {
@@ -630,9 +726,8 @@ test('F101-A4: a failed job keeps its plain reason and never echoes a secret', a
     readJobSecrets: () => JOB_SECRETS,
     readModelCredential: () => MODEL_CREDENTIAL,
     createSandbox: cap.factory,
+    ...cap.kept,
     timeLimitSeconds: 5,
-    heartbeatEveryMs: 1000,
-    pollMs: 10,
   });
   const run = await keeperRun(keeper(store, runner, () => at(0)));
   assert.deepEqual(run.started.map((entry) => [entry.job_id, entry.state]), [[job.job_id, 'failed']]);

@@ -1,6 +1,6 @@
 // F98/F101 — the runner the keeper uses in production. The engine, the database
 // and the sandbox are stand-ins; the runner, the keeper and the readers are real.
-import test, { afterEach, beforeEach, mock } from 'node:test';
+import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, pbkdf2Sync } from 'node:crypto';
 import http, { createServer } from 'node:http';
@@ -26,7 +26,7 @@ import {
   type JobRow,
 } from '../../src/lib/jobs';
 import { answerWriteGate, approvalsPass, planSha256, signJobPass } from '../../src/lib/launch-approvals';
-import { PREVIEW_ASK_PATH, type SandboxCreateParams, type SandboxLike } from '../../src/lib/sandbox';
+import { PREVIEW_ASK_PATH, type JobSandbox, type SandboxCreateParams } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
 import { SupabaseOversightStore, setCompanyCaps } from '../../src/lib/support';
 import { stoppedCardsForEvents } from '../../src/components/thread/view';
@@ -198,6 +198,8 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
   const told: Row[] = [];
   const events = { emit: async (approval: Row) => void told.push(approval) };
   let exitCode = 0;
+  let workMs = 0; // how long a job in its cloud computer works before it ends
+  const computers = new Map<string, JobSandbox & { status: string }>();
   // What the job in the sandbox asks about its Preview link, what is opened for it, and who serves which name.
   const preview = { asks: null as string | null, answer: null as string | null, opened: [] as Row[], aliases: {} as Record<string, string[]> };
   const fetchImpl = (async (url: string, init: RequestInit) => {
@@ -206,17 +208,27 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
     const given = await answer(body);
     return given instanceof Response ? given : Response.json(given);
   }) as unknown as typeof fetch;
+  const findSandbox = async (name: string) => computers.get(name) ?? null;
+  const outside = {
+    client: db as unknown as SupabaseClient,
+    jobs,
+    fetchImpl,
+    findSandbox,
+    now: () => new Date(clock),
+    resolveCname: async (host: string) => preview.aliases[host] ?? Promise.reject(new Error('no alias')),
+  };
   const makeRunner = () =>
     createProductionJobRunner({
-      client: db as unknown as SupabaseClient,
-      jobs,
-      fetchImpl,
-      now: () => new Date(clock),
-      resolveCname: async (host) => preview.aliases[host] ?? Promise.reject(new Error('no alias')),
+      ...outside,
       createSandbox: async (params) => {
         sandboxes.push(params);
-        return {
+        let endsAt = 0;
+        const command = () => ({
+          cmdId: 'cmd_1', exitCode: clock < endsAt || (preview.asks && !preview.answer) ? null : exitCode, stdout: async () => '', stderr: async () => '',
+        });
+        const computer = {
           name: params.name,
+          status: 'running',
           mkDir: async () => undefined,
           writeFiles: async (written: Array<{ path: string; content: Buffer }>) => {
             files.push(...written.map((file) => file.content.toString('utf8')));
@@ -224,27 +236,33 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
           },
           update: async (change: { networkPolicy: unknown }) => void preview.opened.push(change.networkPolicy as Row),
           runCommand: async () => {
+            endsAt = clock + workMs;
             clock += 30_000;
-            if (preview.asks) mock.timers.tick(30_000);
-            while (preview.asks && !preview.answer) await new Promise((go) => setImmediate(go));
-            return { exitCode, stdout: async () => '', stderr: async () => '' };
+            return { ...command(), exitCode: null };
           },
-          readFileToBuffer: async ({ path }) => (path === PREVIEW_ASK_PATH && preview.asks ? Buffer.from(preview.asks) : null),
-          stop: async () => void (stopped += 1),
-        } as SandboxLike;
+          getCommand: async () => command(),
+          readFileToBuffer: async ({ path }: { path: string }) => (path === PREVIEW_ASK_PATH && preview.asks ? Buffer.from(preview.asks) : null),
+          stop: async () => {
+            stopped += 1;
+            computer.status = 'stopped';
+          },
+        } as unknown as JobSandbox & { status: string };
+        computers.set(params.name, computer);
+        return computer;
       },
     });
   // As the keeper route does it: first the waiting jobs that can go on, then the run.
   const keep = async (timedEngine?: false) => {
-    await wakeWaitingJobs({ client: db as unknown as SupabaseClient, jobs, events, now: () => new Date(clock) });
+    await wakeWaitingJobs({ ...outside, events });
     const runner = makeRunner();
     assert.ok(runner, 'the settings are there, so there is a runner');
     return keeperRun({ store: jobs, runner, timedEngine, now: () => new Date(clock) });
   };
   return {
-    db, jobs, calls, sandboxes, files, makeRunner, keep, events, told, preview,
+    db, jobs, calls, sandboxes, computers, files, makeRunner, keep, events, told, preview,
     stopped: () => stopped,
     later: (ms: number) => void (clock += ms),
+    worksFor: (ms: number) => void (workMs = ms),
     sandboxEndsWith: (code: number) => void (exitCode = code),
     now: () => new Date(clock),
   };
@@ -789,7 +807,7 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   const [params] = h.sandboxes;
   assert.equal(params.persistent, false);
   assert.equal(params.image, 'registry.example.test/ufa-worker:pin');
-  assert.ok(params.timeout <= 760_000, 'it ends before the keeper call does');
+  assert.equal(params.timeout, 1_800_000, 'its own 30 minutes, whatever is left of the keeper call');
   const allow = (params.networkPolicy as { allow: Record<string, unknown[]> }).allow;
   assert.ok(!('*' in allow));
   assert.ok('project.supabase.example.test' in allow);
@@ -805,7 +823,7 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.equal(own.username, `${JOB_LOGIN}.ref`, "the job's own login, through the same pooler and project");
   assert.equal(own.host + own.pathname + own.search, 'pooler.supabase.example.test:6543/postgres?sslmode=require');
   const [opened, closed, ...more] = h.db.rpcs.filter((call) => call.fn.includes('_job_login'));
-  assert.deepEqual([opened.fn, opened.args.p_job_id, opened.args.p_attempt, opened.args.p_seconds], ['app_open_job_login', job.job_id, 1, 760]);
+  assert.deepEqual([opened.fn, opened.args.p_job_id, opened.args.p_attempt, opened.args.p_seconds], ['app_open_job_login', job.job_id, 1, 1800]);
   assert.deepEqual([closed, more], [{ fn: 'app_close_job_logins', args: { p_role: JOB_LOGIN } }, []], 'taken away when the job ends');
   const [, salt, storedKey, serverKey] = /^SCRAM-SHA-256\$4096:(.+)\$(.+):(.+)$/.exec(opened.args.p_verifier) ?? [];
   const salted = pbkdf2Sync(own.password, Buffer.from(salt, 'base64'), 4096, 32, 'sha256');
@@ -819,10 +837,10 @@ test('a heavy job starts one sandbox, saved copies off, with only its own secret
   assert.equal(signature, createHmac('sha256', SIGNING_SECRET).update(`${head}.${body}`).digest('base64url'));
   const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
   const issued = NOW.getTime() / 1000;
-  assert.deepEqual(claims, { role: 'job_files', sub: job.job_id, company_id: A, iat: issued, exp: issued + 760 });
+  assert.deepEqual(claims, { role: 'job_files', sub: job.job_id, company_id: A, iat: issued, exp: issued + 1800 });
 
   assert.equal(params.env?.MISSION_CONTROL_URL, 'https://studio.example.test', "Skill 44's gate asks this app for the yes");
-  assert.equal(params.env?.MC_API_TOKEN, approvalsPass(SIGNING_SECRET, { ...job, attempts: 1 }, NOW, 760), 'with a pass of this job and this try');
+  assert.equal(params.env?.MC_API_TOKEN, approvalsPass(SIGNING_SECRET, { ...job, attempts: 1 }, NOW, 1800), 'with a pass of this job and this try');
   assert.equal(params.env?.COMPANY_SLUG, A);
   assert.ok('studio.example.test' in allow && `app.${'gohigh' + 'level'}.com` in allow);
   assert.ok('link.convertandflow.com' in allow, 'an installed page can be read back at its Preview link');
@@ -882,46 +900,42 @@ test("an agency's own address for Preview links is opened for the job that meets
     'www.company-b.example.test': ['sites.example.test'], 'from-the-job.example.test': ['brand.ludicrous.cloud.example.test'],
   };
   const hosts = (policy: unknown) => Object.keys((policy as { allow: Row }).allow).sort();
-  mock.timers.enable({ apis: ['setInterval'] });
-  try {
-    let round = 0;
-    const run = async (asks: string | null) => {
-      Object.assign(h.preview, { asks, answer: null, opened: [] });
-      const payload = { command: ['python3', '--canonical', 'https://from-the-job.example.test/solo'], preview_host: 'from-the-job.example.test' };
-      const job = await queue(h.jobs, 'heavy', `heavy_${(round += 1)}`, payload, { run_id: RUN });
-      await h.keep(false);
-      assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
-      return hosts(h.sandboxes.at(-1)!.networkPolicy);
-    };
-    const usual = await run(null);
-    assert.ok(!usual.some((host) => host.includes('links.example.test')), "nothing of the job's own words or of company B is opened");
+  let round = 0;
+  const run = async (asks: string | null) => {
+    Object.assign(h.preview, { asks, answer: null, opened: [] });
+    const payload = { command: ['python3', '--canonical', 'https://from-the-job.example.test/solo'], preview_host: 'from-the-job.example.test' };
+    const job = await queue(h.jobs, 'heavy', `heavy_${(round += 1)}`, payload, { run_id: RUN });
+    await h.keep(false);
+    if (asks) await h.keep(false); // the next minute's keeper sees the end
+    assert.equal((await h.jobs.getJob(job.job_id))?.state, 'done');
+    return hosts(h.sandboxes.at(-1)!.networkPolicy);
+  };
+  const usual = await run(null);
+  assert.ok(!usual.some((host) => host.includes('links.example.test')), "nothing of the job's own words or of company B is opened");
 
-    // Another company's page domain, the address in the job's payload, private and local ones, a wildcard, no https.
-    for (const link of [
-      'https://www.company-b.example.test/preview/p1', 'https://from-the-job.example.test/preview/p1', 'https://10.0.0.1/preview/p1',
-      'https://[::1]/preview/p1', 'https://localhost/preview/p1', 'https://*.agency-links.example.test/preview/p1',
-      `http://${OWN}/preview/p1`, `https://${OWN}@evil.example.test/preview/p1`, OWN,
-    ]) {
-      assert.deepEqual(await run(link), usual, link);
-      assert.deepEqual([h.preview.answer, h.preview.opened], ['closed', []], link);
-    }
-    assert.ok(!h.calls.some((call) => call.body.op === 'connect'), 'none of them is kept');
-
-    assert.deepEqual(await run(`https://${OWN}/preview/p1`), usual);
-    assert.equal(h.preview.answer, 'open');
-    assert.deepEqual(h.preview.opened.map(hosts), [[...usual, OWN].sort()], 'that one name more, and nothing else');
-    const model = Object.entries((h.preview.opened[0] as { allow: Row }).allow).filter(([, rules]) => (rules as unknown[]).length);
-    assert.equal(model.length, 1, 'the model key still goes in at the edge');
-    assert.deepEqual(h.calls.filter((call) => call.body.op === 'connect').map((call) => [call.body.company_id, call.body.account]), [
-      [A, { location_id: 'loc_1', preview_host: OWN }],
-    ]);
-
-    assert.deepEqual(await run(null), [...usual, OWN].sort(), 'the next job starts with it');
-    h.preview.aliases[OWN] = ['elsewhere.example.test'];
-    assert.deepEqual(await run(null), usual, 'a kept name that Convert & Flow no longer serves is not opened');
-  } finally {
-    mock.timers.reset();
+  // Another company's page domain, the address in the job's payload, private and local ones, a wildcard, no https.
+  for (const link of [
+    'https://www.company-b.example.test/preview/p1', 'https://from-the-job.example.test/preview/p1', 'https://10.0.0.1/preview/p1',
+    'https://[::1]/preview/p1', 'https://localhost/preview/p1', 'https://*.agency-links.example.test/preview/p1',
+    `http://${OWN}/preview/p1`, `https://${OWN}@evil.example.test/preview/p1`, OWN,
+  ]) {
+    assert.deepEqual(await run(link), usual, link);
+    assert.deepEqual([h.preview.answer, h.preview.opened], ['closed', []], link);
   }
+  assert.ok(!h.calls.some((call) => call.body.op === 'connect'), 'none of them is kept');
+
+  assert.deepEqual(await run(`https://${OWN}/preview/p1`), usual);
+  assert.equal(h.preview.answer, 'open');
+  assert.deepEqual(h.preview.opened.map(hosts), [[...usual, OWN].sort()], 'that one name more, and nothing else');
+  const model = Object.entries((h.preview.opened[0] as { allow: Row }).allow).filter(([, rules]) => (rules as unknown[]).length);
+  assert.equal(model.length, 1, 'the model key still goes in at the edge');
+  assert.deepEqual(h.calls.filter((call) => call.body.op === 'connect').map((call) => [call.body.company_id, call.body.account]), [
+    [A, { location_id: 'loc_1', preview_host: OWN }],
+  ]);
+
+  assert.deepEqual(await run(null), [...usual, OWN].sort(), 'the next job starts with it');
+  h.preview.aliases[OWN] = ['elsewhere.example.test'];
+  assert.deepEqual(await run(null), usual, 'a kept name that Convert & Flow no longer serves is not opened');
 });
 
 // One running page job of company A with the owner's yes to publish its page.
@@ -1204,6 +1218,55 @@ test('F104-A5: a dead sign-in token flips the link, the job waits and no keeper 
   assert.equal((await h.jobs.getJob(job.job_id))?.state, 'failed');
   assert.equal(h.sandboxes.length, 2);
   assert.equal(link.state, 'linked');
+});
+
+test('a page build of 25 minutes ends in the one computer it was started in, watched by 25 keepers, counted once', async () => {
+  const h = harness(() => ({}));
+  h.worksFor(25 * 60_000);
+  const { job_id } = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand('page.build'), { run_id: RUN });
+  const began = h.now().getTime();
+  let keepers = 0;
+  for (; (await h.jobs.getJob(job_id))?.state !== 'done'; keepers += 1) {
+    assert.ok(keepers < 27, 'it never ends');
+    await h.keep(false);
+    h.later(60_000);
+  }
+  assert.ok(h.now().getTime() - began >= 25 * 60_000 && keepers >= 25);
+  assert.deepEqual([h.sandboxes.length, h.stopped(), (await h.jobs.getJob(job_id))?.attempts], [1, 1, 1]);
+  assert.ok(h.jobs.heartbeatsFor(job_id).length >= keepers, 'each keeper looked in on it');
+  const used = await h.jobs.getDailyUsage(A, easternDay(h.now()));
+  assert.equal(used.jobs_started, 1, 'a look is no new job for the daily limit');
+  assert.ok(used.sandbox_seconds >= 1500 && used.sandbox_seconds < 1620);
+  assert.equal(h.db.rpcs.filter((call) => call.fn === 'app_open_job_login').length, 1);
+  assert.equal(h.db.rpcs.at(-1)?.fn, 'app_close_job_logins', 'and its login ends with it');
+});
+
+test('a stop is carried out by the next keeper, and a computer that is gone gives the job back', async () => {
+  const h = harness(() => ({}));
+  h.worksFor(25 * 60_000);
+  const stopped = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand('page.build'), { run_id: RUN });
+  await h.keep(false);
+  await requestJobStop(h.jobs, stopped.job_id, A, h.now());
+  await h.keep(false);
+  assert.deepEqual([(await h.jobs.getJob(stopped.job_id))?.state, h.stopped(), h.sandboxes.length], ['stopped', 1, 1]);
+
+  const lost = await queue(h.jobs, 'heavy', 'heavy_2', heavyCommand('page.build'), { run_id: RUN });
+  await h.keep(false);
+  h.computers.get(h.sandboxes[1].name)!.status = 'failed';
+  await h.keep(false);
+  const again = await h.jobs.getJob(lost.job_id);
+  assert.deepEqual([again?.state, again?.attempts, h.sandboxes.length], ['running', 2, 3]);
+});
+
+test('a picture made in a longer job is counted by the keeper that sees its end', async () => {
+  const h = harness(() => ({}));
+  h.worksFor(5 * 60_000);
+  await queue(h.jobs, 'heavy', 'picture_1', PICTURE_JOB, { run_id: RUN });
+  await h.keep(false);
+  h.later(5 * 60_000);
+  await h.keep(false);
+  await h.keep(false);
+  assert.equal((await h.jobs.getDailyUsage(A, easternDay(h.now()))).pictures, 1);
 });
 
 test('a job that would start too late in a keeper call is left for the next one', async () => {

@@ -12,7 +12,7 @@ import { createKeeperHandler, isVercelScheduler } from './route-factory';
 // is forgeable). Any other caller is refused before a row is read or a job
 // starts.
 
-// A turn or a sandbox job runs inside this call (lib/job-runner.ts keeps to it).
+// A turn runs inside this call, and a sandbox job is started or looked in on (lib/job-runner.ts keeps to it).
 export const maxDuration = 800;
 
 export const GET = POST;

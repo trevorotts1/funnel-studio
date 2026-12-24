@@ -159,7 +159,8 @@ export type JobOutcome =
   | { state: 'failed'; reason: string }
   // payload: what the waiting job must keep about its wait, in place of the job's payload.
   | { state: 'waiting'; waiting_on: WaitingOn; reason: string; payload?: Record<string, unknown> }
-  | { state: 'queued'; reason: typeof REASON_DATABASE_BUSY } // it could not begin: the next keeper starts it
+  // It could not begin, or its sandbox is gone: the next keeper starts it.
+  | { state: 'queued'; reason: typeof REASON_DATABASE_BUSY | typeof REASON_PICKED_UP }
   | { state: 'running' };
 
 export type JobRunContext = {
@@ -485,7 +486,7 @@ function safeFailureReason(error: unknown): string {
 
 // The engine makes a picture only through this command, and one job of it is one picture. The owner's
 // yes to one comes back as this command too: the yes does not say the size, so the agent sends it.
-function makesPicture(job: JobRow): boolean {
+export function makesPicture(job: JobRow): boolean {
   const command = job.payload.command;
   return job.kind === 'heavy' && Array.isArray(command) && command[command.indexOf('--action') + 1] === 'picture.make';
 }
