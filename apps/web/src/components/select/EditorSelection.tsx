@@ -336,7 +336,8 @@ export function EditorSelection({
       },
       { run_command: runCommandRef.current, palette: paletteRef.current },
     );
-    setState(next);
+    // Another block may have been chosen, or this one let go, while the engine answered.
+    setState(({ selected_block_id, selected_kind, editing }) => ({ ...next, selected_block_id, selected_kind, editing }));
     if (outcome.ok && outcome.revision && outcome.revision !== current.revision) {
       onRevisionRef.current?.(outcome.revision);
     }

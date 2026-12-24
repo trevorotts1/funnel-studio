@@ -19,7 +19,7 @@ import { BLOCK_TEXT } from '../../src/lib/blocks';
 import { previewHtml } from '../../src/lib/files';
 import { StoredPicture } from '../../src/components/cards/StoredPicture';
 import { setMemorySession } from '../../src/lib/auth/client';
-import { MESSAGE_SELECT, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
+import { MESSAGE_SELECT, MESSAGE_SELECT_CANCEL, SELECTION_SCRIPT_ID, selectionChannel } from '../../src/lib/select';
 
 // Fable's job 20: the real /p and /q hosts, mounted, with only fetch standing in.
 
@@ -406,6 +406,37 @@ test('F81-A4: the bar offers the colours of the page and brand, and a stored bol
     },
   );
   assert.deepEqual(sent.filter((command) => command.action === 'page.set_style').map((command) => command.inputs.value), [false]);
+});
+
+test('F81-A4: a block let go while the engine answers a style change is not chosen again', async () => {
+  let answer: (response: Response) => void = () => assert.fail('no style command was sent');
+  const at = PAGE_HTML.indexOf('<h1>');
+  const map: BlockMap = {
+    page: PAGE,
+    revision: 3,
+    blocks: [{ block_id: 'block_heading_1', kind: 'heading', parent_id: null, start: at, end: PAGE_HTML.indexOf('</h1>') + 5 }],
+  };
+  await withScreen(
+    createElement(EditorHost, { campaign: RUN, page: 'solo:A', revision: 3 }),
+    (url, command) => {
+      if (url.includes('/api/preview')) return new Response(previewHtml(PAGE_HTML));
+      if (command?.action === 'page.block_map') return done(map);
+      if (command?.action === 'page.set_style') return new Promise((resolve) => (answer = resolve));
+      return refused();
+    },
+    async ({ container, find, press, message }) => {
+      const channel = selectionChannel(PAGE, 3);
+      const bold = () => find((entry) => attr(entry, 'aria-label') === 'Bold');
+      await message({ type: MESSAGE_SELECT, channel, block_id: 'block_heading_1', kind: 'heading' });
+      await press('Bold');
+      await message({ type: MESSAGE_SELECT_CANCEL, channel });
+      assert.ok(!bold(), 'the block is let go');
+      answer(refused());
+      await settle();
+      assert.ok(container.textContent.includes('Not here.'), 'the refusal is still told');
+      assert.ok(!bold(), 'the text bar stays closed');
+    },
+  );
 });
 
 test('reopened after a change, the quiz shows the changed draft and asks the engine for its revision', async () => {
