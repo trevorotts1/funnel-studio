@@ -419,8 +419,9 @@ settled.
    the app. The steps, and the key a private repository needs, are under "The
    engine pack" in `docs/RELEASING.md`. Fetching from a private repository was
    tried against a played GitHub only.
-4. **The pinned pack is old.** `engine/pin.json` still names an onboarding
-   commit from before the engine was finished. It must move first (step 6).
+4. **The pin must move once more.** `engine/pin.json` names an onboarding commit
+   whose `ufa-pack` workflow cannot publish a release. Move it to a commit that
+   holds the repair (branch OPUS-TESTCLOCK-ONB), then publish that pack (step 6).
 5. **The campaign move has no ready-made command.** Both halves exist and are
    tested: the box's side in the onboarding repository
    (`86-ultimate-funnel-ai/ufa/campaign/move/move.py`) and the app's import door
