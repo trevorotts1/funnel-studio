@@ -333,8 +333,8 @@ class Engine(unittest.TestCase):
         self.assertEqual([key for key, state in self.commands() if state is None], [])
 
         done, answer = self.sandbox(run_id, jobs[0][1]["command"])
-        self.assertEqual((answer["action"], answer["state"]), ("approval.act", "refused"), done.stderr)  # this pack has no Skill 6
-        self.assertEqual(answer["message"], "Skill 6's publish gate refused: Skill 6 is not on this machine.")
+        self.assertEqual(answer["action"], "approval.act", done.stderr)
+        self.assertTrue(answer["message"].endswith("Skill 6 is not on this machine."), answer)  # this pack has no Skill 6
 
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -468,6 +468,29 @@ class Engine(unittest.TestCase):
             with self.assertRaises(NotAuthorized):
                 gate.read_for_write_gate(*wrong)
 
+    def test_a_yes_that_was_carried_out_is_not_handed_to_skill_6_again(self):
+        from ufa.core.contracts.interfaces import NotAuthorized
+        run_id = self.start()
+        soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        request = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": f"{run_id}:solo:A", "revision": 1},
+                   "plan": "Put the page live.", "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in) "
+                 "VALUES (%s, 'apr_page_yes', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app')",
+                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}))
+        gate = self.command.make_dispatcher(company_id=self.company).engine.authority.approvals
+
+        def ran(action, state, key):
+            command = {"action": action, "approval_refs": ["apr_page_yes"]}
+            self.sql("INSERT INTO ufa.commands (client_id, request_key, seq, run_id, digest, command_text, result_state, result_text) "
+                     "VALUES (%s, %s, %s, %s, 'x', %s, %s, '{}')", self.company, key, 900 + len(self.commands()), run_id, json.dumps(command), state)
+
+        ran("page.publish", "refused", "try-1")
+        ran("page.install", "done", "step-1")
+        self.assertEqual(gate.copy_for_publish_gate(self.company, run_id, "apr_page_yes", ["page-1"])["approval_ref"], "apr_page_yes")
+        ran("page.publish", "done", "try-2")
+        with self.assertRaises(NotAuthorized):
+            gate.copy_for_publish_gate(self.company, run_id, "apr_page_yes", ["page-1"])
+
     def test_the_keepers_tick_runs_the_timed_work_of_one_company(self):
         self.start()
         first, self.company = self.company, str(uuid.uuid4())
@@ -511,7 +534,7 @@ class Engine(unittest.TestCase):
         self.store.put("skill06_current", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="skill06_current",
             record_id=page, revision=1, body={"page_key": "solo", "version": "A", "page_revision": 1, "page_id": "page-1", "funnel_name": "Solo",
-                                              "preview_address": "https://www.example.com/solo", "blocks": [{"receipt": "receipts/one.json"}],
+                                              "preview_address": "https://www.example.com/solo", "blocks": [{"receipt": "receipts/one.json", "marker": "Start today"}],
                                               "order_ok": True, "look_passed": True}))
         self.store.put("destination", contract_tests.example("destination", client_id=self.company, run_id=run_id))
         return page

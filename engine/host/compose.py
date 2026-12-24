@@ -147,11 +147,21 @@ def cloud_yes(bridge: Any, client_id: str, approval_id: str) -> Any:
     approval = bridge.read(client_id, approval_id)
     if approval is None:
         return None, None
+    if yes_is_used(bridge.approvals.store.host, approval):  # one yes is one time; the app's own door says the same
+        approval = {**approval, "status": "superseded"}
     request, answers = approval["request"], approval["request"].get("plan_answers")
     return approval, {
         "approval_id": approval_id, "action": request["action"], "object_key": request["object"]["id"],
         "plan_sha256": plan_sha256(client_id, approval["location_id"], approval["run_id"], request),
         "scope": [f"publish:{answers['publish']}", f"reentry:{answers['reentry']}"] if answers else None}
+
+
+def yes_is_used(host: Any, approval: Mapping[str, Any]) -> bool:
+    """The action this yes names is done with it."""
+    done = rows(host, "SELECT command_text FROM commands WHERE client_id = %s AND run_id = %s AND result_state = 'done'",
+                (approval["client_id"], approval["run_id"]))
+    return any(command["action"] == approval["request"]["action"] and approval["approval_id"] in command["approval_refs"]
+               for command in (json.loads(text) for (text,) in done))
 
 
 def note_begun(store: Any) -> List[Any]:
