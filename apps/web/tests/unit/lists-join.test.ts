@@ -710,3 +710,40 @@ test('a discard over two pages queues one undo per page, keeps the mark and answ
   assert.deepEqual(overview.lines.map((line: Row) => [line.item_id, line.revision]), [1, 2, 3].map((revision) => [PAGE, revision]));
   assert.equal(overview.go_live_count, 0, 'the answered request is not open again');
 });
+
+test('F82 and F83: the editor reads the media library and one page\'s Version B, with nothing of another company', async () => {
+  const upload = (company: string, run: string, id: string, state = 'complete') =>
+    stored(company, run, 'media_upload', `media-upload-${id}`, 1, {
+      state,
+      location_id: 'location-1',
+      picture: { media_id: id, file: `runs/${run}/${id}.png`, sha256: '0'.repeat(64), address: `https://media.example.com/${id}.png` },
+      media: { file_id: id, name: `${id}.png` },
+    });
+  engine[A].media_upload = [upload(A, 'run-a', 'media-1'), upload(A, 'run-a', 'media-2', 'submitted')];
+  engine[B].media_upload = [upload(B, 'run-b', 'media-9')];
+  assert.deepEqual(await (await get('media')).json(), {
+    ok: true,
+    pictures: [{ media_ref: 'media-1', caption: 'media-1.png', picture_url: 'https://media.example.com/media-1.png' }],
+  });
+
+  const versions = async (page = PAGE) => (await get(`versions&page=${encodeURIComponent(page)}`)).json();
+  engine[A].approval = [
+    stored(A, 'run-a', 'approval', 'approval-1', 1, {
+      approval_id: 'approval-1',
+      request: { kind: 'publish', object: { kind: 'page', id: 'run-a:solo:B', revision: 2 } },
+    }),
+  ];
+  assert.deepEqual(await versions(), { ok: true, records: [], drafts: { 'approval-1': 'run-a:solo:B' } }, 'no stored idea, none invented');
+
+  const idea = (code: string, sha256: string) => ({ idea: code, reason: `Reason of ${code}.`, sha256, file: 'version-b.json' });
+  engine[A].page_revision.push(stored(A, 'run-a', 'page_revision', 'run-a:solo:B', 2, { version_b: idea('B1', 'new') }));
+  engine[A].experiment[0].version_b = idea('B0', 'old');
+  assert.deepEqual((await versions()).records, [{ idea: 'B1', reason: 'Reason of B1.' }], 'the last test\'s result is not this idea\'s');
+  engine[A].experiment[0].version_b = idea('B1', 'new');
+  assert.deepEqual((await versions()).records, [
+    { idea: 'B1', reason: 'Reason of B1.' },
+    { verdict: 'wait', reason: 'It is too early to say.' },
+  ]);
+  assert.deepEqual(await versions('run-a:other:A'), { ok: true, records: [], drafts: {} });
+  assert.equal((await get('versions&page=quiz_1')).status, 400);
+});

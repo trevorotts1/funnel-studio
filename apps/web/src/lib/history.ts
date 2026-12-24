@@ -783,8 +783,10 @@ export type VersionChoice = {
 };
 
 // F69 names the two stored versions version_a and version_b; a waiting draft
-// keeps the page address it was opened under and loads its stored revision.
-export function versionPageRef(page_ref: string, version: VersionEntry): string {
+// is for the page its stored approval names, or else the page it is opened under.
+export function versionPageRef(page_ref: string, version: VersionEntry, drafts?: Record<string, string>): string {
+  const draft = drafts?.[version.version_id.replace(/^draft:/, '')];
+  if (draft) return draft;
   const parts = page_ref.split(':');
   if (parts.length >= 3) {
     const prefix = parts.slice(0, -1).join(':');
@@ -794,14 +796,18 @@ export function versionPageRef(page_ref: string, version: VersionEntry): string 
   return page_ref;
 }
 
-export function versionChoiceFor(page_ref: string, version: VersionEntry): VersionChoice {
+export function versionChoiceFor(
+  page_ref: string,
+  version: VersionEntry,
+  drafts?: Record<string, string>,
+): VersionChoice {
   return {
     version_id: version.version_id,
     version_name: version.version_name,
     tag: version.tag,
     revision: version.revision,
     live: version.live,
-    page_ref: versionPageRef(page_ref, version),
+    page_ref: versionPageRef(page_ref, version, drafts),
   };
 }
 
@@ -813,16 +819,29 @@ export function chooseVersion(
   version: VersionEntry,
   on_choose_version?: (choice: VersionChoice) => void,
   on_load_revision?: (revision: number) => void,
+  drafts?: Record<string, string>,
 ): VersionChoice {
-  const choice = versionChoiceFor(page_ref, version);
+  const choice = versionChoiceFor(page_ref, version, drafts);
   on_choose_version?.(choice);
   on_load_revision?.(choice.revision);
   return choice;
 }
 
-export function openVersionFor(list: VersionsList | null, revision: number): VersionEntry | null {
+// Versions A and B can sit at the same revision number, so the page decides too.
+export function openVersionFor(
+  list: VersionsList | null,
+  revision: number,
+  page_ref?: string,
+  drafts?: Record<string, string>,
+): VersionEntry | null {
   if (!list) return null;
-  return list.versions.find((version) => version.revision === revision) ?? null;
+  return (
+    list.versions.find(
+      (version) =>
+        version.revision === revision &&
+        (page_ref === undefined || versionPageRef(page_ref, version, drafts) === page_ref),
+    ) ?? null
+  );
 }
 
 export type VersionBSummary = {
@@ -997,8 +1016,16 @@ export function initialEditorHistoryState(input: EditorHistoryInit): EditorHisto
 export function editorHistoryReducer(state: EditorHistoryState, action: EditorHistoryAction): EditorHistoryState {
   switch (action.type) {
     case 'set_revision':
-      if (!positiveInt(action.revision)) return state;
-      return { ...state, revision: action.revision };
+      if (!positiveInt(action.revision) || action.revision === state.revision) return state;
+      // A change made elsewhere: F69's old "nothing to undo" and the older
+      // revision being viewed belong to the revision before it.
+      return {
+        ...state,
+        revision: action.revision,
+        viewing_revision: null,
+        undo_available: true,
+        redo_available: true,
+      };
     case 'open_panel':
       return { ...state, panel_open: true };
     case 'close_panel':
