@@ -32,9 +32,12 @@ const samplePath = join(here, '../../src/components/board-strip/board-strip-even
 // Command Center's tests/unit/funnel-board.test.ts applies a byte-identical copy
 // (tests/fixtures/board-strip-events.sample.json) to the real board writer (K01).
 const SAMPLE = JSON.parse(readFileSync(samplePath, 'utf8')) as BoardStripEvent[];
-const SAMPLE_SHA256 = 'b3564ba4693c39dbdcbdaa14b44cf7502967ed5666b172535496c11af28276c5';
+const SAMPLE_SHA256 = 'c281507970bec2adcb80f32ebc73583051e374a0508b37273b003cb545f5e95a';
 
 const RUN = 'run_demo_1';
+// The one run file of the sample that exists; follow-up/missing.html does not.
+const RESULT_FILE = 'runs/company_placeholder/run_demo_1/plan/page-plan.json';
+const resultReachable = (ref: string) => ref === RESULT_FILE;
 
 function makeEvent(overrides: Record<string, unknown> = {}): BoardStripEvent {
   return {
@@ -62,6 +65,7 @@ function render(props: Partial<BoardStripProps> = {}): string {
     createElement(BoardStrip, {
       campaign_run_id: RUN,
       paired_board_url: null,
+      resultReachable,
       ...props,
     } as BoardStripProps),
   );
@@ -74,7 +78,7 @@ function render(props: Partial<BoardStripProps> = {}): string {
 
 test('F113-A1: the strip gives the same stages and states as phase one\'s board piece for the sample file', () => {
   assert.equal(createHash('sha256').update(readFileSync(samplePath)).digest('hex'), SAMPLE_SHA256, 'change Command Center\'s copy of the sample too');
-  assert.ok(Array.isArray(SAMPLE) && SAMPLE.length === 7, 'the shared sample holds the stored events');
+  assert.ok(Array.isArray(SAMPLE) && SAMPLE.length === 8, 'the shared sample holds the stored events');
   assert.ok(SAMPLE.every((event) => event.run_id === RUN && typeof event.event_id === 'string'));
 
   // Phase one's board writer (K01) reads: working -> in_progress; checking ->
@@ -95,18 +99,23 @@ test('F113-A1: the strip gives the same stages and states as phase one\'s board 
     ['In Progress', 'Review', 'Blocked', 'Blocked', 'Done'],
   );
 
-  const { stages, cancelled } = deriveBoardStrip(SAMPLE, { campaign_run_id: RUN });
+  const { stages, cancelled } = deriveBoardStrip(SAMPLE, { campaign_run_id: RUN, resultReachable });
   assert.equal(cancelled, false);
   assert.deepEqual(stages.map((s) => s.stage), ['plan', 'ads', 'pictures', 'pages', 'follow-up']);
   assert.deepEqual(stages.map((s) => s.title), ['Plan', 'Ads', 'Pictures', 'Pages', 'Follow-up and tracking']);
   assert.deepEqual(stages.map((s) => s.state), ['done', 'review', 'blocked', 'blocked', 'in_progress']);
   assert.deepEqual(stages.map((s) => s.label), ['Done', 'Review', 'Blocked', 'Blocked', 'In Progress']);
-  assert.equal(stages[0].detail, null, 'plan is done with an https result');
+  assert.equal(stages[0].detail, null, 'plan is done: its run file can be opened');
   assert.equal(stages[1].detail, null, 'ads checking shows in Review');
   assert.equal(stages[2].detail, OWNER_BLOCK_LINE, 'pictures waits on the owner');
   assert.equal(stages[3].detail, SYSTEM_BLOCK_LINE, 'pages failed without an approval is our side');
   assert.equal(stages[4].detail, null, 'follow-up done with a workspace file nobody can open stays In Progress');
   assert.ok(stages.every((stage) => !stage.archived));
+  assert.equal(
+    deriveBoardStrip(SAMPLE, { campaign_run_id: RUN, resultReachable: () => false }).stages[0].state,
+    'in_progress',
+    'with its run file gone the plan is not Done',
+  );
 
   // A card exists only once its stage has a valid event: the first four events
   // have made plan, ads and pictures only.
@@ -118,7 +127,7 @@ test('F113-A1: the strip gives the same stages and states as phase one\'s board 
   ]);
 
   // A replayed event id changes nothing, the same as K01's replay marker.
-  const replayed = deriveBoardStrip([...SAMPLE, SAMPLE[1]], { campaign_run_id: RUN });
+  const replayed = deriveBoardStrip([...SAMPLE, SAMPLE[1]], { campaign_run_id: RUN, resultReachable });
   assert.deepEqual(
     replayed.stages.map((s) => [s.stage, s.state, s.label, s.detail]),
     stages.map((s) => [s.stage, s.state, s.label, s.detail]),
@@ -409,6 +418,7 @@ test('F113: the strip writes nothing and cannot change its stored events', () =>
     createElement(BoardStrip, {
       campaign_run_id: RUN,
       paired_board_url: null,
+      resultReachable,
       feed: {
         events: SAMPLE,
         status: 'live',
@@ -433,6 +443,7 @@ test('F113: the strip writes nothing and cannot change its stored events', () =>
 test('F113: the frame slot draws the strip of the open campaign and nothing when none is open', async () => {
   const { document, window } = installFakeDom();
   const requests: string[] = [];
+  let openResults = [RESULT_FILE];
   const globals = globalThis as unknown as Record<string, unknown>;
   const session = JSON.parse(readFileSync(join(here, '../fixtures/session-answer.json'), 'utf8'));
   session.company.paired_command_center_url = 'https://command.example.com';
@@ -454,7 +465,7 @@ test('F113: the frame slot draws the strip of the open campaign and nothing when
       requests.push(String(input));
       if (String(input) === '/api/session') return Response.json(session);
       if (String(input) === '/api/chats') return Response.json({ ok: true, chats: [chat] });
-      return Response.json({ ok: true, run_id: RUN, events: SAMPLE });
+      return Response.json({ ok: true, run_id: RUN, events: SAMPLE, open_results: openResults });
     },
   };
   const saved = Object.keys(standIns).map((name) => [name, globals[name]] as const);
@@ -488,6 +499,10 @@ test('F113: the frame slot draws the strip of the open campaign and nothing when
       }
       assert.ok(requests.includes(`/api/events?run_id=${RUN}`), path);
     }
+    // F113-A1: the slot passes on which run files open, so the plan is Done only with its file there.
+    assert.ok((await drawAt(`/p/${RUN}/page`)).includes('PlanDone'));
+    openResults = [];
+    assert.ok((await drawAt(`/p/${RUN}/page`)).includes('PlanIn Progress'));
     for (const path of ['/', '/brain', '/c/new']) {
       assert.equal(await drawAt(path), '', `${path} has no campaign open`);
       assert.deepEqual(requests, ['/api/session'], `${path} asks for no events`);

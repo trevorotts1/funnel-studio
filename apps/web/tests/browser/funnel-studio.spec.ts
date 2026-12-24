@@ -927,7 +927,7 @@ for (const width of WIDTHS) {
     const sample = JSON.parse(
       readFileSync(join(process.cwd(), 'src/components/board-strip/board-strip-events.sample.json'), 'utf8'),
     ) as unknown[];
-    await page.route(/\/api\/events\?run_id=/, (route) => route.fulfill({ json: { ok: true, events: sample } }));
+    await page.route(/\/api\/events\?run_id=/, (route) => route.fulfill({ json: { ok: true, events: sample, open_results: ['runs/company_placeholder/run_demo_1/plan/page-plan.json'] } }));
     await seedTopSession(page, base);
     await page.goto(`${base}/p/${DEMO_RUN}/page`, { waitUntil: 'domcontentloaded' });
     await waitReady(page.mainFrame(), width, 'dark', 'top');

@@ -11,15 +11,17 @@ import { BOARD_STRIP_POLL_MS, BoardStrip } from './BoardStrip';
 // What the frame's board-strip slot holds: the strip of the campaign open on
 // screen, from its stored step events, or nothing when no campaign is open.
 
-export async function loadCampaignSteps(runId: string): Promise<readonly unknown[]> {
+export async function loadCampaignSteps(
+  runId: string,
+): Promise<{ events: readonly unknown[]; open_results: readonly unknown[] }> {
   const response = await apiFetch(`/api/events?run_id=${encodeURIComponent(runId)}`, {
     headers: { accept: 'application/json' },
   });
-  const answer = (await response.json()) as { ok?: unknown; events?: unknown };
+  const answer = (await response.json()) as { ok?: unknown; events?: unknown; open_results?: unknown };
   if (!response.ok || answer.ok !== true || !Array.isArray(answer.events)) {
     throw new Error('The board strip could not be loaded.');
   }
-  return answer.events;
+  return { events: answer.events, open_results: Array.isArray(answer.open_results) ? answer.open_results : [] };
 }
 
 // The open campaign: named by the page editor's address or by ?campaign=, else
@@ -62,7 +64,20 @@ export function BoardStripSlot() {
     () => watchFrameSession((session) => setPairedUrl(session?.company?.paired_command_center_url ?? null)),
     [],
   );
-  const load = React.useCallback(() => loadCampaignSteps(runId ?? ''), [runId]);
+  const [openResults, setOpenResults] = React.useState<readonly unknown[]>([]);
+  const load = React.useCallback(async () => {
+    const answer = await loadCampaignSteps(runId ?? '');
+    setOpenResults(answer.open_results);
+    return answer.events;
+  }, [runId]);
   if (!runId || pairedUrl === undefined) return null;
-  return <BoardStrip key={runId} campaign_run_id={runId} paired_board_url={pairedUrl} load={load} />;
+  return (
+    <BoardStrip
+      key={runId}
+      campaign_run_id={runId}
+      paired_board_url={pairedUrl}
+      load={load}
+      resultReachable={(ref) => openResults.includes(ref)}
+    />
+  );
 }

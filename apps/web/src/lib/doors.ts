@@ -17,7 +17,10 @@ import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase
 import { chatRecordFromRow, titleFromFirstMessage } from './chats';
 import { createJob, SupabaseJobStore, utcSeconds, type JobRow, type JobStore } from './jobs';
 import { callEngine } from './engine';
+import { doneResultRef, readResultFile } from './engine-files';
 import { ENGINE_SCHEMA, liftChatEvent, readAllRows } from './engine-store';
+import { SupabaseFileStorage, type FileStorage } from './files';
+import { DEFAULT_FILES_BUCKET } from './sandbox';
 
 // F97 — the secure interface (doors), Design 7, C05.
 //
@@ -45,6 +48,10 @@ export const DOOR_RATE_LIMIT_PER_MINUTE = 20;
 export const DOOR_RATE_WINDOW_MS = 60_000;
 export const DOOR_OWNER_LINK_TTL_MS = 10 * 60_000;
 export const KEEPER_STALE_MS = 2 * 60_000;
+// A sandbox job stores its last event a moment before its files are saved.
+export const DOOR_RESULT_WAIT_MS = 5 * 60_000;
+// Base64 in the answer stays under the 4.5 MB function body limit.
+export const DOOR_RESULT_BYTES = 3 * 1024 * 1024;
 
 export const KEEPER_STOPPED_WORDS =
   'The keeper is stopped right now. Your work is queued and will start when the keeper runs again.';
@@ -150,6 +157,8 @@ export interface RateLimiter {
 export type DoorsDeps = {
   boxes: Pick<AuthStore, 'getPairedBox' | 'getCompanyRecord'>;
   store: DoorStore;
+  // The engine's kept run files, which Command Center's pull brings along.
+  files?: Pick<FileStorage, 'get'>;
   jobs: JobStore;
   appAddress: string;
   ownerLinkSecret?: string;
@@ -967,6 +976,7 @@ export function getDoorsDeps(): DoorsDeps | null {
   return {
     boxes: auth.store,
     store: new SupabaseDoorStore(client),
+    files: new SupabaseFileStorage(client, DEFAULT_FILES_BUCKET),
     jobs: new SupabaseJobStore({ client }),
     appAddress: auth.appAddress,
     ownerLinkSecret: process.env.UFA_OWNER_LINK_SECRET,
@@ -1332,6 +1342,31 @@ async function handleOwnerLink(ctx: CallContext, call: OwnerLinkCall): Promise<R
 
 type ReadEventsCall = Extract<z.infer<typeof interfaceCallSchema>, { call: 'read_events' }>;
 
+// Command Center opens a stage's result on its own disk (K01), so its pull gets the run file with the
+// event that names it. The list stops before a fresh event whose file is not saved yet, and before one
+// that would make the answer too big; the next pull goes on from there.
+async function withResultFiles(ctx: CallContext, events: DoorEvent[]) {
+  const sent: DoorEvent[] = [];
+  const result_files: Record<string, string> = {};
+  let size = 0;
+  for (const event of events) {
+    const body = JSON.parse(event.text) as Record<string, unknown>;
+    const ref = doneResultRef(body);
+    if (ctx.deps.files && ref && event.run_id && !(ref in result_files)) {
+      const bytes = await readResultFile(ctx.deps.files, ctx.companyId, event.run_id, ref);
+      if (!bytes && ctx.nowMs - Date.parse(String(body.occurred_at)) < DOOR_RESULT_WAIT_MS) break;
+      // shortcut: one result file over the limit is left out and its stage stays In Progress on the board; send a signed link when results get that big.
+      if (bytes && size > 0 && size + bytes.length > DOOR_RESULT_BYTES) break;
+      if (bytes && bytes.length <= DOOR_RESULT_BYTES) {
+        result_files[ref] = Buffer.from(bytes).toString('base64');
+        size += bytes.length;
+      }
+    }
+    sent.push(event);
+  }
+  return { sent, result_files };
+}
+
 async function handleReadEvents(ctx: CallContext, call: ReadEventsCall): Promise<Response> {
   const { deps, companyId } = ctx;
   const events = await deps.store.listEvents(companyId);
@@ -1342,15 +1377,18 @@ async function handleReadEvents(ctx: CallContext, call: ReadEventsCall): Promise
       return refuse('door_after_not_found', 'That point is not an event of this company.', 400);
     }
   }
-  const later = events
+  const wanted = events
     .slice(afterIndex + 1)
     .filter((event) => call.run_id === null || event.run_id === call.run_id);
+  const pulled = call.door === 'schedule' ? await withResultFiles(ctx, wanted) : null;
+  const later = pulled?.sent ?? wanted;
   const parsed = later.map((event) => JSON.parse(event.text) as unknown);
   const nextAfter = later.length > 0 ? later[later.length - 1].event_id : call.after;
   return jsonResponse(
     okBody(ctx, call, {
       events: parsed,
       next_after: nextAfter,
+      ...(pulled && { result_files: pulled.result_files }),
     }),
   );
 }

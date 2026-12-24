@@ -21,6 +21,8 @@ import {
   DOOR_FUTURE_SKEW_MS,
   DOOR_OWNER_LINK_TTL_MS,
   DOOR_RATE_LIMIT_PER_MINUTE,
+  DOOR_RESULT_BYTES,
+  DOOR_RESULT_WAIT_MS,
   DOOR_SIGNATURE_HEADER,
   DOOR_TIME_HEADER,
   DOORS_ROUTE,
@@ -939,6 +941,50 @@ test('F97-A4: events after a point come back in order, for the caller company on
   h.store.seedEvent({ company_id: COMPANY_A, run_id: 'run_demo_a', event: ev('evt_a5', 'run_demo_a', 'step', { step: 'step_3', state: 'done', line: 'Third step' }) });
   r = await callA(h, { ...base, request_key: 'req_ev_new', after: 'evt_a4', run_id: null });
   assert.deepEqual((r.json?.events as Array<Record<string, unknown>>).map((e) => e.event_id), ['evt_a5']);
+});
+
+test('F113-A1: Command Center\'s pull brings the run file a finished stage names, and waits for one still being saved', async () => {
+  const kept = new Map<string, Uint8Array>();
+  const h = makeHarness({ files: { get: async (path) => kept.get(path) ?? null } });
+  const runId = 'run_demo_a';
+  const refOf = (name: string) => `runs/${COMPANY_A}/${runId}/${name}`;
+  const keyOf = (name: string) => `companies/${COMPANY_A}/runs/${runId}/${name}`;
+  const seed = (event_id: string, result_ref: string | undefined, occurredMs: number) =>
+    h.store.seedEvent({
+      company_id: COMPANY_A,
+      run_id: runId,
+      event: {
+        schema_version: '1.0', client_id: COMPANY_A, run_id: runId, event_id, event_type: 'step', step: 'pages.plan',
+        state: 'done', line: 'Done.', stage: 'plan', stage_state: result_ref ? 'done' : 'working', ...(result_ref && { result_ref }),
+        occurred_at: iso(occurredMs),
+      },
+    });
+  const pull = async (key: string, after: string | null = null, door = 'schedule') => {
+    const { json } = await callA(h, { version: 1, call: 'read_events', request_key: key, door, after, run_id: null });
+    return { ids: (json?.events as Array<Record<string, unknown>>).map((event) => event.event_id), files: json?.result_files, next: json?.next_after };
+  };
+
+  kept.set(keyOf('plan.json'), Buffer.from('{"plan":1}'));
+  seed('evt_kept', refOf('plan.json'), T0 - 1000);
+  seed('evt_gone', refOf('gone.json'), T0 - DOOR_RESULT_WAIT_MS);
+  seed('evt_fresh', refOf('fresh.json'), T0 - 1000);
+  seed('evt_later', undefined, T0);
+
+  const first = await pull('req_res_1');
+  assert.deepEqual(first.ids, ['evt_kept', 'evt_gone'], 'an old missing file is not waited for, a fresh one is');
+  assert.equal(first.next, 'evt_gone');
+  assert.deepEqual(first.files, { [refOf('plan.json')]: Buffer.from('{"plan":1}').toString('base64') });
+  assert.deepEqual((await pull('req_res_2', 'evt_gone')).ids, [], 'still being saved');
+
+  kept.set(keyOf('fresh.json'), Buffer.alloc(DOOR_RESULT_BYTES));
+  const second = await pull('req_res_3', 'evt_gone');
+  assert.deepEqual(second.ids, ['evt_fresh', 'evt_later']);
+  assert.deepEqual(Object.keys(second.files as object), [refOf('fresh.json')]);
+  assert.deepEqual((await pull('req_res_4')).ids, ['evt_kept', 'evt_gone'], 'too much for one answer: the rest comes with the next pull');
+
+  const chat = await pull('req_res_5', null, 'chat');
+  assert.equal(chat.ids.length, 4);
+  assert.equal(chat.files, undefined, 'the other doors get the events alone');
 });
 
 // ---------------------------------------------------------------------------

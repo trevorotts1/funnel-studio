@@ -155,8 +155,8 @@ function storedOrder(events: readonly unknown[]): StepFields[] {
 }
 
 // K01's result rule: an https address, or a workspace path whose file exists
-// and is not empty. The app cannot reach Command Center's workspace folder, so
-// a workspace path counts as opened only when the host supplies a check for it.
+// and is not empty. GET /api/events?run_id= says which run files open,
+// and the strip's slot hands that in; with no such answer a workspace path is not opened.
 export function resultRefReachable(ref: unknown, exists?: ResultExists): boolean {
   const value = text(ref);
   if (!value) return false;

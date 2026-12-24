@@ -190,6 +190,13 @@ The answer carries `events` (each the engine's stored event object, unchanged)
 and `next_after` (the last returned event id, or the point given when none
 followed).
 
+The `schedule` door (Command Center's own pull) also gets `result_files`: the
+run file each finished stage names in `result_ref`, as `{ <result_ref>: <base64> }`,
+so the board can open the same result the app shows (F113). A file that is
+missing or empty is not listed. The list stops before an event of the last five
+minutes whose file is not saved yet, and before one that would take the files
+over 3 MB; the next pull goes on from there.
+
 ### transfer_campaign
 
 A move file is F64's `move-file` shape of `docs/CONTRACT.md` section 6
