@@ -2,19 +2,18 @@
 // service Supabase runs), the app's own Next server, the app's own Python engine function, and two clients' boxes
 // running Command Center's own code. Stood in for, because they are outside the app: Supabase's sign-in service, the
 // Vault's encryption, Vercel's address (the https front below), clock (runKeeper) and build computers (build_computer.py),
-// Convert & Flow, the model, and the page work Skill 71 has no cloud worker for yet (layPageStages).
+// Convert & Flow with the pictures of its media library, and the model.
 //
 // A job's computer is given names, never this machine's own address, so /etc/hosts must hold this line:
 //   127.0.0.1 studio.example.test data.example.test database.example.test model.example.test
 //
 // Settings: WALK_PG_BIN (folder with initdb), WALK_POSTGREST (the program), WALK_PYTHON (a Python with psycopg),
 // WALK_CC_DIR (a Command Center checkout with its packages), WALK_PACK (the pinned engine pack's archive),
-// WALK_ONBOARDING (the onboarding source the pack was built from), UFA_AGENT_BROWSER (the agent-browser program) and
-// UFA_HEADLESS_SHELL (a headless Chromium). The Python also needs what engine/image/Dockerfile installs.
+// UFA_AGENT_BROWSER (the agent-browser program) and UFA_HEADLESS_SHELL (a headless Chromium). The Python also needs what engine/image/Dockerfile installs.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer as createHttp, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttps, request as httpsRequest } from 'node:https';
 import { connect, createServer as createTcp, type AddressInfo, type Server } from 'node:net';
@@ -298,7 +297,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
     const computers = {
       WALK_DIR: dir, WALK_IMAGE_PACK: pack, WALK_OUTSIDE_PORT: String(outside), WALK_VERCEL_TOKEN: vercelToken,
       WALK_NAMES: JSON.stringify({ [STUDIO]: front, [DATA]: supabase, [MODEL]: model }),
-      WALK_LOCATION: CAF_ON_THE_BOX.GOHIGHLEVEL_LOCATION_ID, WALK_ONBOARDING: setting('WALK_ONBOARDING'),
+      WALK_LOCATION: CAF_ON_THE_BOX.GOHIGHLEVEL_LOCATION_ID,
       UFA_AGENT_BROWSER: setting('UFA_AGENT_BROWSER'), UFA_HEADLESS_SHELL: setting('UFA_HEADLESS_SHELL'), SSL_CERT_FILE: ca,
     };
     await run('build-computers', setting('WALK_PYTHON'), [join(HERE, 'build_computer.py')], { port: vercel, env: computers });
@@ -434,17 +433,11 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       },
       // Vercel's clock: the one call it makes every minute.
       runKeeper: () => call(`${app}/api/keeper`, { headers: { authorization: `Bearer ${cronSecret}` } }),
-      // Skill 71's stages before the page itself (the client's answers, words, fonts, pictures and plan): no cloud worker
-      // makes them yet, so they are laid into the company's files here, as a run that had them would hold them.
-      layPageStages: (company: string, runId: string) => {
-        const made = join(dir, `stages-${files.size}`);
-        execFileSync(setting('WALK_PYTHON'), [join(HERE, 'build_computer.py'), 'lay', made], {
-          env: { ...process.env, ...computers, WALK_PORT: '0' } as NodeJS.ProcessEnv, stdio: ['ignore', 'ignore', 'pipe'],
-        });
-        for (const name of readdirSync(made, { recursive: true }) as string[]) {
-          if (statSync(join(made, name)).isFile()) files.set(`companies/${company}/runs/${runId}/${name}`, readFileSync(join(made, name)));
-        }
-      },
+      // What the owner tells the agent when it asks what the page needs (page_author.py), with the company's own pictures.
+      ownersAnswers: JSON.parse(
+        execFileSync(setting('WALK_PYTHON'), ['-c', 'import json, page_author; print(json.dumps(page_author.ANSWERS))'], { cwd: HERE, encoding: 'utf8' })
+          .replaceAll('{location}', CAF_ON_THE_BOX.GOHIGHLEVEL_LOCATION_ID),
+      ) as Record<string, string>,
       // What the Convert & Flow stand-in holds: the pages a job made there.
       cafPages: async () => (await (await fetch(`http://${HOST}:${vercel}/walk/pages`)).json()) as Array<{ id: string; name: string; html: string }>,
       // One built page of another campaign, straight into the engine's store: rows for the lists.

@@ -85,7 +85,6 @@ jobs:
           python3 -I "$RUNNER_TEMP/onboarding-src/86-ultimate-funnel-ai/scripts/build_pack.py" \
             --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
           echo "WALK_PACK=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
-          echo "WALK_ONBOARDING=$RUNNER_TEMP/onboarding-src" >> "$GITHUB_ENV"
 
       - name: Walk one client through the app
         working-directory: apps/web

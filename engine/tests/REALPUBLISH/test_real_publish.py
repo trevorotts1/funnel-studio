@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -173,6 +174,7 @@ def ready():
 @unittest.skipUnless(ready(), "needs PostgreSQL, a pack with the page skills, Playwright, agent-browser and a headless Chromium")
 class RealPublish(join.Engine):
     maxDiff = None
+    MORE = ()  # further names a test plays (engine/tests/PAGEWRITER)
     locals().update({name: None for name in dir(join.Engine) if name.startswith("test_")})  # its helpers, not its tests
 
     @classmethod
@@ -188,7 +190,7 @@ class RealPublish(join.Engine):
         with tarfile.open(join.ARCHIVE) as pack:
             pack.extractall(cls.image / "pack", filter="data")
 
-        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW, LIVE)) + ",IP:127.0.0.1"
+        names = ",".join(f"DNS:{name}" for name in (APP, INTERNAL, SERVICES, MINT, STUDIO, STORE, PREVIEW, LIVE, *cls.MORE)) + ",IP:127.0.0.1"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=played", "-addext",
                         "subjectAltName=" + names, "-keyout", str(box / "key.pem"), "-out", str(box / "ca.pem")], check=True, capture_output=True)
         server = join.ThreadingHTTPServer(("127.0.0.1", 0), Played)
@@ -203,7 +205,7 @@ class RealPublish(join.Engine):
         # Names on the sandbox's list lead to the played answers and all others to nothing; nothing of the skills is changed for it.
         block = re.search(r"const CAF_HOSTS = (\[.*?\]);", (join.REPO / "apps/web/src/lib/job-runner.ts").read_text(), re.S)[1]
         caf_hosts = json.loads(subprocess.run(["node", "-p", f"JSON.stringify({block})"], capture_output=True, text=True, check=True).stdout)
-        allowed = [*caf_hosts, MINT, STUDIO, STORE, LIVE.removeprefix("www."), LIVE]
+        allowed = [*caf_hosts, MINT, STUDIO, STORE, LIVE.removeprefix("www."), LIVE, *cls.MORE]
         rules = ", ".join([*(f"MAP {name} 127.0.0.1:{port}" for name in allowed), "MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"])
         shell, tool = box / "browser", box / "bin/agent-browser"
         shell.write_text(f'#!/bin/sh\nexec "{SHELL}" --no-sandbox --ignore-certificate-errors '
@@ -271,7 +273,7 @@ class RealPublish(join.Engine):
         text = part(b'{"alg":"HS256","typ":"JWT"}') + "." + part(json.dumps(claims).encode())
         return text + "." + part(hmac.digest(SIGNING.encode(), text.encode(), hashlib.sha256))
 
-    def carry_out(self, run_id):
+    def carry_out(self, run_id, until=None):
         """The oldest waiting page job, started as the keeper starts it: its spec, its own login, its own passes."""
         job_id, payload = self.sql("UPDATE public.jobs SET state = 'running', attempts = 1 WHERE id = (SELECT id FROM public.jobs WHERE company_id = %s "
                                    "AND kind = 'heavy' AND state = 'queued' ORDER BY created_at LIMIT 1) RETURNING id::text, payload", self.company)[0]
@@ -285,8 +287,13 @@ class RealPublish(join.Engine):
                         "UFA_WORKER_DB_URL": login.dsn, "UFA_JOB_FILES_TOKEN": "planted-files-pass", "MISSION_CONTROL_URL": f"https://{STUDIO}",
                         "MC_API_TOKEN": self.pass_of(job_id), f"{CAF.upper()}_LOCATION_ID": "location-a", f"{CAF.upper()}_API_KEY": "planted-private-token",
                         f"{CAF.upper()}_FIREBASE_REFRESH_TOKEN": "planted-sign-in-token"}
-        done = subprocess.run([sys.executable, "-m", "engine.host.runner", "run", "--spec", str(sandbox / "spec.json")], cwd=sandbox,
-                              env=self.job_env, capture_output=True, text=True, timeout=500)
+        job = subprocess.Popen([sys.executable, "-m", "engine.host.runner", "run", "--spec", str(sandbox / "spec.json")], cwd=sandbox,
+                               env=self.job_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        if until is not None:  # its time is over: the whole sandbox ends, and nothing of it is sent any more
+            until()
+            os.killpg(job.pid, signal.SIGKILL)
+        out, err = job.communicate(timeout=500)
+        done = subprocess.CompletedProcess(job.args, job.returncode, out, err)
         return job_id, login, done
 
     def finish(self, job_id, login):

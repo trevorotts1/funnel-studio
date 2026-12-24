@@ -75,6 +75,15 @@ function contractTime(value: unknown): string {
 // Refusals and small helpers
 // ---------------------------------------------------------------------------
 
+export const NO_MODEL_LINE = 'No AI model is chosen yet. Choose one in Connections.';
+export const NO_MODEL_NAME_LINE = 'Your chosen connection names no model. Choose a model in Connections.';
+
+// What the owner is told when the company has no model to write a page with; null when it has one.
+export function missingModelLine(chosen: { model: string | null } | null): string | null {
+  if (!chosen) return NO_MODEL_LINE;
+  return chosen.model ? null : NO_MODEL_NAME_LINE;
+}
+
 export type ApprovalsRefusalCode =
   | 'no_session'
   | 'invalid_session'
@@ -84,6 +93,7 @@ export type ApprovalsRefusalCode =
   | 'not_allowed'
   | 'approval_expired'
   | 'approval_conflict'
+  | 'no_model'
   | 'publish_records_missing'
   | 'action_failed'
   | 'approvals_unavailable';
@@ -1148,6 +1158,20 @@ export class SupabaseApprovalsStore implements ApprovalsStore {
     decidedAt: string,
     decidedIn: 'chat' | 'command_center' | 'terminal' | 'app',
   ): Promise<ApprovalDecisionWrite> {
+    // Told before the yes counts, and the request stays open: a page is written by the company's own model.
+    const asked = status === 'approved' ? await this.get(companyId, approvalId) : null;
+    if (asked?.status === 'pending' && asked.request.action === 'page.build') {
+      const { data: chosen, error: unread } = await this.client
+        .from('model_connections')
+        .select('model')
+        .eq('company_id', companyId)
+        .eq('chosen', true)
+        .limit(1)
+        .maybeSingle();
+      if (unread) throw new Error('the chosen AI model could not be read');
+      const noModel = missingModelLine(chosen);
+      if (noModel) throw new ApprovalsError('no_model', 409, noModel);
+    }
     const { data, error } = await this.client
       .from('approvals')
       .update({ status, decided_by: decidedBy, decided_at: decidedAt, decided_in: decidedIn })

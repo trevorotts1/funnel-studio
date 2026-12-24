@@ -922,6 +922,40 @@ test('approvals store: Supabase adapter is scoped to the company, waits on appro
   assert.equal((await store.listWaiting(COMPANY_A)).length, 0);
 });
 
+test('approvals store: a yes to a page waits until the company has a model that can write it', async () => {
+  const kept: any = {
+    ...approvalSchema.parse({
+      approval_id: 'approval_page', company_id: COMPANY_A, location_id: LOCATION, run_id: RUN, request: { ...planRequest(), action: 'page.build' },
+      status: 'pending', decided_by: null, decided_at: null, decided_in: null, publish_detail: null,
+    }),
+  };
+  let chosen: { model: string | null } | null = null;
+  const client = {
+    from: (table: string) => {
+      let patch: Record<string, unknown> | null = null;
+      const query: any = { select: () => query, limit: () => query, update: (values: Record<string, unknown>) => ((patch = values), query) };
+      query.eq = () => query;
+      query.maybeSingle = async () => {
+        if (table === 'model_connections') return { data: chosen, error: null };
+        if (patch && kept.status !== 'pending') return { data: null, error: null };
+        return { data: { ...Object.assign(kept, patch ?? {}) }, error: null };
+      };
+      return query;
+    },
+  } as unknown as SupabaseClient;
+  const store = new SupabaseApprovalsStore(client);
+  const decide = (status: 'approved' | 'changes_requested') => store.decide(COMPANY_A, 'approval_page', status, { kind: 'owner', id: OWNER_A }, NOW, 'app');
+  for (const [model, line] of [[null, /^No AI model is chosen yet/], [{ model: null }, /names no model/]] as const) {
+    chosen = model;
+    await assert.rejects(decide('approved'), (error: unknown) => error instanceof ApprovalsError && error.code === 'no_model' && line.test(error.message));
+    assert.equal(kept.status, 'pending', 'the request stays open');
+  }
+  chosen = { model: 'walk-model' };
+  assert.equal((await decide('approved')).updated?.status, 'approved');
+  chosen = null;
+  assert.equal((await decide('approved')).existing?.status, 'approved', 'a yes already given is read back as it was');
+});
+
 // ---------------------------------------------------------------------------
 // Joins — FA-1 in-app decide mount, FA-2 stored publish source, FA-3 durable
 // action runner, FA-4 approval events (FS half)

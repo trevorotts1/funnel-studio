@@ -5,16 +5,10 @@ engine/image/build.sh and the Dockerfile fill the image, and its command runs th
 firewall is kept: a name that is not on the job's list is not found, and the model's key is put on by the firewall only.
 
 Outside the product, and so played: Convert & Flow's pages (engine/tests/REALPUBLISH), the pictures of its media library,
-and the eyes of the model. Settings: WALK_PORT, WALK_OUTSIDE_PORT, WALK_DIR (with cert.pem and key.pem), WALK_NAMES (each
-name of the walk and the port it is on), WALK_IMAGE_PACK (the unpacked pack), WALK_LOCATION, WALK_VERCEL_TOKEN,
-WALK_ONBOARDING (the onboarding source), and as for engine/tests/REALPUBLISH: UFA_AGENT_BROWSER, UFA_HEADLESS_SHELL.
-
-    python build_computer.py              serves both
-    python build_computer.py lay <folder> writes what Skill 71's earlier stages leave in a run, with the pictures served here
+and what the model writes and sees for a page job (page_author.py). Settings: WALK_PORT, WALK_OUTSIDE_PORT, WALK_DIR (with
+cert.pem and key.pem), WALK_NAMES (each name of the walk and the port it is on), WALK_IMAGE_PACK (the unpacked pack),
+WALK_LOCATION, WALK_VERCEL_TOKEN, and as for engine/tests/REALPUBLISH: UFA_AGENT_BROWSER, UFA_HEADLESS_SHELL.
 """
-import base64
-import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -30,17 +24,14 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw
-
 REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "engine/tests/REALPUBLISH")]
+import page_author  # noqa: E402
 import test_real_publish as real  # noqa: E402
-from engine.host.models import sight  # noqa: E402
 
 DIR, NAMES = Path(os.environ["WALK_DIR"]), json.loads(os.environ["WALK_NAMES"])
 OUTSIDE = int(os.environ["WALK_OUTSIDE_PORT"])
@@ -52,58 +43,22 @@ real.Played.test = SimpleNamespace(asked=[], tags=[], state={
 IMAGE, COMPUTERS, FIREWALL = DIR / "image", {}, {}
 
 
-@cache
-def picture(name):
-    """A picture of the page, in the size its map names."""
-    size = (240, 64) if "logo" in name else (780, 900) if "mobile" in name else (1600, 900)
-    kept, drawn = io.BytesIO(), Image.new("RGB", size, "#b08d57")
-    ImageDraw.Draw(drawn).ellipse([size[0] // 4, size[1] // 8, size[0] * 3 // 4, size[1] * 7 // 8], fill="#f2e8cf")
-    kind = name.rpartition(".")[2]
-    drawn.save(kept, kind)
-    return kept.getvalue(), f"image/{kind}"
-
-
-def letters_of(shown):
-    """The word of either sight test, read from the picture itself."""
-    grey = Image.open(io.BytesIO(shown)).convert("L")
-    dark = lambda x, y: "1" if grey.getpixel((x, y)) < 128 else "0"  # noqa: E731
-    if grey.height == 48 + 5 * 16:  # the app's own (engine/host/models/sight.py): 3 by 5 blocks of 16 pixels
-        glyphs = {tuple(rows): letter for letter, rows in sight._GLYPHS.items() if letter in sight.CODE_ALPHABET}
-        return "".join(glyphs[tuple("".join(dark(24 + (4 * n + x) * 16 + 8, 24 + y * 16 + 8) for x in range(3)) for y in range(5))]
-                       for n in range((grey.width - 48 + 16) // 64))
-    # Skill 71's: 5 by 7 squares of 18 pixels
-    glyphs = json.loads(next((IMAGE / "pack").glob("71-*/assets/visual-standards/sight-test/letters.json")).read_text())
-    rows = [["".join(dark((2 + 6 * n + x) * 18 + 9, (2 + y) * 18 + 9) for x in range(5)) for y in range(7)] for n in range(6)]
-    return "".join(next(letter for letter, shape in glyphs.items() if shape == row) for row in rows)
-
-
-def seen(content):
-    """What the model says to pictures: a sight test is read, a page gets a good score for each line it is asked."""
-    shown = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
-    if len(shown) == 1:
-        return letters_of(base64.b64decode(shown[0]))
-    asked = json.loads(content[0]["text"].split("\n\n", 1)[1])
-    note = "In section 1 the heading and the button line up and every word is easy to read."
-    return json.dumps({"scores": {line: {"score": 9, "note": note} for line in asked["lines_to_score"]}, "automatic_failures": []})
-
-
 class Outside(real.Played):
     """Every address a page job may reach, by its name."""
 
     def answer(self, body):
         host, path = self.headers["Host"].split(":")[0], self.path.split("?")[0]
         if host == PICTURES:
-            return self.say(*picture(path))
+            return self.say(*page_author.picture(path))
         if host not in NAMES:
             return super().answer(body)
         headers = {name: value for name, value in self.headers.items() if name.lower() not in ("host", "connection", "content-length")}
         headers.update(FIREWALL.get(host, {}))
         request = urllib.request.Request(f"https://{host}:{NAMES[host]}{self.path}", body, headers, method=self.command)
-        content = json.loads(body)["messages"][-1]["content"] if body and path.endswith("/chat/completions") else None
-        if isinstance(content, list) and any(part["type"] == "image_url" for part in content):
-            message = {"role": "assistant", "content": seen(content)}
-            return self.say({"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]} if headers.get("authorization") else {},
-                            status=200 if headers.get("authorization") else 401)
+        words = page_author.answer(json.loads(body)["messages"], IMAGE / "pack") if body and path.endswith("/chat/completions") else None
+        if words is not None:
+            keyed = headers.get("authorization")
+            return self.say(page_author.completion(words) if keyed else {}, status=200 if keyed else 401)
         try:
             with urllib.request.urlopen(request, timeout=60) as told:
                 return self.say(told.read(), told.headers.get("Content-Type") or "application/json", told.status)
@@ -238,30 +193,6 @@ class Vercel(BaseHTTPRequestHandler):
         line({"command": {**command, "exitCode": made.running.returncode}})
 
 
-def lay(folder):
-    """The client's answers and Skill 71's earlier stages, from Skill 71's own test fixture."""
-    path = Path(os.environ["WALK_ONBOARDING"]) / "shared-utils/signature_launch/design/version_b/tests/support.py"
-    spec = importlib.util.spec_from_file_location("walk_design_fixture", path)
-    support = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(support)
-    fixture = support.Fixture(folder)
-    fixture.write("intake.json", {**fixture.intake, "brand_owner": "Fixture Own Your Week"})
-    photo = folder / fixture.brand["founder_photos"]
-    photo.parent.mkdir(parents=True, exist_ok=True)
-    photo.write_bytes(picture("founder.png")[0])
-    held = json.loads((folder / "image-map-upload/image-map.json").read_text())
-    digest = lambda address: hashlib.sha256(picture(address)[0]).hexdigest()  # noqa: E731
-    for one in held["images"] + held["brand_assets"]:
-        one["sha256"] = digest(one["ghl_media_url"])
-        one.pop("desktop_slot_px", None)  # the fixture's sizes are not this layout's
-        for copy in one.get("derivatives", []):
-            copy.update(sha256=digest(copy["ghl_media_url"]), made_from=one["sha256"])
-    fixture.write("image-map-upload/image-map.json", held)
-    words = "Save your place for the steady week."  # version B's one new line, approved by the owner
-    fixture.write("page/solo/version-b-changes.json", {"form_headline": words})
-    fixture.write("page/solo/version-b-approved-copy.md", words + "\n")
-
-
 def main():
     for part in ("api", "host"):
         shutil.copytree(REPO / "engine" / part, IMAGE / "engine" / part, ignore=shutil.ignore_patterns("__pycache__"))
@@ -277,4 +208,4 @@ def main():
 
 
 if __name__ == "__main__":
-    lay(Path(sys.argv[2])) if sys.argv[1:2] == ["lay"] else main()
+    main()

@@ -16,7 +16,9 @@ import { startStack, until, type Box, type ModelCall, type ModelReply, type Stac
 const HELLO = 'What can you do for my bakery?';
 const HELLO_ANSWER = 'I can plan a page for your evening class.';
 const PLAN_ASK = 'Make me a page for the evening bread class.';
-const PLAN_LINE = 'One opt-in page for the evening bread class.';
+const ASKED_BACK = 'Before I plan the page I need a few answers from you.';
+const TELL = 'Here is what you asked for.';
+const PLAN_LINE = 'One sales page for the evening bread class.';
 const WENT_ON = 'You said yes, so I am building the page now.';
 // The rest of the page's way. Each message starts one piece of real work; the model's line about it is never the proof.
 const B_ASK = 'Build version B with the other closing line.';
@@ -26,8 +28,8 @@ const PUBLISH_ASK = 'Please publish version A.';
 const STARTED = 'I have started that.';
 const PUBLISH_PLAN = 'Publish version A of the evening bread class page.';
 const DRAFT_LINE = 'now waits as a draft in Convert & Flow until you press Publish there';
-const PAGE_WORDS = 'Section 1 headline words.'; // of the page Skill 71 builds from the laid words (layPageStages)
-const B_WORDS = 'Save your place for the steady week.';
+const PAGE_WORDS = 'Bake a good loaf at home every week'; // the headline the page worker had from the model (page_author.py)
+const B_WORDS = 'The smell of your own bread tonight';
 // Joins no job owns yet, found by this walk (see reports/OPUS-WALK.md in the build's records).
 const CALLS = 'a job nobody has: every call in the frame carries the session';
 const ACCOUNT = 'ACCOUNT';
@@ -39,13 +41,14 @@ const inOneDay = () => new Date(Date.now() + 86_400_000).toISOString().replace(/
 
 // The model's words. It asks for the owner's yes once, and sends the build itself when the engine tells it to after the yes.
 let campaign = { run: '', funnel: null as string | null }; // what the agent knows of its campaign from the work so far
+let ownersAnswers: Array<Record<string, string>> = []; // what the owner tells it for the page: the words, then the pictures
 const install = (version: 'A' | 'B') => ({
   name: 'page.install',
   arguments: {
     page_key: 'solo', version, revision: 1, funnel_id: campaign.funnel, funnel_name: campaign.funnel ? null : 'Bread class', page_id: null,
     page_name: `Bread class ${version}`, path: `/bread-class-${version.toLowerCase()}`, chooser_file: null,
     seo: {
-      title: 'The evening bread class', description: 'Bake your own bread in one evening.', keywords: ['eyebrow words', 'headline words', 'section 1'],
+      title: 'The evening bread class', description: 'Bake your own bread in one evening.', keywords: ['evening bread class', 'starter jar', 'recipe card'],
       author: 'Walk Bakery', canonical: `https://www.example.com/bread-class-${version.toLowerCase()}`,
     },
   },
@@ -75,29 +78,33 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
   const asked = JSON.stringify(messages[lastOwner]?.content ?? '');
   if (tools.includes('check_connection')) return { tool: { name: 'check_connection', arguments: { status: 'ok' } } };
   const work = Object.keys(WORK).find((words) => asked.includes(words));
-  if (!work && !asked.includes(PLAN_ASK)) return { text: HELLO_ANSWER };
+  if (!work && !asked.includes(PLAN_ASK) && !asked.includes(TELL)) return { text: HELLO_ANSWER };
   const tool = (name: string) => tools.find((known) => known.replace(/[^a-z]+/g, '.') === name) ?? name;
   const results = messages.slice(lastOwner + 1).filter((message) => message.role === 'tool');
   if (work) {
     const one = WORK[work]();
     return results.length === 0 ? { tool: { ...one, name: tool(one.name) } } : { text: STARTED };
   }
-  if (results.length === 0) return { tool: { name: tool('campaign.start'), arguments: { goal: PLAN_ASK } } };
-  if (results.length === 1) {
-    const run = /"run_id":"([^"]+)"/.exec(String(results[0].content))?.[1] ?? 'run';
-    return {
-      tool: {
-        name: tool('approval.ask'),
-        arguments: {
-          request: {
-            kind: 'plan_build', action: 'page.build', object: { kind: 'campaign', id: run }, plan: PLAN_LINE,
-            audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'Nothing is live yet.',
-          },
+  const askForTheYes = {
+    tool: {
+      name: tool('approval.ask'),
+      arguments: {
+        request: {
+          kind: 'plan_build', action: 'page.build', object: { kind: 'campaign', id: '' }, plan: PLAN_LINE,
+          audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'Nothing is live yet.',
         },
       },
-    };
+    },
+  };
+  const last = String(results.at(-1)?.content);
+  if (asked.includes(PLAN_ASK)) {
+    if (results.length === 0) return { tool: { name: tool('campaign.start'), arguments: { goal: PLAN_ASK } } };
+    if (results.length > 1) return { text: last.includes('"questions"') ? ASKED_BACK : 'There is nothing to ask.' };
+    askForTheYes.tool.arguments.request.object.id = /"run_id":"([^"]+)"/.exec(last)?.[1] ?? 'run';
+    return askForTheYes;
   }
-  if (results.length === 2 && String(results[1].content).includes('Send page.build now')) {
+  // The owner's answers, each part kept after a yes to its exact words; then the yes to the plan; then the page.
+  if (last.includes('Send page.build now')) {
     return {
       text: WENT_ON,
       tool: {
@@ -108,6 +115,15 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
         },
       },
     };
+  }
+  const saved = results.filter((message) => !String(message.content).includes('Send offer.answer now')).length;
+  if (saved < ownersAnswers.length) {
+    const answers = Object.entries(ownersAnswers[saved]).map(([name, value]) => ({ name, value }));
+    return { tool: { name: tool('offer.answer'), arguments: { answers } } };
+  }
+  if (saved === ownersAnswers.length) {
+    askForTheYes.tool.arguments.request.object.id = campaign.run;
+    return askForTheYes;
   }
   return { text: 'There is nothing to build.' };
 }
@@ -376,9 +392,26 @@ test('WALK: one client from start to finish', async (t) => {
     await step('a page is planned and the owner is asked for a yes in the chat', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
       a.refused.length = 0;
       await say(a, PLAN_ASK);
+      const first = await runTurns(a);
+      assert.equal(first.state, 'done', JSON.stringify(first));
+      await shows(a, ASKED_BACK);
+      assert.deepEqual(stack.rows(`select 1 from public.approvals where company_id = '${a.company}'`), [], 'no yes is asked while the page has open questions');
+      campaign.run = stack.rows(`select run_id from ufa.records where client_id = '${a.company}' and kind = 'campaign' limit 1`)[0].run_id;
+      const { page_pictures, ...theRest } = stack.ownersAnswers;
+      ownersAnswers = [theRest, { page_pictures }];
+      await say(a, TELL);
+      for (const said of [theRest.offer_name, page_pictures.split('\n')[0]]) {
+        const asks = await runTurns(a);
+        assert.equal(`${asks.state} ${asks.waiting_on}`, 'waiting approval', JSON.stringify(asks));
+        const answer = a.frame.locator('[data-approval-status="pending"]', { hasText: said }).first();
+        await answer.waitFor({ timeout: 30_000 });
+        await answer.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 10_000 });
+        await until('the stored yes', 30_000, async () =>
+          stack.rows(`select 1 from public.approvals where company_id = '${a.company}' and status = 'pending'`).length === 0);
+      }
       const job = await runTurns(a);
       assert.equal(`${job.state} ${job.waiting_on}`, 'waiting approval', JSON.stringify(job));
-      await shows(a, PLAN_ASK);
+      await shows(a, TELL);
       await a.frame.locator('summary', { hasText: 'Waiting at step' }).last().click({ timeout: 10_000 });
       await shows(a, 'Your campaign has started.');
       await shows(a, PLAN_LINE);
@@ -389,15 +422,14 @@ test('WALK: one client from start to finish', async (t) => {
       assert.match((await card.locator('[data-approval-record]').textContent()) ?? '', /plan_build, page\.build, campaign \S+/);
       assert.doesNotMatch(await visibleText(a), /yes to \w+\.\w+/);
       assert.deepEqual(heavyJobs(a), [], 'nothing is built before the yes');
-      campaign.run = stack.rows(`select run_id from ufa.records where client_id = '${a.company}' and kind = 'campaign' limit 1`)[0].run_id;
-      stack.layPageStages(a.company, campaign.run);
     });
 
     await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
       await shows(a, 'Approve', 10_000);
       await a.frame.getByRole('button', { name: 'Approve', exact: true }).first().click({ timeout: 10_000 });
       const [decided] = await until('the stored yes', 30_000, async () => {
-        const rows = stack.rows(`select status, decided_in from public.approvals where company_id = '${a.company}' and status <> 'pending'`);
+        const rows = stack.rows(`select status, decided_in from public.approvals where company_id = '${a.company}' and status <> 'pending'
+          and request->>'action' = 'page.build'`);
         return rows.length > 0 && rows;
       });
       assert.deepEqual(decided, { status: 'approved', decided_in: 'app' });
@@ -407,7 +439,8 @@ test('WALK: one client from start to finish', async (t) => {
     });
 
     await step('the yes starts the page build', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
-      const [yes, ...others] = stack.rows(`select approval_id from public.approvals where company_id = '${a.company}' and status = 'approved'`);
+      const [yes, ...others] = stack.rows(`select approval_id from public.approvals where company_id = '${a.company}' and status = 'approved'
+        and request->>'action' = 'page.build'`);
       assert.ok(yes && others.length === 0, 'there is no one yes to act on yet');
       await stack.runKeeper();
       const [build, ...more] = heavyJobs(a);
@@ -419,7 +452,7 @@ test('WALK: one client from start to finish', async (t) => {
       assert.deepEqual(failed, []);
     });
 
-    await step('the page job builds version A, checks it and looks at it', null, async () => {
+    await step('the page job has version A written and reviewed, builds it, checks it and looks at it', null, async () => {
       const job = await runPageWork(a);
       assert.deepEqual([job.state, job.reason], ['done', null]);
       const page = kept(a, 'page_revision', `${campaign.run}:solo:A`);
@@ -508,7 +541,7 @@ test('WALK: one client from start to finish', async (t) => {
 
     await step('a second company opens the app and sees none of it', null, async () => {
       await openFromCommandCenter(b);
-      const theirs = [HELLO, HELLO_ANSWER, PLAN_ASK, PLAN_LINE, WENT_ON, PUBLISH_PLAN, PAGE_WORDS, RUN_A, campaign.run, a.company, a.name];
+      const theirs = [HELLO, HELLO_ANSWER, PLAN_ASK, ASKED_BACK, TELL, PLAN_LINE, WENT_ON, PUBLISH_PLAN, PAGE_WORDS, RUN_A, campaign.run, a.company, a.name];
       for (const entry of NAV_ENTRIES) {
         await openMenu(b, entry.label);
         await b.page.waitForTimeout(4_000);

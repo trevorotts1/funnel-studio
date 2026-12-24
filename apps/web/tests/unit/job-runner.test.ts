@@ -1007,6 +1007,23 @@ test("F111-A1: a picture that was made is counted, and at the company's pictures
   assert.equal((await h.jobs.getJob(held.job_id))?.state, 'done', 'the next day it is made');
 });
 
+test('a page is not started without a model to write it, and goes on once one is chosen', async () => {
+  for (const [action, first] of [['page.build', 'waiting'], ['page.build_version_b', 'waiting'], ['page.install', 'done']]) {
+    const h = harness(() => ({}));
+    const [other, spare, chosen] = h.db.tables.model_connections;
+    h.db.tables.model_connections = [other, spare];
+    const { job_id } = await queue(h.jobs, 'heavy', action, heavyCommand(action), { run_id: RUN });
+    await h.keep(false);
+    const held = await h.jobs.getJob(job_id);
+    assert.equal(held?.state, first, action);
+    if (first === 'done') continue; // an install needs no model
+    assert.deepEqual([held?.waiting_on, held?.reason, h.sandboxes.length], ['model', 'No AI model is chosen yet. Choose one in Connections.', 0]);
+    h.db.tables.model_connections.push(chosen);
+    await h.keep(false);
+    assert.equal((await h.jobs.getJob(job_id))?.state, 'done');
+  }
+});
+
 test('without the files or database setting a heavy job fails in plain words before a sandbox starts', async () => {
   for (const [name, value] of [
     ['SUPABASE_JWT_SECRET', undefined],
