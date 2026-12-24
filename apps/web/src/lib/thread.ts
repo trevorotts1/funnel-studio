@@ -1782,6 +1782,7 @@ export type PromotedMessage = {
 
 // F75-A3: when the running turn ends, the oldest queued message becomes one
 // turn and one job, in order. Calling it with a job still active changes nothing.
+// The turn is dated now, not when it was typed: work is filed by time, and until now it was the running turn's.
 export async function promoteQueuedAfterTurn(
   deps: ThreadDeps,
   ctx: ThreadContext,
@@ -1817,7 +1818,7 @@ export async function promoteQueuedAfterTurn(
         request_key: next.request_key,
         edited_from_id: null,
         origin_tag: originTag,
-        created_at: next.created_at,
+        created_at: atRaw,
       });
       turn = inserted.turn;
       insertedCreated = inserted.created;
@@ -1832,7 +1833,7 @@ export async function promoteQueuedAfterTurn(
       request_key: null,
       edited_from_id: null,
       origin_tag: originTag,
-      created_at: next.created_at,
+      created_at: atRaw,
     });
     turn = inserted.turn;
     insertedCreated = inserted.created;

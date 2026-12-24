@@ -12,18 +12,22 @@ import { ConversationScreen } from '../../src/components/thread/ConversationScre
 import { emptyThreadView, type ThreadSlots, type ThreadTransport } from '../../src/components/thread/view';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { DockedAgentSlot, makeThreadSlots, rememberOpenChat } from '../../src/app/c/frame-slots';
+import { loadLinkedTools } from '../../src/components/composer/linked-tools';
 import { HomeHost } from '../../src/components/home/HomeHost';
 import type { AdPicker } from '../../src/components/picker/AdPicker';
 import type { AdView } from '../../src/lib/ads';
 import { setMemorySession } from '../../src/lib/auth/client';
+import { deriveBrainTools } from '../../src/lib/brain';
 import type { SessionVerifier } from '../../src/lib/auth/issuer';
 import {
+  ALL_STARTERS,
   FIRST_CAMPAIGN_LINE,
   findStarter,
   findWay,
   homeReducer,
   initialHomeState,
   sendHomeMessage,
+  type LinkedTools,
 } from '../../src/lib/starters';
 
 // Fable's job 21 (HOME): the ad picker gets this company's stored ads, the
@@ -259,7 +263,7 @@ test('HOME: the first-campaign line shows only with no campaign, read from the c
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      assert.deepEqual(calls.map((call) => call.url).sort(), ['/api/ads', '/api/chats', '/api/command', '/api/connect', '/api/connect']);
+      assert.deepEqual(calls.map((call) => call.url).sort(), ['/api/ads', '/api/brain', '/api/chats', '/api/command', '/api/connect', '/api/connect']);
       const words = container.textContent ?? '';
       await act(async () => root.unmount());
       return words;
@@ -381,6 +385,30 @@ test('F74-A3: Home reads what is linked, so only a starter whose tool is not lin
   assert.equal(await blocked({}), 3, 'ads, Figma and Convert & Flow');
   assert.equal(await blocked({ '/api/connect': CONNECTED }), 2);
   assert.equal(await blocked({ '/api/connect': CONNECTED, '/api/command': figma }), 1);
+});
+
+test('F74-A3: a tool the Brain tab shows as Linked is linked on Home too, for every tool a starter can ask for', async () => {
+  const asks = ALL_STARTERS.flatMap((starter) =>
+    [starter, ...starter.ways].flatMap((item) => (item.requires_tool ? [item.requires_tool] : [])),
+  );
+  assert.ok(asks.includes('google_tag_manager') && asks.includes('media_tools'));
+  const linked = async (tools: unknown[]) => {
+    let found: LinkedTools = {};
+    const answers = {
+      '/api/connect': CONNECTED,
+      '/api/command': { ok: true, state: 'done', message: 'linked', details: { linked: true } },
+      '/api/brain': { ok: true, tools, notes: [] },
+    };
+    await onScreen(createElement('div'), answers, async () => void (found = await loadLinkedTools()));
+    return [...new Set(asks)].filter((kind) => found[kind] !== true);
+  };
+  const brain = (state: 'available' | 'unknown', isLinked: boolean) =>
+    deriveBrainTools({
+      capability_report: { operations: ['picture.make', 'records.read'].map((operation) => ({ operation, state })) },
+      integrations_list: [{ kind: 'ad_accounts', linked: isLinked }],
+    });
+  assert.deepEqual(await linked(brain('available', true)), []);
+  assert.deepEqual((await linked(brain('unknown', false))).sort(), ['ad_accounts', 'google_tag_manager', 'media_tools']);
 });
 
 type Handlers = { onClick?: () => void };
