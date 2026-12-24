@@ -24,8 +24,10 @@ import type { ReactNode } from 'react';
 import { z } from 'zod';
 import { SESSION_ROUTE, sessionRequestInit } from '../components/frame/session';
 import { apiFetch } from './auth/client';
+import { lookOf, lookReceiptSchema as shownLookSchema } from './cards';
 import { oneLine } from './chats';
-import { httpsUrlSchema, idSchema, lineSchema, timeSchema } from './contract/common';
+import { httpsUrlSchema, idSchema, lineSchema, mediaRefSchema, timeSchema } from './contract/common';
+import { pagePictureRef } from './engine-files';
 
 // The `page-card` slot (docs/CONTRACT.md section 5): F90 hosts, F77 fills.
 // Props exactly as the contract names them; a stand-in is passed in tests.
@@ -131,7 +133,7 @@ function refuseForeign<T extends { client_id: string }>(record: T, companyId: st
 }
 
 const LOOK_STATUSES = ['passed', 'failed', 'blocked', 'no_sight', 'third_look_needed', 'refused'] as const;
-const lookReceiptSchema = z.object({ status: z.enum(LOOK_STATUSES) });
+const lookReceiptSchema = z.looseObject({ status: z.enum(LOOK_STATUSES) });
 
 const storedEnvelopeSchema = z.object({
   schema_version: z.literal('1.0').optional(),
@@ -152,6 +154,11 @@ const pageRevisionBodySchema = z.object({
   version: z.enum(['A', 'B']),
   look_receipt: lookReceiptSchema.nullable().optional(),
   needs_look: z.boolean().optional(),
+  pictures: z.unknown().optional(),
+  design_record: z
+    .object({ layout: lineSchema.nullish().catch(null), direction: lineSchema.nullish().catch(null) })
+    .nullish()
+    .catch(null),
 });
 
 const PAGE_LIST_STATE_WORDS = { draft: 'Draft', ready: 'Ready', blocked: 'Blocked' } as const;
@@ -187,6 +194,11 @@ export const pageRowSchema = z.strictObject({
   title: lineSchema,
   state: z.enum(['draft', 'ready', 'blocked']),
   state_word: z.enum(['Draft', 'Ready', 'Blocked']),
+  layout_name: lineSchema.nullable(),
+  art_direction: lineSchema.nullable(),
+  narrow_picture_ref: mediaRefSchema.nullable(),
+  wide_picture_ref: mediaRefSchema.nullable(),
+  look: shownLookSchema.nullable(),
   href: z.string().min(1).max(400),
 });
 export type PageListRow = z.infer<typeof pageRowSchema>;
@@ -223,6 +235,11 @@ function buildPageRows(items: unknown[], companyId: string): PageListRow[] {
         title: body.page_key,
         state,
         state_word: pageStateWord(state),
+        layout_name: body.design_record?.layout ?? null,
+        art_direction: body.design_record?.direction ?? null,
+        narrow_picture_ref: pagePictureRef(envelope.record_id, envelope.revision, body.pictures, 'phone'),
+        wide_picture_ref: pagePictureRef(envelope.record_id, envelope.revision, body.pictures, 'desktop'),
+        look: lookOf(body.look_receipt),
         href: pageEditorHref(runId, envelope.record_id),
       }),
     );

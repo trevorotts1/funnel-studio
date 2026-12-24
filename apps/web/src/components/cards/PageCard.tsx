@@ -24,6 +24,7 @@ import { StoredPicture } from './StoredPicture';
 
 export type PageCardProps = {
   view: PageCardView;
+  state_word?: string; // the Pages list's own word, the one its filter uses
   show_open?: boolean;
   href?: string;
   open_now?: boolean;
@@ -77,6 +78,7 @@ function LookBlock({ view, fileHref }: { view: PageCardView; fileHref?: FileHref
 
 export function PageCard({
   view,
+  state_word,
   show_open = true,
   href,
   open_now = false,
@@ -85,7 +87,7 @@ export function PageCard({
 }: PageCardProps) {
   const [askState, setAskState] = useState<'idle' | 'asking' | 'asked'>('idle');
   const [askError, setAskError] = useState('');
-  const stateWord = pageStateWord(view.state);
+  const stateWord = state_word ?? pageStateWord(view.state);
   const building = view.state === 'building' || view.state === 'editing';
   const target = href ?? pageOpenHref(view);
   const kindWord = view.kind === 'quiz' ? 'Quiz' : 'Page';

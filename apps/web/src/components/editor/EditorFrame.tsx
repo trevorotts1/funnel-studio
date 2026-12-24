@@ -103,6 +103,8 @@ export type EditorFrameProps = {
   campaign?: string;
   page?: string;
   revision?: number;
+  // The host raises it when stored files may have appeared: a page not shown yet is asked for again.
+  reload?: number;
   quiz_id?: string;
   chat_id?: string | null;
   page_info?: EditorPageInfo | null;
@@ -289,6 +291,7 @@ export function EditorFrame({
   campaign,
   page,
   revision,
+  reload = 0,
   quiz_id,
   chat_id,
   page_info,
@@ -342,6 +345,7 @@ export function EditorFrame({
   const revisionPending = shownRevision !== state.revision;
   const displayStatus = revisionPending ? 'loading' : state.status;
   const displayHtml = revisionPending ? null : state.html;
+  const loadedRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!hasSource || !addressCampaign || !addressPage) return;
@@ -351,19 +355,24 @@ export function EditorFrame({
       page: addressPage,
       revision: shownRevision,
     };
+    const key = JSON.stringify(shown);
+    if (loadedRef.current === key) return; // a reload leaves a page already on screen alone
+    loadedRef.current = null;
     dispatch({ type: 'preview_loading', revision: shownRevision });
     void loadPreviewHtml(shown, {
       fetchImpl: fetchRef.current ?? (tokenRef.current ? undefined : apiFetch), // the framed session rides as a header
       sessionToken: tokenRef.current,
     }).then((result) => {
       if (cancelled) return;
-      if (result.ok) dispatch({ type: 'preview_loaded', html: result.html });
-      else dispatch({ type: 'preview_failed', reason: result.reason });
+      if (result.ok) {
+        loadedRef.current = key;
+        dispatch({ type: 'preview_loaded', html: result.html });
+      } else dispatch({ type: 'preview_failed', reason: result.reason });
     });
     return () => {
       cancelled = true;
     };
-  }, [hasSource, addressCampaign, addressPage, shownRevision]);
+  }, [hasSource, addressCampaign, addressPage, shownRevision, reload]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

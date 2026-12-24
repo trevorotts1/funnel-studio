@@ -52,6 +52,7 @@ import {
   type Turn,
   type WorkingMode,
 } from '../components/thread/view';
+import { lookOf } from './cards';
 import { pagePictureRef } from './engine-files';
 import { ENGINE_SCHEMA } from './engine-store';
 
@@ -1095,15 +1096,6 @@ function isScreenRead(event: Record<string, unknown>): boolean {
 }
 
 // The look of a stored revision in the words lib/cards.ts reads.
-function lookOf(receipt: unknown): { look: string; look_lines?: string[] } | null {
-  if (!isRecord(receipt) || typeof receipt.status !== 'string') return null;
-  if (receipt.status === 'failed' || receipt.status === 'third_look_needed') {
-    return { look: `round ${receipt.round} of 3`, look_lines: receipt.failing_lines as string[] };
-  }
-  if (receipt.status === 'blocked') return { look: 'blocked', look_lines: receipt.failing_lines as string[] };
-  return { look: receipt.status === 'passed' ? 'passed' : 'not looked at' };
-}
-
 const PAGE_CARD_STATES: Record<string, string> = { live: 'live', waiting_on_owner: 'waiting_for_yes' };
 
 // The engine's page and quiz cards name their stored record; the card on screen
