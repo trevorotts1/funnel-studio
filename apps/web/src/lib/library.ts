@@ -10,6 +10,7 @@
 // installs, removes or switches a skill: skills arrive with the pinned pack.
 
 import { z } from 'zod';
+import { apiFetch } from './auth/client';
 import { ID_PATTERN, lineSchema, timeSchema } from './contract/common';
 
 export const OUR_DESIGN_WORDS = 'our design';
@@ -525,6 +526,7 @@ export type LibraryAnswer = {
   skills?: unknown;
   knowledge?: unknown;
   file_id?: unknown;
+  file?: unknown;
   refusal?: string;
   message?: string;
 };
@@ -567,6 +569,24 @@ export async function fetchLibrary(headers: Record<string, string> = {}): Promis
     skills: data.skills,
     knowledge: data.knowledge,
   });
+}
+
+// F108's uploader stores the file under its own limits; the library then lists it.
+export async function uploadKnowledgeFile(file: File): Promise<KnowledgeFileRecord> {
+  const form = new FormData();
+  form.set('file', file);
+  const send = async (path: string, init: RequestInit): Promise<LibraryAnswer> => {
+    const response = await apiFetch(path, { method: 'POST', ...init });
+    const data = await readAnswer(response);
+    if (!response.ok || data?.ok !== true) throw answerError(response, data, 'That file could not be added.');
+    return data;
+  };
+  const stored = (await send('/api/files', { body: form })).file as { file_id: string };
+  const listed = await send(LIBRARY_FILES_ROUTE, {
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ file_id: stored.file_id }),
+  });
+  return libraryFileSchema.parse(listed.file);
 }
 
 export async function removeKnowledgeFile(fileId: string, headers: Record<string, string> = {}): Promise<void> {

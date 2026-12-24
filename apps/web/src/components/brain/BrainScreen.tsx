@@ -508,6 +508,7 @@ export function BrainScreen({
   const seeded = initial_snapshot !== undefined;
   const [activeTab, setActiveTab] = useState<BrainTabId>(() => normalizeBrainTab(initial_tab));
   const [tools, setTools] = useState<BrainToolView[]>(() => [...(initial_snapshot?.tools ?? [])]);
+  const [toolsMessage, setToolsMessage] = useState('');
   const [notes, setNotes] = useState<NoteView[]>(() => [...(initial_snapshot?.notes ?? [])]);
   const [canEdit, setCanEdit] = useState<boolean>(() => initial_snapshot?.can_edit_notes ?? true);
   const [loading, setLoading] = useState(!seeded);
@@ -531,6 +532,7 @@ export function BrainScreen({
       .then((snapshot) => {
         if (cancelled) return;
         setTools(Array.isArray(snapshot.tools) ? [...snapshot.tools] : []);
+        setToolsMessage(snapshot.tools_message ?? '');
         setNotes(Array.isArray(snapshot.notes) ? [...snapshot.notes] : []);
         setCanEdit(snapshot.can_edit_notes === true);
         setLoading(false);
@@ -639,7 +641,15 @@ export function BrainScreen({
           aria-labelledby={`fs-brain-tab-${activeTab}`}
           className="fs-brain-panel"
         >
-          {activeTab === 'connections' ? <ConnectionsTab tools={tools} onOpenLink={openLink} /> : null}
+          {activeTab === 'connections' && toolsMessage ? (
+            <EmptyState
+              title="Connections could not be loaded."
+              description={toolsMessage}
+              action={<Button onClick={() => setReloadKey((count) => count + 1)}>Try again</Button>}
+            />
+          ) : activeTab === 'connections' ? (
+            <ConnectionsTab tools={tools} onOpenLink={openLink} />
+          ) : null}
           {activeTab === 'skills' || activeTab === 'knowledge' ? (
             skills_knowledge ? (
               <div id="fs-slot-brain-skills-knowledge" data-slot="brain-skills-knowledge" className="fs-slot">

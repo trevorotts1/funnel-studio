@@ -213,7 +213,10 @@ export function deriveBrainTools(input: BrainConnectionsInput = {}): BrainToolVi
     (tool) => {
       let state: LinkState = 'not_linked';
       if (tool.state_source === 'capability_report') {
-        state = capabilityToolState(input.capability_report, tool.kind);
+        // The report says what the engine may do; whether the account is linked at all is in the list (F104).
+        const report = capabilityToolState(input.capability_report, tool.kind);
+        const link = integrationToolState(input.integrations_list, tool.kind);
+        state = INTEGRATION_STATE_RANK[link] > INTEGRATION_STATE_RANK[report] ? link : report;
       } else if (tool.state_source === 'integrations_list') {
         state = integrationToolState(input.integrations_list, tool.kind);
       } else if (tool.state_source === 'design_link_state') {
@@ -472,6 +475,7 @@ export type BrainSnapshot = {
   tools: BrainToolView[];
   notes: NoteView[];
   can_edit_notes: boolean;
+  tools_message?: string; // why there are no tools: the engine did not answer
 };
 
 function requestInit(method: string, body?: unknown): RequestInit {
@@ -539,6 +543,7 @@ export function parseBrainSnapshot(raw: unknown): BrainSnapshot {
     tools: record.tools.map(parseToolView),
     notes: record.notes.map(parseNoteView),
     can_edit_notes: record.can_edit_notes === true,
+    ...(typeof record.tools_message === 'string' ? { tools_message: record.tools_message } : {}),
   };
 }
 

@@ -83,7 +83,21 @@ def _emit(company_id, body):
         raise BadRequest(str(why)) from None
 
 
-OPS = {"command": _command, "turn": _turn, "test_model": _test_model, "records": _records, "emit": _emit}
+def _abilities(company_id, body):
+    """What the company's account allows today (F02), the pack's own skills (F103) and whether Figma is linked (F106)."""
+    from engine.api.command import make_dispatcher
+
+    dispatcher = make_dispatcher(company_id=company_id)
+    dispatcher.host.composed = False  # a read never becomes a heavy job: what only the sandbox can tell is not known here
+    engine, bindings = dispatcher.engine, dispatcher.store.find(company_id, "binding")
+    return {
+        "capability_report": engine.access.report(company_id, bindings[0]["binding_id"]) if len(bindings) == 1 else None,
+        "pack_skills": json.loads((ENGINE_DIR / "skills.json").read_text(encoding="utf-8")),
+        "design_linked": engine.design_import.figma.linked(),
+    }
+
+
+OPS = {"command": _command, "turn": _turn, "test_model": _test_model, "records": _records, "emit": _emit, "abilities": _abilities}
 
 
 def answer(raw):

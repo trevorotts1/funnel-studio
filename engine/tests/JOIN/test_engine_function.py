@@ -450,6 +450,22 @@ class Engine(unittest.TestCase):
         self.assertEqual([e["body"]["approval"]["approval_id"] for e in kept], ["approval-1"])
         self.assertEqual(post(self.address, {**asked, "event_type": "card"})[0], 400)
 
+    def test_abilities_are_the_companys_own_and_come_with_the_pack_skills(self):
+        def abilities(company):
+            status, answer = post(self.address, {"op": "abilities", "company_id": company})
+            self.assertEqual(status, 200, answer)
+            return answer
+        self.start()
+        answer = abilities(self.company)
+        self.assertEqual(answer["capability_report"]["client_id"], self.company)
+        self.assertIn("page.build", [entry["operation"] for entry in answer["capability_report"]["operations"]])
+        self.assertIs(answer["design_linked"], False)
+        folders = {skill["skill"]: skill["ready"] for skill in answer["pack_skills"]}
+        self.assertLessEqual({"06-ghl-install-pages", "71-blackceo-signature-page"}, set(folders))
+        self.assertEqual(set(folders.values()), {True})
+        self.assertIsNone(abilities(str(uuid.uuid4()))["capability_report"])  # nothing is connected there
+        self.assertEqual(self.heavy_jobs(), [])  # a read starts no job
+
     def test_test_model_asks_the_connection_one_question(self):
         connection = {"connection_id": "conn-1", "connection_name": "Stand-in", "kind": "9router_style",
                       "address": self.model_address, "key_name": "MODEL_KEY", "model": "stand-in-model"}

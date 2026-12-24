@@ -20,6 +20,7 @@ import {
 } from './approvals';
 import { SupabaseAuthStore } from './auth/supabase-store';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
+import { notesForBackground, type MemoryNote } from './brain';
 import { CafLinkService, createSupabaseCafLinkStore } from './caf-link';
 import type { ModelConnectionRecord } from './connect';
 import { parseHeaderLine } from './contract';
@@ -163,6 +164,19 @@ async function earlierConversation(
   return said.slice(-CONVERSATION_MAX);
 }
 
+// The company's Memory notes and the asker's own (F86), one line each. A message that does not say who
+// sent it (from a door, or one that waited in the queue) gets the "About me" notes of a company's only author.
+async function memoryNotes(rt: Runtime, job: JobRow): Promise<string[]> {
+  const { data, error } = await rt.client.from('notes').select('scope, text, author_id').eq('company_id', job.company_id);
+  if (error) throw new Error('The Memory notes could not be read.');
+  const notes = (data ?? []) as Array<MemoryNote & { author_id: string }>;
+  const authors = new Set(notes.filter((note) => note.scope === 'me').map((note) => note.author_id));
+  const asker = job.payload.asked_by ?? (authors.size === 1 ? [...authors][0] : null);
+  return notesForBackground(notes.filter((note) => note.scope === 'company' || note.author_id === asker)).map((note) =>
+    note.text.replace(/\s+/g, ' '),
+  );
+}
+
 // A turn that stopped at a question is over once a later message of its chat runs.
 async function closeAnsweredTurns(rt: Runtime, job: JobRow): Promise<void> {
   const waiting = await rt.jobs.listJobs({ company_id: job.company_id, kind: 'turn', states: ['waiting'] });
@@ -227,7 +241,10 @@ async function runTurn(rt: Runtime, job: JobRow): Promise<JobOutcome> {
       owner_message: turn.text,
       header_line: forwarded.header_line,
       run_id: parseHeaderLine(forwarded.header_line).campaign_run_id,
-      notes: turn.page_ref ? [`The page the owner has open: ${turn.page_ref}`.slice(0, 500)] : [],
+      notes: [
+        ...(turn.page_ref ? [`The page the owner has open: ${turn.page_ref}`.slice(0, 500)] : []),
+        ...(await memoryNotes(rt, job)),
+      ],
       conversation: await earlierConversation(rt, companyId, chatId, turn.seq),
       model_connections: [
         {
