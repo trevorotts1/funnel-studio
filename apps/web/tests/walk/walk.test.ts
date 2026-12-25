@@ -447,7 +447,6 @@ test('WALK: one client from start to finish', async (t) => {
     });
 
     await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
-      await shows(a, 'Approve', 10_000);
       await a.frame.getByRole('button', { name: 'Approve', exact: true }).first().click({ timeout: 10_000 });
       const [decided] = await until('the stored yes', 30_000, async () => {
         const rows = stack.rows(`select status, decided_in from public.approvals where company_id = '${a.company}' and status <> 'pending'
