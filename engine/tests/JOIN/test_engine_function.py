@@ -881,8 +881,8 @@ class Engine(unittest.TestCase):
             self.skipTest("the pinned engine is older than 1.0.9")
         run_id = self.start()
         self.save_page(run_id)
-        plan = "Version B changes only the opening claim, the big headline at the top: Print one sunrise of your own."
-        inputs = {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B1"}
+        plan = 'Version B changes only the opening claim, the big headline at the top: "Print one sunrise of your own."'
+        inputs = {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B1", "words": "Print one sunrise of your own."}
         vague = self.page_plan(run_id, action="page.build_version_b", plan="Only the opening promise changes, to: Print one sunrise.")
         StandInModel.script[:] = [("approval__ask", {"request": vague}), ("approval__ask", {"request": {**vague, "plan": plan}})]
         asked = self.turn("turn-b", "make a version B")[1]
@@ -907,7 +907,7 @@ class Engine(unittest.TestCase):
         self.save_page(run_id)
         inputs = {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B3"}
         self.page_yes(run_id, "apr_b", action="page.build_version_b",
-                      plan="Version B changes only the opening claim, the big headline at the top: Print one sunrise of your own.")
+                      plan="Version B changes only the opening claim, the big headline at the top. The writer chooses the words.")
         made = []
         for number in range(2):
             StandInModel.script[:] = [("page__build_version_b", inputs)]
