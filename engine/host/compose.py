@@ -2,7 +2,8 @@
 
 `EngineHost` is the engine's host in the cloud: its store is the worker connection of one company,
 its files are that company's own run folders, and no message leaves through it.  In the Vercel
-function Skills 6, 44 and 71 are not there, so a command that reaches for one becomes a heavy job;
+function Skills 6 and 71 are not there, and Skill 44 only reads lists of the account there (read_here), so any
+other command that reaches for one becomes a heavy job;
 the sandbox runs that job with this file as its entry:
 
     python3 -m engine.host.compose --client <id> --run <id> --action <name> --inputs-file <json>
@@ -49,6 +50,7 @@ WIRE_FORMATS = {"9router_style": "openai_chat", "provider_style": "anthropic_mes
 # campaign only starts a cloud computer to say that the app is not turned on.
 NOT_OFFERED = ("approval.act", "campaign.open_workspace")
 PLAN_BUILDS = ("page.build", "pages.plan", "page_set.build", "page.build_version_b")  # these make pages of a plan, so the agent needs the owner's yes to it
+PAGE_BUILDS = {"page.build": "A", "page.build_version_b": "B"}  # each makes this version of one page, which the owner's card names
 WHOLE_PAGES = ("page.build", "page_set.build", "page.build_version_b")  # the chosen model writes and looks at these
 JOB_LINE = "This takes a while, so it is being worked on now."
 WORK_FOR_THE_AGENT = "Ask the agent to do it with this yes."  # the engine's own words (own_actions.py), known to lib/job-runner.ts too
@@ -57,6 +59,8 @@ PAGE_KEY = ("The page's short name only, such as solo. Never the full id run-...
             "by themselves.")
 PAGE_ID = "The page's full id with its campaign and version, such as run-...:solo:A. Never the short name alone."
 MOST_CAMPAIGNS = 30  # shortcut: a new chat is told only the newest by name, a list command when companies have more
+ACCOUNT_SETTINGS = ("GOHIGHLEVEL_API_KEY", "GOHIGHLEVEL_LOCATION_ID")  # what Skill 44 needs to read a list; the sign-in is not among them
+READ_SECONDS = 60  # a list that takes longer is read in the sandbox
 SIGN_IN_OVER = 77  # the job's exit when the sign-in is dead; lib/sandbox.ts reads it (3 is the engine's own "refused")
 # How Skill 6 (its STOP_AUTH, or its AuthBridgeError in words) and Skill 44 say that the stored sign-in stopped them.
 SIGN_IN_REFUSED = re.compile(r"STOP_AUTH|AuthBridgeError|session-expired|refresh token|Firebase token", re.IGNORECASE)
@@ -90,6 +94,8 @@ class EngineHost(CloudStoreHost):
             SkillPack(pack_root), workspace if workspace is not None else self._folder.name))
         self.sandbox, self.files, self.composed = sandbox, files, False
         self.sign_in_refused = False  # a skill said in this process that the sign-in stopped it
+        self.account: Dict[str, str] = {}  # the account's id and key, for this one turn
+        self.reading, self.could_not_read = False, False  # a list of the account is being read here, without a sandbox
         self.writes_pages = True  # Skill 71's writing stages get their worker from here (_page_worker)
 
     def store_connection(self) -> Any:
@@ -100,11 +106,28 @@ class EngineHost(CloudStoreHost):
         if self.composed and not self.sandbox:
             raise NeedsSandbox()
 
+    def skill_44(self) -> Optional[str]:
+        """Skill 44 as scripts/prepare-engine.mjs put it beside the engine; its digest was checked there."""
+        folder = Path(importlib.import_module("ufa.adapters.skill44").__file__).parents[4] / "44-convert-and-flow-operator"
+        return str(folder) if folder.is_dir() else None
+
     def skill_folder(self, skill: int) -> Optional[str]:
+        if self.reading and skill == 44:
+            return self.skill_44()
         self._only_in_sandbox()
         return self.base_host.skill_folder(skill) if self.sandbox else None
 
+    def _read_child(self, argv: Sequence[str], **given: Any) -> Dict[str, Any]:
+        given["environment"] = {**(given.get("environment") or {}), "PYTHONPATH": os.pathsep.join(path for path in sys.path if path),
+                                "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.environ.get("PATH", "/usr/bin:/bin")))}
+        answer = ToolboxHost(self.base_host.pack, self.base_host.workspace, settings=self.account).run_child(
+            argv, **{**given, "timeout_seconds": READ_SECONDS})
+        self.could_not_read = answer["timed_out"] or answer["exit_code"] in (126, 127) or "No module named" in answer["error_output"]
+        return answer
+
     def run_child(self, argv: Sequence[str], **given: Any) -> Dict[str, Any]:
+        if self.reading:
+            return self._read_child(argv, **given)
         self._only_in_sandbox()
         if self.sandbox and len(argv) > 1 and Path(str(argv[1])).name == "visual_repair.py":  # Skill 71's look
             stopped = look.stopped()
@@ -256,6 +279,7 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
             part.approvals = bridge
     engine.approvals = dispatcher.modules["approvals"] = bridge
     dispatcher._handlers["approval.ask"] = bridge.handle
+    engine.authority.check = only_after_the_last_stop(host, bridge, engine.authority.check)
     box._read = lambda client_id, approval_id: cloud_yes(bridge, client_id, approval_id)
     dispatcher.engine = engine  # it holds the scheduler, which the timed work asks
     host.begun = note_begun(engine.store)
@@ -271,6 +295,23 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
             host.composed = before
 
     dispatcher._handlers["ads.match_page"] = match_page_here
+    read = dispatcher._handlers["records.read"]
+
+    def read_here(command: Mapping[str, Any]) -> Any:
+        """A list of the account needs its key, but no browser and no sign-in: it is read inside the turn, not in line behind a build.
+        One workflow needs the sign-in, so it stays the sandbox's; so does a read this place cannot do. Reading twice changes nothing."""
+        if host.sandbox or command["inputs"]["what"] == "workflow" or not host.skill_44() or not all(map(host.account.get, ACCOUNT_SETTINGS)):
+            return read(command)
+        host.reading, host.could_not_read = True, False
+        try:
+            result = read(command)
+        finally:
+            host.reading = False
+        if host.could_not_read:
+            raise NeedsSandbox()
+        return result
+
+    dispatcher._handlers["records.read"] = read_here
     act = dispatcher._handlers["approval.act"]
 
     def act_or_leave_it_to_the_agent(command: Mapping[str, Any]) -> Any:
@@ -329,6 +370,33 @@ def cloud_yes(bridge: Any, client_id: str, approval_id: str) -> Any:
         "approval_id": approval_id, "action": request["action"], "object_key": request["object"]["id"],
         "plan_sha256": plan_sha256(client_id, approval["location_id"], approval["run_id"], request),
         "scope": [f"publish:{answers['publish']}", f"reentry:{answers['reentry']}"] if answers else None}
+
+
+def last_stop(host: Any, client_id: str, run_id: str) -> str:
+    """When the owner last stopped this campaign, or "". The app's Stop button counts from its press, before the engine has carried it out."""
+    asked = [("SELECT max(result_text::jsonb ->> 'observed_at') FROM commands WHERE client_id = %s AND run_id = %s "
+              "AND command_text::jsonb ->> 'action' = 'campaign.stop'")]
+    if not host.sandbox:  # a job's own login does not read the list of jobs, and a stopped job has no login any more
+        asked.append("SELECT to_char(max(created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM public.jobs "
+                     "WHERE company_id = %s::uuid AND run_id = %s AND kind = 'light' AND starts_with(request_key, 'stop_')")
+    return max(rows(host, sql, (client_id, run_id))[0][0] or "" for sql in asked)
+
+
+def only_after_the_last_stop(host: Any, bridge: Any, check: Any) -> Any:
+    """The engine's one check of a yes, for every action that needs one: a yes from before the owner's Stop no longer counts.
+    One that was carried out by then still says that this was the owner's word: a page that is live stays the owner's page."""
+    from ufa.core.contracts.interfaces import NotAuthorized  # type: ignore
+
+    def checked(command: Mapping[str, Any], kind: str, object_ref: Mapping[str, Any], **more: Any) -> Any:
+        refs = command.get("approval_refs")
+        given = {ref: bridge.read(command["client_id"], ref) for ref in refs} if isinstance(refs, list) else {}
+        stopped = last_stop(host, command["client_id"], command["run_id"]) if any(given.values()) else ""
+        left = [ref for ref, yes in given.items()
+                if not (yes and yes["decided_at"] and yes["decided_at"] <= stopped) or yes_is_used(host, yes)]
+        if given and not left:
+            raise NotAuthorized("the owner pressed Stop after this yes, so it no longer counts; ask for a new one")
+        return check({**command, "approval_refs": left} if given else command, kind, object_ref, **more)
+    return checked
 
 
 def yes_is_used(host: Any, approval: Mapping[str, Any]) -> bool:
@@ -544,7 +612,17 @@ class EngineBridge:
         return None
 
     def wrong_page(self, name: str, inputs: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-        """A page that is not stored is refused here, before a cloud computer starts only to say so."""
+        """A page that is not stored is refused here, before a cloud computer starts only to say so; and so is a card for one page that
+        does not name it, because the owner's yes covers the page on the card and no other."""
+        request = inputs.get("request") if name == "approval.ask" and isinstance(inputs.get("request"), Mapping) else {}
+        if request.get("kind") == "plan_build" and request.get("action") in PAGE_BUILDS:
+            thing, version = request.get("object"), PAGE_BUILDS[request["action"]]
+            named = re.fullmatch(rf"{re.escape(self.run_id)}:[^:]+:{version}", str(thing.get("id"))) if isinstance(thing, Mapping) else None
+            if not named or thing.get("kind") != "page":
+                return {"state": "refused", "failure_code": "invalid_input", "details": {},
+                        "message": "Nothing was asked: the card does not name the page, and a yes covers only the page its card names.",
+                        "recovery_action": f"Ask again with object {self._page_words(request['action'])}."}
+            return None
         key, revision = inputs.get("page_key"), inputs.get("revision", inputs.get("from_revision"))
         if not isinstance(key, str):
             return None
@@ -561,6 +639,9 @@ class EngineBridge:
                 "message": f"{what} Nothing was started.",
                 "recovery_action": f"The pages of this campaign are: {', '.join(stored)}. Send the short name, the version and the revision."
                 if stored else "No page of this campaign is stored yet: build one first, under a short name such as solo."}
+
+    def _page_words(self, action: str) -> str:
+        return f"kind page and id {self.run_id}:<page_key>:{PAGE_BUILDS[action]}, with the page_key you will send to {action}"
 
     def scope(self, run_id: str) -> Dict[str, str]:
         found = self.store.get(self.company_id, "campaign", run_id) or self.binding() or {}
@@ -591,7 +672,8 @@ class EngineBridge:
         """The command with the owner's yes to it, as phase one's agent gives it with --approval.
 
         One yes carries one command: the request key is the one approval.act makes from that yes, so the store itself
-        refuses the yes to any other command. A newer ask that is open or declined outweighs an older yes."""
+        refuses the yes to any other command. A newer ask that is open or declined outweighs an older yes. A yes to build a page is
+        for the page its card names, and one from before the owner's last Stop is none (only_after_the_last_stop)."""
         from ufa.campaign.commands import events  # type: ignore
         from ufa.core.contracts import records  # type: ignore
         from ufa.core.contracts.interfaces import NotAuthorized  # type: ignore
@@ -605,20 +687,23 @@ class EngineBridge:
             kind, thing = request["kind"], request["object"]
             if (kind in found or (command["action"] in PLAN_BUILDS and kind != "plan_build")
                     or (approval["run_id"], request["action"]) != (command["run_id"], asked_as) or (winner and thing != test)
-                    or (thing["kind"] == command["target"]["kind"] and thing["id"] != command["target"]["id"])):
+                    or ((thing["kind"] == command["target"]["kind"] or command["action"] in PAGE_BUILDS)
+                        and (thing["kind"], thing["id"]) != (command["target"]["kind"], command["target"]["id"]))):
                 continue
             if approval["status"] != "approved":
                 found[kind] = None
                 continue
             try:
                 self.dispatcher.authority.check({**command, "action": asked_as, "approval_refs": [approval_id]}, kind, thing, amount=request["amount"])
-            except NotAuthorized:  # it has run out
+            except NotAuthorized:  # it has run out, or the owner stopped the campaign after it
                 continue
             first = key = f"yes:{events.digest(approval_id)}"
             tries, kept = 1, self._kept(key)
             while kept and kept[1] == "refused":  # nothing was done with it, so the yes is still good
                 key, tries = f"{first}:{tries}", tries + 1
                 kept = self._kept(key)
+            if kept and kept[1] == "stopped":  # what this yes began was stopped, and only a new yes starts it again
+                continue
             if not kept or records.decode("command", kept[0])["inputs"] == command["inputs"]:
                 found[kind] = (approval_id, key)
         given = {kind: yes for kind, yes in found.items() if yes}
@@ -631,7 +716,7 @@ class EngineBridge:
         """The answer to page.check while the owner's yes to building that page stands unused: agents measured the page in
         place of building it, and the turn ended with nothing built. This starts nothing itself.
 
-        A yes that ever started a build, or that is older than a stop, is not pointed at: the owner is asked first."""
+        A yes that ever started a build is not pointed at: the owner is asked first."""
         key = str(page).removeprefix(f"{self.run_id}:").split(":")[0]
         for action, version in (("page.build", "A"), ("page.build_version_b", "B")):
             build = {**self.scope(self.run_id), "action": action, "inputs": None, "approval_refs": [],
@@ -639,10 +724,9 @@ class EngineBridge:
             for approval_id in self.with_yes(build)["approval_refs"]:
                 approval = self.dispatcher.modules["approvals"].read(self.company_id, approval_id)
                 if approval["request"]["kind"] != "plan_build" or rows(
-                        self.dispatcher.host, "SELECT 1 FROM commands WHERE client_id = %s AND run_id = %s AND ("
-                        "(command_text::jsonb -> 'approval_refs' @> to_jsonb(%s::text) AND result_state IS DISTINCT FROM 'refused') OR "
-                        "(command_text::jsonb ->> 'action' = 'campaign.stop' AND result_text::jsonb ->> 'observed_at' >= %s))",
-                        (self.company_id, self.run_id, approval_id, approval["decided_at"])):
+                        self.dispatcher.host, "SELECT 1 FROM commands WHERE client_id = %s AND run_id = %s "
+                        "AND command_text::jsonb -> 'approval_refs' @> to_jsonb(%s::text) AND result_state IS DISTINCT FROM 'refused'",
+                        (self.company_id, self.run_id, approval_id)):
                     continue
                 return {"state": "refused", "failure_code": "missing_prerequisite", "details": {},
                         "message": f"Nothing was checked. The owner's yes to {action} is there and unused, and that build is not started yet.",
@@ -652,7 +736,7 @@ class EngineBridge:
 
     def _kept(self, request_key: str) -> Any:
         """What the store holds for a request: (the command, the state of its Result), or None.  A plan build that built
-        nothing, and a publish or a winner that did not carry out its yes, are `refused`."""
+        nothing, and a publish or a winner that did not carry out its yes, are `refused`; one whose job was stopped is `stopped`."""
         kept = rows(self.dispatcher.host, "SELECT command_text, result_state FROM commands WHERE client_id = %s AND request_key = %s",
                     (self.company_id, request_key))
         if not kept:
@@ -668,9 +752,9 @@ class EngineBridge:
                                   (self.company_id, job_id))
             # A publish that carried its yes out never comes this far: with_yes has already passed that used yes over.
             # A winner that was made final has a new revision of its test, and that yes was to the old one.
-            over = ("failed", "stopped") if action in PLAN_BUILDS else ("done", "failed", "stopped")
-            if job and job[0][0] in over:
-                state = "refused"
+            over = ("failed",) if action in PLAN_BUILDS else ("done", "failed")
+            if job and job[0][0] in (*over, "stopped"):
+                state = "stopped" if job[0][0] == "stopped" else "refused"
         return text, state
 
     def _run_command(self, name: str, inputs: Mapping[str, Any], *, origin: Mapping[str, Any]) -> Dict[str, Any]:
@@ -715,8 +799,10 @@ class EngineBridge:
                 return asked
             if name in PLAN_BUILDS and not command["approval_refs"]:
                 return {"state": "refused", "failure_code": "not_authorized", "details": {},
-                        "message": f"Nothing is built: there is no unused yes from the owner to this page plan for {name}. A yes works once.",
-                        "recovery_action": f"Ask with approval.ask: kind plan_build, action {name}, object this campaign, and the plan in plain "
+                        "message": f"Nothing is built: there is no unused yes from the owner to this page plan for {name}. A yes works once, "
+                                   "for what its card names, and no longer after a Stop.",
+                        "recovery_action": f"Ask with approval.ask: kind plan_build, action {name}, object "
+                                           f"{self._page_words(name) if name in PAGE_BUILDS else 'this campaign'}, and the plan in plain "
                                            "words. After the owner's yes, send this command again."}
             result = self.store.result_of(self.company_id, command["request_key"]) or self.dispatcher.submit(command)
             if result["failure_code"] != "not_authorized" or command is plain or name in PLAN_BUILDS:
@@ -879,6 +965,8 @@ def build_turn_deps(request: Mapping[str, Any]) -> Dict[str, Any]:
         raise ConductorError("the turn names no company")
     model = model_connections(company_id, request.get("model_connections"), request.get("secrets"), request.get("models"))
     dispatcher = make_dispatcher(company_id=company_id)
+    account = request.get("account") if isinstance(request.get("account"), Mapping) else {}
+    dispatcher.host.account = {name: account[name] for name in ACCOUNT_SETTINGS if isinstance(account.get(name), str)}
     bridge = EngineBridge(dispatcher, request)
     return {"model": model, "engine": bridge, "emit": bridge.emit, "state_store": TurnStates(dispatcher.host, company_id),
             "queue_long_work": bridge.queue_long_work}

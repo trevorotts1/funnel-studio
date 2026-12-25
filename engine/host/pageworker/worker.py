@@ -49,9 +49,11 @@ MAX_PROMPT_FILE_CHARS = 60_000
 MAX_PROMPT_TOTAL_CHARS = 180_000
 DESK_PROMPT_CHARS = 320_000  # Skill 71's long-form guide is 194,000 characters and governs the copy whole
 SHORT_TEXTS = "finished_words"  # the criterion the engine's desk asks a copy review for by this name (desk.py finished)
+NAMED_CRITERIA = re.compile(r"^Criteria the review must score: (.+)$", re.M)  # the names desk.py criteria() gives, the one above among them
 LOWEST_SCORE = 8  # Skill 71's stage contract, for the copy
 MAX_REPAIRS = 3  # the copy guides' own limit
 SESSION_SECONDS = 880  # Skill 71's runner ends a writer after 900 seconds
+REVIEW_SECONDS = 580  # and a reviewer after 600
 LAST_ASK_SECONDS = 650  # the longest answer of a model that thinks took 190 seconds, so a repair asked for by now still ends in time
 RETURNED = "The reviewer failed this item. Defects:"  # the runner's own words when a review sends an item back
 DEFAULT_MAX_TOKENS = 8192
@@ -659,22 +661,52 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
 
 def _review(route: Route, brief: Dict[str, Any], material: str,
             max_tokens: int, timeout: float) -> Dict[str, Any]:
+    """The reviewer's scores. Criteria the brief names and the answer leaves out are asked for once more, by name; what was scored stands."""
+    started = time.monotonic()
     system = (
         "You are the independent reviewer for Skill 71. Score the one item in the brief "
         "against its rubric. Return only one JSON object: {\"criteria\": {\"<name>\": "
         "{\"score\": <0-10>, \"note\": \"<at least 40 characters of evidence>\"}}, "
         "\"verdict\": \"pass\"|\"fail\", \"defects\": \"<named defects on a fail>\"}."
     )
-    short_texts = SHORT_TEXTS in brief["text"]  # an engine from before this rule does not ask for it
+    named = NAMED_CRITERIA.search(brief["text"])
+    # an engine from before these rules names one of them, or none
+    wanted = [one.strip() for one in named[1].split(",")] if named else [SHORT_TEXTS] if SHORT_TEXTS in brief["text"] else []
     user = (
         f"Objective: {brief['objective'] or brief['path'].name}\n\n"
         f"## Brief\n\n{brief['text']}\n\n"
         f"## Files the brief names\n\n{material or '(none)'}\n\n"
         "Score what is on disk and return the JSON object now."
-        + (f" One of its criteria is named {SHORT_TEXTS}." if short_texts else "")
+        + (f" One of its criteria is named {wanted[0]}." if len(wanted) == 1 else f" Its criteria are named {', '.join(wanted)}." if wanted else "")
     )
-    scores = _json_answer(lambda: _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                                            max_tokens, timeout), "review")
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def answer() -> Dict[str, Any]:
+        return _checked_scores(_json_answer(lambda: _complete(
+            route, messages, max_tokens, max(1.0, min(timeout, REVIEW_SECONDS - (time.monotonic() - started)))), "review"))
+
+    def left_out(scores: Mapping[str, Any]) -> List[str]:
+        given = [re.sub(r"[\W_]+", "_", name.lower()) for name in scores["criteria"]]
+        return [one for one in wanted if not any(one in name for name in given)]
+
+    result = answer()
+    missing = left_out(result)
+    if missing:
+        messages += [{"role": "assistant", "content": json.dumps(result, ensure_ascii=False)}, {"role": "user", "content":
+                     f"These criteria have no score yet: {', '.join(missing)}. Score them now, by exactly these names, in the same JSON object. "
+                     "What you scored before stands."}]
+        more = answer()
+        result["criteria"].update({name: one for name, one in more["criteria"].items() if name not in result["criteria"]})
+        if "fail" in (result["verdict"], more["verdict"]):
+            result["verdict"] = "fail"
+            result["defects"] = "; ".join(dict.fromkeys(filter(None, (result.get("defects"), more.get("defects")))))
+        still = left_out(result)
+        if still:
+            raise ItemFailed(f"the review did not score {', '.join(still)}, so nobody judged that part of the words")
+    return result
+
+
+def _checked_scores(scores: Mapping[str, Any]) -> Dict[str, Any]:
     criteria = scores.get("criteria")
     if not isinstance(criteria, dict) or not criteria:
         raise ItemFailed("the review has no criteria scores")
@@ -689,8 +721,6 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
         if not isinstance(note, str) or len(note.strip()) < 40:
             raise ItemFailed(f"review criterion {name!r} has no evidence note of 40 characters or more")
         clean[name.strip()] = {"score": score, "note": note.strip()}
-    if short_texts and not any(SHORT_TEXTS in re.sub(r"[\W_]+", "_", name.lower()) for name in clean):
-        raise ItemFailed(f"the review did not score {SHORT_TEXTS}, so nobody judged the page's short texts")
     verdict = scores.get("verdict")
     if verdict not in ("pass", "fail"):
         raise ItemFailed("the review verdict must be pass or fail")
