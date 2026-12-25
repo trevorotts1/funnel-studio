@@ -1124,6 +1124,38 @@ class Engine(unittest.TestCase):
                  "'done', '{}')", self.company, run_id, json.dumps({"action": "page.publish", "approval_refs": [approval_id]}))
         self.assertEqual(agent_sends(), jobs)
 
+    def test_the_owners_yes_to_end_a_split_makes_its_winner_final(self):
+        from ufa.core.contracts import contract_tests, records
+        run_id = self.start()
+        experiment = contract_tests.example("experiment", client_id=self.company, run_id=run_id, state="closed_to_analysis", revision=1)
+        test = {"kind": "experiment", "id": experiment["experiment_id"], "revision": 1}
+        self.store.put("experiment", experiment)
+        self.store.put("test_cohort", records.new(
+            "stored_record", **{key: experiment[key] for key in records.SCOPE}, kind="test_cohort", record_id=f"{run_id}:{test['id']}", revision=1,
+            body={"experiment_id": test["id"], "cohort_cutoff": "2026-01-01T00:00:00Z"}))
+        inputs, count = {"experiment_id": test["id"], "keep": "B", "decision_id": "decision-none", "release_id": "release-1",
+                         "baseline_revision": 1, "challenger_revision": 1}, itertools.count()
+
+        def agent_sends(**more):
+            StandInModel.script[:] = [("finish__promote", {**inputs, **more}), "Sent."]
+            self.turn(f"turn-finish-{next(count)}", "Keep version B")
+            (command, result), = self.sql("SELECT command_text::jsonb, result_text::jsonb FROM ufa.commands WHERE client_id = %s ORDER BY seq DESC LIMIT 1", self.company)
+            self.assertEqual((command["action"], command["target"]), ("finish.promote", {"kind": "experiment", "id": test["id"]}))
+            return command["approval_refs"], result["failure_code"]
+
+        yes = {"kind": "traffic_routing", "plan": "End the split and keep version B."}
+        self.page_yes(run_id, "apr_start", action="split.start", object=test, **yes)
+        self.page_yes(run_id, "apr_other", action="split.finish", object={**test, "id": "experiment-other"}, **yes)
+        self.page_yes(run_id, "apr_older", action="split.finish", object={**test, "revision": 2}, **yes)
+        self.assertEqual(agent_sends(), ([], "not_authorized"), "a yes to another step, test or revision is none to this")
+        self.page_yes(run_id, "apr_finish", action="split.finish", object=test, **yes)
+        refs, code = agent_sends()
+        self.assertEqual(refs, ["apr_finish"])
+        self.assertNotIn(code, ("not_authorized", "invalid_input"), "it is past the owner's yes: only the decision is not there")
+        # The owner got the clicks that end the split, made them, and the same yes carries the word that it is done.
+        self.sql("UPDATE ufa.commands SET result_state = 'waiting_on_owner' WHERE client_id = %s AND command_text::jsonb -> 'approval_refs' @> '[\"apr_finish\"]'", self.company)
+        self.assertEqual(agent_sends(operator_confirmed=True)[0], ["apr_finish"])
+
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables
         run_id = self.start()

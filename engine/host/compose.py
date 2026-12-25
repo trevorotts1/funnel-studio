@@ -564,19 +564,22 @@ class EngineBridge:
         from ufa.core.contracts import records  # type: ignore
         from ufa.core.contracts.interfaces import NotAuthorized  # type: ignore
 
+        asked_as, winner = command["action"], command["action"] == "finish.promote"
+        if winner:  # finish.py checks the yes to a winner as the yes to end that split: this test, at its present revision
+            asked_as, test = "split.finish", {**command["target"], "revision": command["expected_revision"]}
         found: Dict[str, Any] = {}  # the approval kind -> (the yes, the request key made from it), or None
         for approval in reversed(self.dispatcher.modules["approvals"].approvals.list_all(self.company_id)):
             request, approval_id = approval["request"], approval["approval_id"]
             kind, thing = request["kind"], request["object"]
             if (kind in found or (command["action"] in PLAN_BUILDS and kind != "plan_build")
-                    or (approval["run_id"], request["action"]) != (command["run_id"], command["action"])
+                    or (approval["run_id"], request["action"]) != (command["run_id"], asked_as) or (winner and thing != test)
                     or (thing["kind"] == command["target"]["kind"] and thing["id"] != command["target"]["id"])):
                 continue
             if approval["status"] != "approved":
                 found[kind] = None
                 continue
             try:
-                self.dispatcher.authority.check({**command, "approval_refs": [approval_id]}, kind, thing, amount=request["amount"])
+                self.dispatcher.authority.check({**command, "action": asked_as, "approval_refs": [approval_id]}, kind, thing, amount=request["amount"])
             except NotAuthorized:  # it has run out
                 continue
             first = key = f"yes:{events.digest(approval_id)}"
@@ -617,20 +620,23 @@ class EngineBridge:
 
     def _kept(self, request_key: str) -> Any:
         """What the store holds for a request: (the command, the state of its Result), or None.  A plan build that built
-        nothing and a publish that did not carry out its yes are `refused`."""
+        nothing, and a publish or a winner that did not carry out its yes, are `refused`."""
         kept = rows(self.dispatcher.host, "SELECT command_text, result_state FROM commands WHERE client_id = %s AND request_key = %s",
                     (self.company_id, request_key))
         if not kept:
             return None
         text, state = kept[0]
         action = json.loads(text)["action"]
+        if (action, state) == ("finish.promote", "waiting_on_owner"):  # it only handed out the clicks that end the split
+            state = "refused"
         # The sandbox answers under a key of its own, so work whose job is over still reads `running` here.
-        if state == "running" and action in (*PLAN_BUILDS, "page.publish"):
+        if state == "running" and action in (*PLAN_BUILDS, "page.publish", "finish.promote"):
             job_id = (self.store.result_of(self.company_id, request_key)["details"] or {}).get("job_id")
             job = job_id and rows(self.dispatcher.host, "SELECT state FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid",
                                   (self.company_id, job_id))
             # A publish that carried its yes out never comes this far: with_yes has already passed that used yes over.
-            over = ("done", "failed", "stopped") if action == "page.publish" else ("failed", "stopped")
+            # A winner that was made final has a new revision of its test, and that yes was to the old one.
+            over = ("failed", "stopped") if action in PLAN_BUILDS else ("done", "failed", "stopped")
             if job and job[0][0] in over:
                 state = "refused"
         return text, state
@@ -662,7 +668,8 @@ class EngineBridge:
                 return wrong
             # The engine reads every `request` as an ask for a yes; the one of audiences.propose is the owner's words.
             named = inputs if isinstance(inputs.get("request"), Mapping) else {key: value for key, value in inputs.items() if key != "request"}
-            target = {"kind": "page", "id": inputs["page"]} if "page" in inputs else target_of(name, self.run_id, named)
+            target = ({"kind": "page", "id": inputs["page"]} if "page" in inputs else
+                      {"kind": "experiment", "id": inputs["experiment_id"]} if name.startswith("finish.") else target_of(name, self.run_id, named))
             binding = self.binding()
             command = records.new(
                 "command", **self.scope(self.run_id), command_id="command:" + digest(request_key), request_key=request_key,
