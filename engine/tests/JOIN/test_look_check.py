@@ -134,7 +134,7 @@ class Look(unittest.TestCase):
         shown, sizes, words, told, self.misread = [], [], [], [], ()
         self.extra = self.missing = self.garbled = ()
         self.said, self.slips, self.reasons_asked = "{}", 0, 0
-        self.cut_looks = ()
+        self.cut_looks, self.no_list = (), ()
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -168,7 +168,10 @@ class Look(unittest.TestCase):
             if len(shown) in self.missing:
                 scores.pop("one_action")
             seen = ["garbled_word"] if len(shown) in self.garbled else []
-            return json.dumps({"scores": scores, "automatic_failures": seen, "automatic_notes": dict.fromkeys(seen, "Section 2 says 'loaff'.")})
+            answer = {"scores": scores, "automatic_notes": dict.fromkeys(seen, "Section 2 says 'loaff'.")}
+            if len(shown) not in self.no_list:
+                answer["automatic_failures"] = seen
+            return json.dumps(answer)
 
         self.model.see, self.score = see, 9
         self.enterContext(mock.patch.object(sight, "make_code_word", return_value="METAL"))
@@ -305,6 +308,28 @@ class Look(unittest.TestCase):
         self.assertEqual((second["reviewer_session"], {one["score"] for one in second["criteria"].values()}), ("look-session-two", {9}))
         self.assertEqual((len(shown) - seen[0], len(words) - seen[1]), (1, 1), "only the missing look, by a fresh reviewer")
         self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["status"], "passed")
+
+        # An answer without its list of automatic failures says so, after the first answer and after a second ask alike.
+        self.slips, self.extra, self.missing = 0, (), ()
+        for self.no_list, expected in (((1,), "look-no-list-1"), ((3,), "look-no-list-2")):
+            self.extra = (2,) if self.no_list == (3,) else ()
+            for old in reviews.glob("visual-check-*.review.json"):
+                old.unlink()
+            shown.clear()
+            packet = host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+            self.assertEqual(packet["exit_code"], 0, packet)
+            said = take(expected)
+            self.assertEqual(said["exit_code"], 1, said)
+            self.assertIn("the model left out its list of automatic failures", said["error_output"])
+        self.extra = self.no_list = ()
+        self.missing = (1,)
+        shown.clear()
+        packet = host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+        self.assertEqual(packet["exit_code"], 0, packet)
+        said = take("look-no-score")
+        self.assertEqual(said["exit_code"], 1, said)
+        self.assertIn("the model did not score every line of the look", said["error_output"])
+        self.missing = ()
 
         # The average is Skill 71's to judge, over the whole page: the reviewer refuses no page for it, and Skill 71 still does.
         self.score = 8

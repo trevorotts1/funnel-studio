@@ -176,6 +176,8 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
     def look(number: int) -> None:
         said = _json_answer(lambda: _ask(connection, model, content), "look")
         scores, automatic, notes = said.get("scores"), said.get("automatic_failures"), said.get("automatic_notes")
+        if not isinstance(automatic, list):
+            raise ItemFailed("the model left out its list of automatic failures")
         wanted = set(packet["lines_to_score"])
         try:
             if wanted < set(scores):  # one more ask, whole: a line that is missing is never asked for again
@@ -184,6 +186,8 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
                     f"missing: none; not asked for: {', '.join(sorted(set(scores) - wanted))}.\n\nThe page has not changed. Answer once more with "
                     "the whole JSON object, for exactly the lines in lines_to_score.")}]), "look")
                 scores = again.get("scores")
+                if not isinstance(again.get("automatic_failures"), list):
+                    raise ItemFailed("the model left out its list of automatic failures")
                 # What was seen once was seen: an automatic fail of the first answer still counts.
                 automatic = list(dict.fromkeys([*automatic, *again["automatic_failures"]]))
                 notes = {**(notes if isinstance(notes, dict) else {}), **(again.get("automatic_notes") or {})}
