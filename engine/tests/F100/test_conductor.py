@@ -729,6 +729,10 @@ class TestLimitsAndRepeats(ConductorTestCase):
         messages = [event for event in events if event.get("kind") == "message"]
         self.assertTrue(messages)
         self.assertEqual(messages[-1]["text"], outcome["reason"])
+        self.assertIn("not finished", outcome["reason"])
+        [card] = [event for event in events if event.get("card_kind") == "question"]  # the button to go on, as for any question
+        self.assertEqual((card["payload"]["question_id"], outcome["choices"]), (outcome["question_id"], ["Yes, go on with the work I asked for."]))
+        self.assertEqual([one["label"] for one in card["payload"]["questions"][0]["choices"]], outcome["choices"])
         stored = store.load(f"{COMPANY}:turn:turn_a5_limit")
         self.assertEqual(len(stored["steps"]), 2)
         self.assertTrue(stored["done"])

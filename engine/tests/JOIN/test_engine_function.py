@@ -446,6 +446,14 @@ class OwnPages(unittest.TestCase):
             answer = self.bridge.run_command("approval.ask", {"request": request}, origin={"door": "app", "ref": "studio:chat-1"})
             self.assertEqual((answer["state"], answer["failure_code"]), ("refused", "invalid_input"), answer)
 
+    def test_a_page_plan_drops_what_the_page_does_not_have(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        with mock.patch.object(self.bridge, "with_yes", side_effect=lambda command: {**command, "approval_refs": ["apr_1"]}), \
+                mock.patch.object(self.bridge.dispatcher, "submit", return_value={"state": "done", "failure_code": None, "details": {}}) as submit:
+            self.bridge.run_command("pages.plan", {"promise_id": "promise-1", "form_id": None, "picture_approval_id": "", "page_kind": "sales"},
+                                    origin={"door": "app", "ref": "studio:chat-1"})
+        self.assertEqual(submit.call_args.args[0]["inputs"], {"promise_id": "promise-1", "page_kind": "sales"})
+
     def test_a_command_refused_before_the_owners_yes_is_asked_anew_when_the_turn_goes_on(self):
         self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
         run_id = self.bridge.run_id

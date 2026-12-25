@@ -46,6 +46,7 @@ ORIGIN_DOOR = "app"
 MODEL_ROLE = "agent"
 WORKING_MODES = ("do_it_for_me", "drive_it_myself")
 DEFAULT_COMMAND_LIMIT = 24
+GO_ON = "Yes, go on with the work I asked for."
 NOTES_MAX_CHARS = 4000
 MAX_REASON = 300
 CRASH_LINE = ("Something broke on our side at this step, so the agent stopped here. What it did before that is kept. "
@@ -791,9 +792,15 @@ class Conductor:
                     continue
 
                 if commands_run >= req["max_commands"]:
-                    line = f"I stopped after reaching the limit of {req['max_commands']} commands for one turn."
+                    line = (f"I stopped after reaching the limit of {req['max_commands']} commands for one turn. "
+                            "The work you asked for is not finished yet.")
                     self._emit_text(req, origin, line, step_count=len(state["steps"]), round_number=model_calls)
-                    return self._finish_waiting(req, state_key, state, "owner", line, terminal=True)
+                    # The answer is a new turn with a new count, so the owner goes on with one press.
+                    bits = _question_bits({"details": {"question": "Shall I go on with it?", "choices": [GO_ON]}})
+                    question_id = "q_" + digest(req["company_id"], req["chat_id"], req["turn_id"], "limit")[:24]
+                    self.emit(self._question_event(req, origin, bits, question_id=question_id))
+                    return self._finish_waiting(req, state_key, state, "owner", line, terminal=True, question_id=question_id,
+                                                choices=bits["labels"])
 
                 try:
                     raw_result = self.engine.run_command(name, arguments, origin=dict(origin))
