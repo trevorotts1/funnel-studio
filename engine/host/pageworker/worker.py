@@ -52,9 +52,10 @@ SHORT_TEXTS = "finished_words"  # the criterion the engine's desk asks a copy re
 NAMED_CRITERIA = re.compile(r"^Criteria the review must score: (.+)$", re.M)  # the names desk.py criteria() gives, the one above among them
 LOWEST_SCORE = 8  # Skill 71's stage contract, for the copy
 MAX_REPAIRS = 3  # the copy guides' own limit
-SESSION_SECONDS = 880  # Skill 71's runner ends a writer after 900 seconds
+SESSION_SECONDS = 900  # when Skill 71's runner ends a writer; a runner that gives a stage another time says so (SKILL71_WORKER_SECONDS)
 REVIEW_SECONDS = 580  # and a reviewer after 600
-LAST_ASK_SECONDS = 650  # the longest answer of a model that thinks took 190 seconds, so a repair asked for by now still ends in time
+END_SECONDS = 20  # the last answer is home this long before the session's end
+ASK_SECONDS = 250  # the longest answer of a model that thinks took 190 seconds: with less than this left, no repair is asked for
 RETURNED = "The reviewer failed this item. Defects:"  # the runner's own words when a review sends an item back
 DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TIMEOUT = 60.0
@@ -626,6 +627,7 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
     """Make every output that is not there yet, then have the writer repair what the checks or a reviewer refused.
     Answers the outputs and the writer's own notes."""
     started, notes = time.monotonic(), []
+    session = float(os.environ.get("SKILL71_WORKER_SECONDS") or SESSION_SECONDS)
 
     def on_disk() -> Dict[str, str]:
         found = {key: path.read_text(encoding="utf-8") for key, path in guard.outputs.items() if path.is_file()}
@@ -645,12 +647,12 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
     _, returned, defects = brief["text"].partition(RETURNED)
     failures = [defects.split("\n\n")[0].strip()] if returned else _failures(desk, skill_root, guard.run_dir, stage)
     for _ in range(MAX_REPAIRS):
-        if not failures or time.monotonic() - started > LAST_ASK_SECONDS:
+        if not failures or time.monotonic() - started > session - ASK_SECONDS:
             break
         asked = {**brief, "text": brief["text"] + "\n\n## What is wrong with the files now\n\n" + "\n".join(f"- {one}" for one in failures)
                  + "\n\nReturn every file that has to change, whole, and no other. Change only what these lines name, "
                  "and carry a changed sentence into every file that holds it."}
-        files, note = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, SESSION_SECONDS - (time.monotonic() - started)))
+        files, note = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, session - END_SECONDS - (time.monotonic() - started)))
         notes.append(note)
         guard.write_outputs(files, partial=True)
         failures = _failures(desk, skill_root, guard.run_dir, stage)
@@ -681,9 +683,22 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
+    def ask(said: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        return _json_answer(lambda: _complete(
+            route, said, max_tokens, max(1.0, min(timeout, REVIEW_SECONDS - (time.monotonic() - started)))), "review")
+
     def answer() -> Dict[str, Any]:
-        return _checked_scores(_json_answer(lambda: _complete(
-            route, messages, max_tokens, max(1.0, min(timeout, REVIEW_SECONDS - (time.monotonic() - started)))), "review"))
+        first = ask(messages)
+        try:
+            return _checked_scores(first)
+        except PaperFault as why:  # its paper is asked for once more; every score and the verdict stay as they were given
+            again = ask([*messages, {"role": "assistant", "content": json.dumps(first, ensure_ascii=False)}, {"role": "user", "content":
+                         f"That answer is refused: {why.reason}. Your scores and your verdict stand. Return the same JSON object with only that put right."}])
+            notes = again.get("criteria") if isinstance(again.get("criteria"), dict) else {}
+            for name, one in first["criteria"].items():
+                if _short(one.get("note")) and isinstance(notes.get(name), dict):
+                    one["note"] = notes[name].get("note")
+            return _checked_scores({**first, "defects": first.get("defects") or again.get("defects")})
 
     def left_out(scores: Mapping[str, Any]) -> List[str]:
         given = [re.sub(r"[\W_]+", "_", name.lower()) for name in scores["criteria"]]
@@ -706,11 +721,20 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
     return result
 
 
+class PaperFault(ItemFailed):
+    """The marks are there, but not every reason a review has to give."""
+
+
+def _short(note: Any) -> bool:
+    return not isinstance(note, str) or len(note.strip()) < 40
+
+
 def _checked_scores(scores: Mapping[str, Any]) -> Dict[str, Any]:
     criteria = scores.get("criteria")
     if not isinstance(criteria, dict) or not criteria:
         raise ItemFailed("the review has no criteria scores")
     clean: Dict[str, Dict[str, Any]] = {}
+    paper: List[str] = []
     for name, entry in criteria.items():
         if not isinstance(name, str) or not name.strip() or not isinstance(entry, dict):
             raise ItemFailed("a review criterion must be a named score object")
@@ -718,8 +742,9 @@ def _checked_scores(scores: Mapping[str, Any]) -> Dict[str, Any]:
         note = entry.get("note")
         if not isinstance(score, (int, float)) or isinstance(score, bool) or not 0 <= float(score) <= 10:
             raise ItemFailed(f"review criterion {name!r} has no score from 0 to 10")
-        if not isinstance(note, str) or len(note.strip()) < 40:
-            raise ItemFailed(f"review criterion {name!r} has no evidence note of 40 characters or more")
+        if _short(note):
+            paper.append(f"review criterion {name!r} has no evidence note of 40 characters or more")
+            continue
         clean[name.strip()] = {"score": score, "note": note.strip()}
     verdict = scores.get("verdict")
     if verdict not in ("pass", "fail"):
@@ -730,9 +755,10 @@ def _checked_scores(scores: Mapping[str, Any]) -> Dict[str, Any]:
         if isinstance(defects, list):
             defects = "; ".join(str(x).strip() for x in defects if str(x).strip())
         if not isinstance(defects, str) or not defects.strip():
-            raise ItemFailed("a failed review must name its defects")
-        result["defects"] = defects.strip()
-    elif isinstance(defects, str) and defects.strip():
+            paper.append("a failed review must name its defects")
+    if paper:
+        raise PaperFault("; ".join(paper))
+    if isinstance(defects, str) and defects.strip():
         result["defects"] = defects.strip()
     return result
 

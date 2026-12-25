@@ -323,6 +323,14 @@ test('F77-A1: an unknown card kind is plain text, never dropped, never guessed, 
 // words; a thing still being made is an outline card with its name.
 // ---------------------------------------------------------------------------
 
+test('a stopped card draws only what it holds, and a stop with nothing left to stop says so', () => {
+  const drawn = (payload: StoppedPayload) => renderResult({ event: cardEvent('stopped', 'finished', payload) });
+  const worked = drawn({ stopped: ['Told to stop: the page'], finished: [], could_not_stop: [] });
+  assert.ok(worked.includes('Told to stop: the page'));
+  assert.doesNotMatch(worked, /could not be stopped|already finished|>None</i);
+  assert.ok(drawn({ stopped: [], finished: [], could_not_stop: [] }).includes('Nothing was at work any more.'));
+});
+
 test('F77-A2: every card kind and every state is drawn from a sample event, with state in words', () => {
   // The kinds of the engine's card_event.json; its question is drawn by the question card (F78).
   const engineKinds = [

@@ -20,6 +20,10 @@ import { REASON_PICKED_UP, utcSeconds, type JobOutcome, type JobRow, type JobRun
 export const DEFAULT_SANDBOX_IMAGE = 'ufa-worker:latest';
 export const DEFAULT_SANDBOX_VCPUS = 2;
 export const DEFAULT_JOB_TIME_LIMIT_SECONDS = 30 * 60;
+// Page builds measured on 25 December 2026 took 27 and 49 minutes with one return (the words of the second took 26), and a further
+// return takes about 19. With the words at the full 30 minutes Skill 71 gives them, and every return allowed, that is about 72.
+// It is a ceiling, the computer ends with its job; a full 90 minutes costs at most about half a dollar at Vercel.
+export const PAGE_BUILD_TIME_LIMIT_SECONDS = 90 * 60; // no longer than app_open_job_login allows (0030_page_build_login.sql)
 export const DEFAULT_SIGNIN_TIME_LIMIT_MS = 10 * 60 * 1000;
 export const MAX_SANDBOX_TIME_LIMIT_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_FILES_BUCKET = 'company-files';
@@ -37,6 +41,7 @@ const CALL_LIMIT_MS = 20 * 1000;
 const END_WAIT_MS = 10 * 1000;
 // Past its time limit by this much, a sandbox Vercel still calls running is destroyed here.
 const OVERDUE_MS = 60 * 1000;
+const RUNNER_FILES_EXIT_CODE = 65; // EXIT_FILES_ERROR in engine/host/runner/runner.py
 
 export type AddressGroup = 'convertAndFlow' | 'signInMint' | 'model' | 'pictureService' | 'supabase';
 
@@ -889,8 +894,9 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
       }
       return { state: 'running' };
     }
-    // At its limit Vercel ends the command (143, or 137 when it did not go) a little before the computer itself.
-    if ([143, 137].includes(command.exitCode) && ctx.now().getTime() >= Date.parse(computer.started_at) + limitMs) {
+    // At its limit Vercel ends the command (143, or 137 when it did not go) a little before the computer itself; a runner that
+    // was sending the files home then ends with its own 65. None of them is a failure of the work.
+    if ([143, 137, RUNNER_FILES_EXIT_CODE].includes(command.exitCode) && ctx.now().getTime() >= Date.parse(computer.started_at) + limitMs) {
       await end(computer).catch(() => undefined);
       return { state: 'queued', reason: REASON_PICKED_UP };
     }

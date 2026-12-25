@@ -26,4 +26,4 @@ def words_for(model: Optional[str]) -> Tuple[bool, Optional[str]]:
         return False, (f"The connected AI model, {name}, cannot make a page: {CANNOT[name]}. Add {PROVEN} in Connections and choose it, "
                        "then ask again. With a DeepSeek key only the model name changes.")
     return True, (f"The connected AI model, {model.strip()}, is not proven for pages yet: it may work, or the page may be stopped at the checks "
-                  f"after up to half an hour. {PROVEN} is proven.")
+                  f"after an hour or more. {PROVEN} is proven.")

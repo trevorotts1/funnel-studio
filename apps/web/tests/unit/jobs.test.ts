@@ -19,6 +19,7 @@ import {
   currentJobRunner,
   defaultTimedEngineSchedule,
   easternDay,
+  failedJobWords,
   finishJob,
   heartbeatJob,
   keeperRun,
@@ -1009,6 +1010,51 @@ test('daily caps stop a company\'s new jobs with the plain line and leave anothe
   assert.equal(capped.reason, "You have reached today's limit. It resets at midnight Eastern.");
   assert.equal((await store.getDailyUsage(A, easternDay(at(5)))).jobs_started, 1);
   assert.equal((await store.getDailyUsage(B, easternDay(at(5)))).jobs_started, 1);
+});
+
+test('a job picked up on three Eastern days is stopped on the third day and the owner is told in plain words', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const payload = {
+    command: ['python3', '-m', 'engine.host.compose', '--action', 'page.build'],
+    computer: { command_id: 'cmd_1' },
+  };
+  const job = await seedQueued(store, A, 'heavy', 'req_picked_up_days', 0, { payload });
+  // The first Eastern day it comes back picked up: what a cut run leaves in the line.
+  assert.ok(
+    await store.transition(
+      job.job_id,
+      { company_id: A, state: 'queued', attempts: 0 },
+      { reason: REASON_PICKED_UP, updated_at: utcSeconds(at(0)) },
+    ),
+  );
+  let starts = 0;
+  // Each time it is started it runs out of its time and comes back picked up again.
+  const pickedUp: JobRunner = async () => {
+    starts += 1;
+    return { state: 'queued', reason: REASON_PICKED_UP };
+  };
+  // Day one, Eastern: picked up once more that day.
+  await keeperRun(keeper(store, pickedUp, {}, 60));
+  assert.equal(starts, 1);
+  assert.deepEqual((await store.getJob(job.job_id))?.payload.picked_up_days, ['2026-12-23']);
+  // Day two, Eastern: a second day on which it comes back picked up.
+  await keeperRun(keeper(store, pickedUp, {}, 86400));
+  assert.equal(starts, 2);
+  assert.deepEqual((await store.getJob(job.job_id))?.payload.picked_up_days, ['2026-12-23', '2026-12-24']);
+  // Day three, Eastern: the third day, so it stops instead of starting again.
+  const third = await keeperRun(keeper(store, pickedUp, {}, 172800));
+  assert.equal(starts, 2, 'no new attempt on the third day');
+  assert.deepEqual(third.started, [], 'the third day starts nothing');
+  const stopped = (await store.getJob(job.job_id)) as JobRow;
+  assert.equal(stopped.state, 'failed');
+  assert.equal(stopped.reason, 'This job ran out of its time three days in a row, so it has been stopped.');
+  assert.equal(stopped.attempts, 2);
+  assert.deepEqual(stopped.payload.picked_up_days, ['2026-12-23', '2026-12-24', '2026-12-25']);
+  assert.equal(
+    failedJobWords(stopped),
+    'This job ran out of its time three days in a row, so it has been stopped. What was finished is kept. Write "please try again" here to go on from there.',
+    'the owner reads a plain sentence and what to do next',
+  );
 });
 
 test('a job payload refuses secret-like keys, non-JSON values and oversize contents', async () => {

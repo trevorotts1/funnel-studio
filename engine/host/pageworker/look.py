@@ -6,7 +6,8 @@ read a picture, before any page is looked at.  As a command it is one reviewer s
     python3 -m engine.host.pageworker.look <look folder> <stage> <Skill 71's scripts folder>
 
 It takes the packet's own sight test, looks at the pictures twice (a third time when Skill 71 asks for it) and
-writes its scores only through Skill 71's write_review.py.  Skill 71 applies the pass rule.  The session id
+writes its scores only through Skill 71's write_review.py.  Skill 71 applies the pass rule.  With SKILL71_REVIEWER_TASK
+"reasons" it writes only the reasons again that Skill 71 refused, and every score stays as it was given.  The session id
 comes in the environment, as Skill 71 sets it.  Exit 0: the looks are written; 1: they are not, and why.
 """
 from __future__ import annotations
@@ -125,8 +126,10 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
     sys.path.insert(0, str(scripts))
     rules = importlib.import_module("visual_check")  # Skill 71's own rule for a note
 
-    word = _ask(connection, model, [{"type": "text", "text": SIGHT_QUESTION}, _picture(run_dir / packet["sight_test"]["path"])])
-    skill71("visual_check.py", "sight-test", str(run_dir), *flags, f"--word={sight.normalize_answer(word)}")  # as the app's own gate reads it
+    reasons_only = os.environ.get("SKILL71_REVIEWER_TASK") == "reasons"
+    if not reasons_only:  # a session that only writes its reasons again has passed it on this packet
+        word = _ask(connection, model, [{"type": "text", "text": SIGHT_QUESTION}, _picture(run_dir / packet["sight_test"]["path"])])
+        skill71("visual_check.py", "sight-test", str(run_dir), *flags, f"--word={sight.normalize_answer(word)}")  # as the app's own gate reads it
 
     content = [{"type": "text", "text": f"{ASK}\n\n{json.dumps(briefing(packet), ensure_ascii=False)}"}]
     for shown in packet["pictures"]:
@@ -134,6 +137,37 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
         # The open form stands over the first screen of a page many screens tall: scaled whole, nobody can read it.
         first = (int(width), rules.SCREENS[int(width)]) if kind == "form" else None
         content += [{"type": "text", "text": f"Picture {shown['role']}:"}, _picture(run_dir / shown["path"], first)]
+
+    def new_notes(scores: Any, refused: Mapping[str, str]) -> None:
+        """One more ask, for the refused notes alone: every score stays as it was given."""
+        again = _json_answer(lambda: _ask(connection, model, [*content, {"type": "text", "text": (
+            f"You gave these scores: {json.dumps(scores, ensure_ascii=False)}\n\nThe notes of these lines are refused: "
+            f"{json.dumps(refused, ensure_ascii=False)}\n\nLook again and answer with one JSON object only, a new note for each "
+            'of these lines and no other: {"<line id>": "<note>"}. Name the place in each note with one of these words: '
+            f"section 4, part 2, {', '.join(standard['places'])}.")}]), "look")
+        again = again["scores"] if isinstance(again.get("scores"), dict) else again  # some answer in the first answer's shape
+        for line in refused:
+            note = again[line].get("note") if isinstance(again.get(line), dict) else again.get(line)
+            if isinstance(note, str):
+                scores[line]["note"] = note
+
+    def keep(name: str, scores: Any, defects: Sequence[str], automatic: Sequence[str], done: str) -> None:
+        skill71("write_review.py", str(run_dir), stage, name,
+                "--artifact", (folder / "packet.json").relative_to(run_dir).as_posix(),
+                "--author-session", packet["builder_session"], "--scores", json.dumps(scores),
+                "--verdict", "fail" if defects else "pass", "--specific-defects", json.dumps(defects),
+                "--automatic-failures", json.dumps(automatic), "--performed-check", done,
+                "--next-current-artifact", f"the look result of {stage}")
+
+    def write_reasons_again() -> None:
+        for name, refused in json.loads((folder / "result.json").read_text(encoding="utf-8"))["notes_to_write_again"].items():
+            written = json.loads((run_dir / "private" / "reviews" / stage / f"{name}.review.json").read_text(encoding="utf-8"))
+            scores = {line: {"score": one["score"], "note": one["note"]} for line, one in written["criteria"].items()}
+            before = {f"{line}: {scores[line]['note']}": line for line in refused}
+            new_notes(scores, refused)
+            defects = [f"{before[one]}: {scores[before[one]]['note']}" if one in before else one for one in written["specific_defects"]]
+            keep(name, scores, defects, written["automatic_failures"],
+                 f"The reasons of {len(refused)} line(s) were written again from the packet's pictures; every score stands.")
 
     def look(number: int) -> None:
         said = _json_answer(lambda: _ask(connection, model, content), "look")
@@ -151,31 +185,23 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
                 notes = {**(notes if isinstance(notes, dict) else {}), **(again.get("automatic_notes") or {})}
             refused = {line: problem for line in packet["lines_to_score"]
                        if (problem := rules.reason_problem(scores[line]["note"], standard["places"]))}
-            if refused:  # one more ask, for these notes alone: every score stays as it was given
-                again = _json_answer(lambda: _ask(connection, model, [*content, {"type": "text", "text": (
-                    f"You gave these scores: {json.dumps(scores, ensure_ascii=False)}\n\nThe notes of these lines are refused: "
-                    f"{json.dumps(refused, ensure_ascii=False)}\n\nLook again and answer with one JSON object only, a new note for each "
-                    'of these lines and no other: {"<line id>": "<note>"}')}]), "look")
-                for line in refused:
-                    if isinstance(again.get(line), str):
-                        scores[line]["note"] = again[line]
+            if refused:
+                new_notes(scores, refused)
             low = [f"{line}: {scores[line]['note']}" for line in packet["lines_to_score"]
                    if scores[line]["score"] < standard["pass_rule"]["each"]]
             # No word on the average here: a later round scores some lines only, and Skill 71 averages the whole page.
             defects = low + automatic_defects(automatic, notes)
         except (KeyError, TypeError):
             raise ItemFailed("the model did not score every line of the look") from None
-        skill71("write_review.py", str(run_dir), stage, f"visual-check-{number}",
-                "--artifact", (folder / "packet.json").relative_to(run_dir).as_posix(),
-                "--author-session", packet["builder_session"], "--scores", json.dumps(scores),
-                "--verdict", "fail" if defects else "pass", "--specific-defects", json.dumps(defects),
-                "--automatic-failures", json.dumps(automatic),
-                "--performed-check", f"Look {number}: the model was shown all {len(packet['pictures'])} pictures of the packet "
-                                     f"and scored {len(packet['lines_to_score'])} lines against the written standard.",
-                "--next-current-artifact", f"the look result of {stage}")
+        keep(f"visual-check-{number}", scores, defects, automatic,
+             f"Look {number}: the model was shown all {len(packet['pictures'])} pictures of the packet "
+             f"and scored {len(packet['lines_to_score'])} lines against the written standard.")
 
-    look(1)
-    look(2)
+    if reasons_only:
+        write_reasons_again()
+    else:
+        look(1)
+        look(2)
     skill71("visual_check.py", "verify", str(run_dir), *flags, fine=(0, 1))
     if json.loads((folder / "result.json").read_text(encoding="utf-8")).get("status") == "third_look_needed":
         look(3)

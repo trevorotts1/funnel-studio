@@ -373,19 +373,25 @@ class ExitLanes(PageWorkerTestBase):
 
         from engine.host.pageworker import worker
 
-        clock, asked, checks = [0.0], [], iter([["too long"], ["too long"], ["too long"]])
-        out = self.run_dir / "copy.md"
+        clock, asked, out = [0.0], [], self.run_dir / "copy.md"
 
         def work(route, brief, material, max_tokens, timeout, outputs=None):
             asked.append(round(timeout))
-            clock[0] += 300
+            clock[0] += 300 if len(asked) > 1 else draft
             return {"copy.md": "words"}, None
 
         guard = SimpleNamespace(outputs={"copy.md": out}, run_dir=self.run_dir, write_outputs=lambda files, partial: out.write_text("words"))
-        with mock.patch.object(worker, "_work", work), mock.patch.object(worker, "_failures", lambda *_: next(checks)), \
-                mock.patch.object(worker.time, "monotonic", lambda: clock[0]), self.assertRaises(worker.ItemFailed):
-            worker._work_checked(None, {"text": "Write it."}, "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
-        self.assertEqual(asked, [300, 300, 280], "the third starts at 600 seconds and must end by 880")
+        # Skill 71's runner says how long the session has; one from before 1.3.54 says nothing and gives 900 seconds.
+        # A real draft was home after 847: no repair of it fits into 900, and every one fits into 1800.
+        for told, draft, expected in ((None, 300, [300, 300, 280]), ("900", 300, [300, 300, 280]), ("900", 847, [300]),
+                                      ("1800", 847, [300, 300, 300, 300])):
+            with self.subTest(told=told, draft=draft), mock.patch.dict(os.environ, {"SKILL71_WORKER_SECONDS": told} if told else {}), \
+                    mock.patch.object(worker, "_work", work), mock.patch.object(worker, "_failures", lambda *_: ["too long"]), \
+                    mock.patch.object(worker.time, "monotonic", lambda: clock[0]), self.assertRaises(worker.ItemFailed):
+                clock[0] = 0.0
+                asked.clear(), out.unlink(missing_ok=True)
+                worker._work_checked(None, {"text": "Write it."}, "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
+            self.assertEqual(asked, expected)
 
     def test_a2_model_cannot_make_the_item_exits_3(self):
         bad = self.serve(openai_answer("I cannot make this page or prompt."))
@@ -612,6 +618,38 @@ class Reviews(PageWorkerTestBase):
         self.assertTrue(scores["independent_review"])
         self.assertEqual(scores["reviewer_model"], "stand-in-checker")
         self.assertEqual(scores["author_model"], "stand-in-writer")
+
+    def test_a_review_whose_paper_alone_is_wrong_is_asked_for_that_once_and_no_mark_moves(self):
+        self.env["SKILL71_REVIEWER_MODEL"] = "stand-in-writer"
+        (self.run_dir / "copy").mkdir()
+        (self.run_dir / "copy" / "public-copy.md").write_text("# Copy\n")
+
+        def review(*answers):
+            model = self.serve(*(openai_answer(json.dumps(one)) for one in answers))
+            self.route_file(model)
+            note = note_for(self.run_dir, "copy", "stage", "review")
+            scores = Path(str(note) + ".scores.json")
+            scores.unlink(missing_ok=True)
+            done = self.runner.start("copy", "stage", "review",
+                                     review_brief(self.run_dir, note, "Stage copy, item stage: review.", "copy/public-copy.md"))
+            return done, model, json.loads(scores.read_text(encoding="utf-8")) if scores.is_file() else None
+
+        short = {"criteria": {"quality": {"score": 6, "note": "Too thin."}, "ease": {"score": 9, "note": LONG_NOTE}}, "verdict": "fail"}
+        better = {"criteria": {"quality": {"score": 10, "note": LONG_NOTE + " Again."}, "ease": {"score": 2, "note": "x" * 50}},
+                  "verdict": "pass", "defects": "The offer is thin."}
+        done, model, kept = review(short, better)
+        self.assertEqual((done["exit"], model.request_count()), (EXIT_OK, 2), done["stderr"])
+        asked = model.request(1)["body"]["messages"][-1]["content"]
+        self.assertIn("review criterion 'quality' has no evidence note of 40 characters or more; a failed review must name its defects", asked)
+        self.assertEqual({name: (one["score"], one["note"]) for name, one in kept["criteria"].items()},
+                         {"quality": (6, LONG_NOTE + " Again."), "ease": (9, LONG_NOTE)})
+        self.assertEqual((kept["verdict"], json.loads(kept["defects"])), ("fail", ["The offer is thin."]))
+
+        done, model, kept = review(short, short)
+        self.assertEqual((done["exit"], model.request_count(), kept), (EXIT_ITEM_FAILED, 2, None), "asked once more, never twice")
+        self.assertIn("no evidence note", done["stderr"])
+        done, model, _ = review({"criteria": {"quality": {"score": "good", "note": LONG_NOTE}}, "verdict": "pass"})
+        self.assertEqual((done["exit"], model.request_count()), (EXIT_ITEM_FAILED, 1), "a mark that is not there is not asked for as paper")
 
     def test_a5_one_model_is_refused_when_skill_71_would_call_the_review_independent(self):
         writer = self.serve(openai_answer(json.dumps(self._scores())))

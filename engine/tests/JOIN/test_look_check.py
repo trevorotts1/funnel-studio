@@ -27,6 +27,7 @@ from engine.host.pageworker import look  # noqa: E402
 ARCHIVE = os.environ.get("UFA_PACK_ARCHIVE")
 NO_SIGHT = "no model here can see pictures"
 NOTE = "In section 1 the heading and the button line up and every word is easy to read."
+NO_PLACE = "The heading and the button line up and every word is easy to read."
 
 
 class Model(BaseHTTPRequestHandler):
@@ -122,7 +123,7 @@ class Look(unittest.TestCase):
         letters = json.loads((skill / "assets/visual-standards/sight-test/letters.json").read_text(encoding="utf-8"))
         shown, sizes, words, told, self.misread = [], [], [], [], ()
         self.extra = self.missing = self.garbled = ()
-        self.said = "{}"
+        self.said, self.slips, self.reasons_asked = "{}", 0, 0
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -135,7 +136,11 @@ class Look(unittest.TestCase):
                 words.append("".join(next(letter for letter, shape in letters.items() if shape == row) for row in rows))
                 return self.said.format("QQQQQQQ" if len(words) in self.misread else words[-1])
             if content[-1].get("text", "").startswith("You gave these scores: "):
-                return json.dumps({line: NOTE for line in json.loads(content[-1]["text"].split("\n\n")[1].split("refused: ", 1)[1])})
+                self.reasons_asked += 1
+                refused = json.loads(content[-1]["text"].split("\n\n")[1].split("refused: ", 1)[1])
+                if self.reasons_asked <= self.slips:
+                    return json.dumps({line: NO_PLACE for line in refused})
+                return json.dumps(dict.fromkeys(refused, NOTE) if self.reasons_asked % 2 else {"scores": {line: {"score": 1, "note": NOTE} for line in refused}})
             if content[-1].get("text", "").startswith("You answered: "):
                 self.assertIn("missing: none; not asked for: ad_match.", content[-1]["text"])
                 told.append(content[-1]["text"])
@@ -228,6 +233,39 @@ class Look(unittest.TestCase):
             state, ended, asked, again = looked()
             self.assertEqual((state, ended["status"], asked, again), ("unavailable", "refused", 2, 0), "a missing line is not asked for again")
         self.extra = self.missing = ()
+
+        # Reasons Skill 71 refused, and nothing else: the reader writes those again, and no mark, defect or picture test is taken anew.
+        reviews = self.look / "private/reviews/look-only"
+        self.garbled = (2,)
+        looked()
+        self.garbled = ()
+        before = {name: json.loads((reviews / f"visual-check-{name}.review.json").read_text(encoding="utf-8")) for name in (1, 2)}
+        line, other = list(before[2]["criteria"])[:2]
+        bad = json.loads(json.dumps(before[2]))
+        bad["criteria"][line]["note"] = NO_PLACE
+        bad["specific_defects"].insert(0, f"{line}: {NO_PLACE}")
+        (reviews / "visual-check-2.review.json").write_text(json.dumps(bad), encoding="utf-8")
+        result.write_text(json.dumps({"status": "refused", "notes_to_write_again": {"visual-check-2": {line: "its reason names no place"}}}), encoding="utf-8")
+        shown.clear(), words.clear()
+        with mock.patch.dict(os.environ, {"SKILL71_REVIEWER_TASK": "reasons", "OPENCLAW_SESSION_ID": bad["reviewer_session"]}), \
+                mock.patch.object(sys, "path", list(sys.path)):
+            self.assertEqual(look.main([str(self.look), "look-only", str(skill / "scripts")]), 0)
+        after = {name: json.loads((reviews / f"visual-check-{name}.review.json").read_text(encoding="utf-8")) for name in (1, 2)}
+        self.assertEqual((shown, words, after[1]), ([], [], before[1]), "no new look and no new picture test")
+        self.assertEqual({name: one["score"] for name, one in after[2]["criteria"].items()}, {name: one["score"] for name, one in bad["criteria"].items()})
+        self.assertEqual((after[2]["criteria"][line]["note"], after[2]["criteria"][other]["note"]), (NOTE, before[2]["criteria"][other]["note"]))
+        self.assertEqual((after[2]["verdict"], after[2]["automatic_failures"], after[2]["specific_defects"]),
+                         ("fail", ["garbled_word"], [f"{line}: {NOTE}", *bad["specific_defects"][1:]]))
+
+        # The whole way: a reader that names no place twice is asked once more by Skill 71, and then the page stays refused.
+        if "notes_to_write_again" in Path(script).read_text(encoding="utf-8"):  # Skill 71 1.3.54
+            for self.slips, ended in ((2, (0, "passed")), (4, (1, "refused"))):  # each look asks once by itself, and Skill 71 once for both
+                self.reasons_asked = 0
+                shown.clear()
+                run = host.run_child([sys.executable, str(skill / "scripts/visual_repair.py"), str(self.look), "--look-only",
+                                      "--builder-session", "the-builder", *named])
+                self.assertEqual((run["exit_code"], json.loads(result.read_text(encoding="utf-8"))["status"]), ended, run)
+                self.assertEqual((len(shown), self.reasons_asked), (2, 4), "the pictures are scored once")
 
         # The average is Skill 71's to judge, over the whole page: the reviewer refuses no page for it, and Skill 71 still does.
         self.score = 8
