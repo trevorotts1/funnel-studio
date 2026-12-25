@@ -128,11 +128,11 @@ class Look(unittest.TestCase):
             roles = [part["text"][8:-1] for part in content if part["type"] == "text" and part["text"].startswith("Picture ")]
             sizes.append({role: Image.open(io.BytesIO(base64.b64decode(one))).size for role, one in zip(roles, pictures, strict=True)})
             brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
-            scores = {line: {"score": 9, "note": NOTE} for line in brief["lines_to_score"]}
+            scores = {line: {"score": self.score, "note": NOTE} for line in brief["lines_to_score"]}
             scores[brief["lines_to_score"][0]]["note"] = "The heading and the button line up and every word is easy to read."  # it names no place
             return json.dumps({"scores": scores, "automatic_failures": []})
 
-        self.model.see = see
+        self.model.see, self.score = see, 9
         self.enterContext(mock.patch.object(sight, "make_code_word", return_value="METAL"))
         host = self.host(skill.parent)
         for width in (390, 1440):
@@ -159,6 +159,14 @@ class Look(unittest.TestCase):
         for size in sizes:
             self.assertEqual((size["form-390"], size["form-1440"]), ((390, 844), (1440, 900)), "the open form's own screen, not the whole page")
             self.assertEqual(size["full-390"], (300, 2000), "the whole page as before")
+
+        # The average is Skill 71's to judge, over the whole page: the reviewer refuses no page for it, and Skill 71 still does.
+        self.score = 8
+        host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+        host.start_skill71_worker("company-a", "run-a", "reviewer", f"Score the page.\nlook_dir={self.look}")
+        refused = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual((refused["status"], refused["reasons"]),
+                         ("failed", [f"look {number}: the average is 8, needs 8.5" for number in (1, 2)]))
 
 
 if __name__ == "__main__":
