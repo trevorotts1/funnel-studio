@@ -384,6 +384,12 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       writeFileSync(join(home, '.openclaw', 'workspace', '.workforce-build-state.json'),
         JSON.stringify({ interviewComplete: true, buildCompletedAt: new Date().toISOString() }));
       const cc = setting('WALK_CC_DIR');
+      const registry = JSON.stringify({
+        [new URL(box.address).hostname]: { tenantId: 'self', companyId: 'default', kind: 'self', installationId: 'walk', issuer, audience: 'walk-audience', subjects: [box.owner] },
+      });
+      // The box's own scripts read Command Center's public name from its settings file (shared-utils/cc_loopback_host.py).
+      mkdirSync(join(home, 'projects', 'command-center'), { recursive: true });
+      writeFileSync(join(home, 'projects', 'command-center', '.env.local'), `MC_TENANT_REGISTRY_JSON=${registry}\n`);
       // The whole Command Center, built and started the way a box runs it.
       await run(`command-center-${index}`, process.execPath, [join(cc, 'node_modules/next/dist/bin/next'), 'start', '-p', String(port), '-H', HOST], {
         port,
@@ -393,9 +399,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
           DATABASE_PATH: join(home, 'mission-control.sqlite'),
           MC_TENANT_SESSION_SECRET: secret(), MC_API_TOKEN: boxTokens[index], WEBHOOK_SECRET: secret(),
           MC_INSTALLATION_ID: 'walk',
-          MC_TENANT_REGISTRY_JSON: JSON.stringify({
-            [new URL(box.address).hostname]: { tenantId: 'self', companyId: 'default', kind: 'self', installationId: 'walk', issuer, audience: 'walk-audience', subjects: [box.owner] },
-          }),
+          MC_TENANT_REGISTRY_JSON: registry,
           CC_PUBLIC_URL: box.address,
           FUNNEL_STUDIO_APP_URL: app,
           NODE_EXTRA_CA_CERTS: ca,

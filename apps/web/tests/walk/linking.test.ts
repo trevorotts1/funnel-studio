@@ -133,7 +133,7 @@ test('LINKING: one client on the real screens', async (t) => {
     await step('support cannot switch the app on before the move, and is told why', async () => {
       await admin.getByRole('button', { name: 'Refresh' }).click();
       await card('Linking Bakery').getByRole('button', { name: 'Turn app on' }).click();
-      const said = admin.getByRole('alert').first();
+      const said = admin.getByText('not moved into the app yet');
       await said.waitFor({ timeout: 20_000 });
       console.log('SAID early switch:', await said.innerText());
       await shot(admin, 'early-switch');
@@ -173,11 +173,11 @@ test('LINKING: one client on the real screens', async (t) => {
     await step('the menu of Command Center opens the app with the moved campaign and the link', async () => {
       const page = await ownerA.newPage();
       watch(page, 'frame');
-      await page.goto(`${a.address}/`);
-      const entry = page.getByRole('link', { name: 'Funnel Studio' }).first();
+      await page.goto(`${a.address}/tasks/all`);
+      const entry = page.getByRole('link', { name: 'Funnel Studio' }).and(page.locator(':visible')).first();
       if (!(await entry.waitFor({ timeout: 30_000 }).then(() => true, () => false))) {
         await shot(page, 'home-without-entry');
-        console.log('NO ENTRY on the first page:', page.url(), (await page.locator('body').innerText()).slice(0, 600));
+        console.log('NO ENTRY on the first page:', page.url(), await page.evaluate(async () => (await fetch('/api/funnel-studio/pair')).text()), (await page.locator('body').innerText()).slice(0, 600));
         throw new Error('no Funnel Studio entry');
       }
       await shot(page, 'menu-entry');

@@ -84,6 +84,18 @@ jobs:
             --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
           echo "WALK_PACK=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
 
+      - name: The repair's own test, red without it and green with it
+        working-directory: apps/web
+        run: |
+          node --import tsx --test tests/unit/caf-link.test.ts > "$RUNNER_TEMP/with.log" 2>&1; W=$?
+          tail -9 "$RUNNER_TEMP/with.log"; grep -E "^not ok" -A12 "$RUNNER_TEMP/with.log" || true
+          cp src/lib/auth/http.ts "$RUNNER_TEMP/keep.ts"
+          sed -i 's/!options.whileOff \&\& //' src/lib/auth/http.ts
+          node --import tsx --test tests/unit/caf-link.test.ts > "$RUNNER_TEMP/without.log" 2>&1; O=$?
+          echo "WITHOUT THE REPAIR:"; grep -E "^not ok|expected:|actual:|^# (pass|fail)" "$RUNNER_TEMP/without.log"
+          cp "$RUNNER_TEMP/keep.ts" src/lib/auth/http.ts
+          echo "with=$W without=$O"; npx tsc --noEmit -p . | tail -5
+        shell: bash {0}
       - name: Link one client on the real screens
         working-directory: apps/web
         env:
