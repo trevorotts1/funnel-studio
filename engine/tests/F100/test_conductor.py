@@ -1199,6 +1199,14 @@ class TestWhatTheAgentAndTheLogAreTold(ConductorTestCase):
         self.assertIn(f"Now it is {FixedClock()():%A, %Y-%m-%d}T", told)
         self.assertIn("Live in this campaign now: nothing.", told)
 
+    def test_a_chat_without_a_campaign_is_not_a_company_with_nothing(self):
+        model = FakeModel([{"state": "done", "text": "Hello.", "tool_calls": []}])
+        Conductor(model=model, engine=FakeEngine([], None), emit=[].append, state_store=MemoryTurnStateStore(), clock=FixedClock()).run_turn(
+            self.request(turn_id="turn_new", run_id=None))
+        told = model.calls[0]["messages"][0]["content"]
+        self.assertIn("Campaign in hand: none in this chat yet. That says nothing about what the company has in its other chats.", told)
+        self.assertIn("campaign=no campaign yet", told, "the fixed header line stays as it is")
+
     def test_a_command_that_crashes_leaves_its_reason_in_the_log_and_true_words_for_the_owner(self):
         def crash(*_):
             try:

@@ -407,7 +407,7 @@ def _campaign_words(req: Mapping[str, Any]) -> str:
         return text if len(text) <= 4000 else text[:3997] + "..."
     if req.get("run_id"):
         return "run " + req["run_id"]
-    return NO_CAMPAIGN_WORDS
+    return "none in this chat yet. That says nothing about what the company has in its other chats."
 
 
 def build_system_message(req: Mapping[str, Any], instruction_text: str, now: datetime, page_state: Any = None) -> str:

@@ -90,7 +90,7 @@ def manuscript(brief):
             headline, body, button, under = WORDS[number]
             out += [headline, body] + ([f"**[CTA BUTTON: {button}]**", f"[CTA MICROCOPY: {under}]"] if button else [])
         elif number == "6":
-            out.append("\n".join(f"- {one}" for one in PERSONAS))
+            out += ["Who this class is for", "\n".join(f"- {one}" for one in PERSONAS)]
         elif number == "7":
             out += ["What you get", "\n".join(f"- {one}: {what}" for one, what in INCLUDED)]
         elif number == "11":
@@ -111,7 +111,7 @@ def public(brief):
             headline, body, button, under = WORDS[number]
             out += [headline, body] + ([f"[{button}]({link})", under] if button else [])
         elif number == "6":
-            out += PERSONAS
+            out += ["Who this class is for", *PERSONAS]
         elif number == "7":
             out += ["What you get", *(text for one in INCLUDED for text in one)]
         elif number == "11":
@@ -133,7 +133,7 @@ def manifest(brief):
                         for number, one in made["pictures"].items()}
     items = {"6": [{"text": one} for one in PERSONAS], "7": [{"title": one, "text": what} for one, what in INCLUDED],
              "11": [{"number": f"{n}.", "text": one} for n, one in enumerate(STEPS, 1)]}
-    heads = {"7": "What you get", "11": "How it works"}
+    heads = {"6": "Who this class is for", "7": "What you get", "11": "How it works"}
     for row in json.loads(section(brief, "The layout").split("\n\n", 1)[1]):
         number, words = row["section"], {}
         if number == "12":
