@@ -485,11 +485,40 @@ function safeFailureReason(error: unknown): string {
   return cleaned || 'The job failed.';
 }
 
+// Which engine command a heavy job carries out.
+export function jobAction(job: Pick<JobRow, 'payload'>): string | null {
+  const command = job.payload.command;
+  return Array.isArray(command) ? String(command[command.indexOf('--action') + 1]) : null;
+}
+
+// These write whole pages and look at them (WHOLE_PAGES in engine/host/compose.py).
+export const PAGE_BUILDS = new Set(['page.build', 'page.build_version_b', 'page_set.build']);
+
+// Words of a program and not of a person: an exit code, an error's own name, or a folder path.
+const PROGRAM_WORDS =
+  /exited with code|[Ee]xit code|\b[\w-]+\.py\b|[Tt]raceback|\b[A-Z]\w+(?:Error|Exception)\b|request failed|(?:^|[\s("'`])(?!\d+\/\d+\/\d+\b)\/?(?:[\w.+:-]+\/){2,}|(?:^|[\s("'`])\/?[\w.+:-]+\/[\w.+-]+\.(?:html|json|md|png|py|txt|log)\b/;
+
+// lib/sandbox.ts writes the command on the job's computer once the work has begun.
+export function hasBegun(job: Pick<JobRow, 'payload'>): boolean {
+  return Boolean((job.payload.computer as { command_id?: string | null } | undefined)?.command_id);
+}
+
+// What the owner reads of a longer job that failed: its own plain sentence, never a program's, and what to do now.
+export function failedJobWords(job: JobRow, words: string | null = job.reason): string {
+  const said = (words ?? '').replace(/\s+/g, ' ').trim();
+  const why = said && !PROGRAM_WORDS.test(said) ? said : 'Something went wrong on our side while it was at work.';
+  const next = !hasBegun(job)
+    ? 'When that is put right, write "please try again" here.'
+    : opensConvertAndFlow(job) // it may have changed something there, so nobody may just send it again
+    ? 'Ask here how far it came before you have it done again.'
+    : 'What was finished is kept. Write "please try again" here to go on from there.';
+  return `${/[.!?]$/.test(why) ? why : `${why}.`} ${next}`;
+}
+
 // The engine makes a picture only through this command, and one job of it is one picture. The owner's
 // yes to one comes back as this command too: the yes does not say the size, so the agent sends it.
 export function makesPicture(job: JobRow): boolean {
-  const command = job.payload.command;
-  return job.kind === 'heavy' && Array.isArray(command) && command[command.indexOf('--action') + 1] === 'picture.make';
+  return job.kind === 'heavy' && jobAction(job) === 'picture.make';
 }
 
 // These write and look at pages or pictures, so they are given no sign-in and never fail for one; every other
@@ -500,8 +529,7 @@ export const WORKS_WITHOUT_SIGN_IN = new Set([
 ]);
 
 export function opensConvertAndFlow(job: Pick<JobRow, 'payload'>): boolean {
-  const command = job.payload.command;
-  return !(Array.isArray(command) && WORKS_WITHOUT_SIGN_IN.has(String(command[command.indexOf('--action') + 1])));
+  return !WORKS_WITHOUT_SIGN_IN.has(jobAction(job) ?? '');
 }
 
 // The keeper. Check the kill switch first, then queue due timed engine work,

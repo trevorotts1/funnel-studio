@@ -194,7 +194,7 @@ class TestJobLogin(unittest.TestCase):
                 self.admin.execute(f"SET LOCAL ROLE {role}")
                 self.admin.execute(ask, good)
         for wrong in ((self.jobs[self.a], 2, 60, good[3]), (uuid.uuid4(), 1, 60, good[3]), (*good[:2], 0, good[3]),
-                      (*good[:2], 1801, good[3]), (*good[:2], None, good[3]), (*good[:3], "a-clear-password"), (*good[:3], None)):
+                      (*good[:2], 5401, good[3]), (*good[:2], None, good[3]), (*good[:3], "a-clear-password"), (*good[:3], None)):
             with self.assertRaises(self.pg.errors.RaiseException, msg=wrong):
                 self.admin.execute(ask, wrong)
         for state in ("state = 'done'", "stop_requested = true", "kind = 'light'"):

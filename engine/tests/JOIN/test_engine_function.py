@@ -132,9 +132,9 @@ class MemoryFiles:
         self.kept.update({(company_id, run_id, path): content for path, content in changes})
 
     def fetch_file(self, company_id, run_id, path):
-        from engine.host.runner.files import RunnerFilesError
+        from engine.host.runner.files import FileNotThere
         if (company_id, run_id, path) not in self.kept:
-            raise RunnerFilesError("no such file")
+            raise FileNotThere("no such file")
         return self.kept[company_id, run_id, path]
 
 
@@ -453,6 +453,46 @@ class OwnPages(unittest.TestCase):
         tools = {tool["name"]: tool["input_schema"].get("properties") for tool in self.bridge.registry()}
         self.assertIn("short name only", tools["page.check"]["page_key"]["description"])
         self.assertIn("full id", tools["page.versions"]["page"]["description"])
+
+    def test_a_page_is_recorded_only_when_its_files_are_home(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        host, run_id = self.engine.dispatcher.host, self.bridge.run_id
+        host.sandbox, page = True, f"{run_id}:solo:A"
+        ask = host.base_host.workspace / "files-home"
+        self.enterContext(mock.patch.dict(os.environ, {"UFA_FILES_HOME_ASK": str(ask)}))
+        says, asked, over = "home", [], threading.Event()
+
+        def runner():  # engine/host/runner/runner.py answers like this
+            while not over.wait(0.01):
+                if ask.exists():
+                    token = ask.read_text()
+                    ask.unlink()
+                    asked.append(host.store_connection().execute("SELECT count(*) FROM records WHERE kind = 'page_revision'").fetchone()[0])
+                    (ask.parent / "answer.half").write_text(f"{token} {says}")
+                    (ask.parent / "answer.half").replace(ask.with_name("files-home.answer"))
+        listening = threading.Thread(target=runner)
+        listening.start()
+        self.addCleanup(listening.join)
+        self.addCleanup(over.set)
+
+        def build(revision):
+            """The end of page.build in the engine: the files are kept, and one write records the page."""
+            host.keep_file("company-1", run_id, f"solo/A/r{revision}.html", PAGE.encode())
+            with self.store.transaction("company-1"):
+                self.stored_page(revision)
+
+        build(1)
+        self.assertEqual(asked, [0], "asked once, before the page is on record, and not again inside the write")
+        self.assertEqual(self.store.get("company-1", "page_revision", page)["revision"], 1)
+        with self.store.transaction("company-1"):  # no file was kept since, so nothing is asked
+            pass
+        self.assertEqual(len(asked), 1)
+
+        says = "not home"
+        with self.assertRaisesRegex(Exception, "could not be put with your company's files, so nothing was recorded") as refused:
+            build(2)
+        self.assertEqual(refused.exception.code, "unavailable")
+        self.assertIsNone(self.store.get("company-1", "page_revision", page, revision=2))
 
     def test_the_owners_words_for_the_groups_reach_the_engine(self):
         self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
@@ -1145,6 +1185,37 @@ class Engine(unittest.TestCase):
                 StandInModel.script[:] = [check]
                 done.append(self.turn(f"turn-after-{state}-{name}", "check the page")[1]["long_job_id"])
                 self.assertEqual([one[0] for one in self.heavy_jobs()], done)
+
+    def test_a_page_whose_file_never_came_home_is_built_again_and_not_checked(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.page_yes(run_id, "apr_yes")
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        StandInModel.script[:] = [("page__build", inputs)]
+        cut = self.turn("turn-build", "build it")[1]["long_job_id"]
+        self.save_page(run_id)
+        self.sql("UPDATE public.jobs SET state = 'failed' WHERE company_id = %s AND id = %s", self.company, cut)
+        self.files.kept.pop((self.company, run_id, "solo/A/r1.html"))
+
+        check = ("page__check", tables.actions()["page.check"]["example"]["inputs"])
+        StandInModel.script[:] = [check, ("page__build", inputs)]
+        again = self.turn("turn-again", "please try again")[1]
+        said = json.dumps(StandInModel.asked[-1]["messages"][-1])
+        self.assertIn("it counts as not built", said)
+        self.assertIn("The owner's yes to it still stands: send page.build now", said)
+        self.assertNotIn("runs/", said)
+        jobs = self.heavy_jobs()
+        self.assertEqual([job[0] for job in jobs], [cut, again["long_job_id"]])
+        argv = jobs[-1][1]["command"]
+        self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.build", "apr_yes"))
+
+        # Stop takes the yes away, so the owner is asked first.
+        self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, again["long_job_id"])
+        StandInModel.script[:] = [check, "I ask you first."]
+        self.assertEqual(self.turn("turn-stopped", "check it")[1]["final_text"], "I ask you first.")
+        self.assertIn("Ask the owner with approval.ask for a yes to page.build", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual(len(self.heavy_jobs()), 2)
 
     def test_a_page_is_checked_as_asked_when_no_yes_to_building_it_stands(self):
         from ufa.core.contracts import tables

@@ -700,23 +700,34 @@ test('a long job that ends or waits outside the engine says why in its own chat,
   const read = async (chat_id: string) => (await get(h.route, TOKEN_OWNER_A, { chat_id })).json.view as ThreadView;
   const setting = 'Pages cannot be built yet: the setting UFA_WORKER_DB_URL is missing or not right.';
   const model = 'No AI model is chosen yet. Choose one in Connections.';
+  const goOn = 'What was finished is kept. Write "please try again" here to go on from there.';
+  const page = { command: ['python3', '-m', 'engine.host.compose', '--action', 'page.build'] };
   const cases: Array<[Parameters<typeof finishJob>[4], string | null, string | null]> = [
-    [{ state: 'failed', reason: setting }, `The longer job could not be started, so nothing was done. ${setting}`, null],
-    [{ state: 'failed', reason: 'The sandbox job exited with code 137.' }, 'The longer job did not finish. The sandbox job exited with code 137.', null],
+    [{ state: 'failed', reason: setting }, `The longer job could not be started, so nothing was done. ${setting} When that is put right, write "please try again" here.`, null],
+    ...[
+      'The sandbox job exited with code 137.', 'company files request failed: TimeoutError',
+      'The stored HTML file runs/0dab/run-1/main/A/r1.html is missing from the workspace.',
+      'Traceback (most recent call last): KeyError', 'the desk refused: words/copy.json is not there', '/vercel/sandbox/ufa/job',
+    ].map((reason): (typeof cases)[number] => [{ state: 'failed', reason }, `The longer job did not finish. Something went wrong on our side while it was at work. ${goOn}`, null]),
+    [{ state: 'failed', reason: 'Your form showed an error: it has no fields yet. Add them by 12/25/2026, see https://help.example.com/a/b' },
+      `The longer job did not finish. Your form showed an error: it has no fields yet. Add them by 12/25/2026, see https://help.example.com/a/b. ${goOn}`, null],
     [{ state: 'waiting', waiting_on: 'model', reason: model }, `The longer job is waiting. ${model}`, 'working'],
     [{ state: 'waiting', waiting_on: 'sign-in', reason: 'needs you to sign in again' }, 'The longer job is waiting. Convert & Flow needs you to sign in again', 'working'],
     [{ state: 'done' }, null, null],
   ];
   for (const [index, [outcome, line, state]] of cases.entries()) {
-    const job = await build(COMPANY_A, `heavy:${index}`, outcome, line?.includes('did not finish') ? { computer: { command_id: 'cmd_1' } } : {});
+    const job = await build(COMPANY_A, `heavy:${index}`, outcome, line?.includes('did not finish') ? { ...page, computer: { command_id: 'cmd_1' } } : {});
     const view = await read(mine);
     assert.deepEqual([view.build_notice, view.build, view.notice], [line, state, null]);
     const html = renderPanel(view);
-    if (line) assert.ok(html.includes(line.replaceAll('&', '&amp;')), 'the owner reads it in the chat');
+    if (line) assert.ok(html.includes(line.replaceAll('&', '&amp;').replaceAll('"', '&quot;')), 'the owner reads it in the chat');
     assert.ok(!line || !html.includes('is being worked on'), 'nothing says that it goes on');
     assert.equal((await read(other)).build_notice, null, 'another chat hears nothing of it');
     if (outcome.state === 'waiting') await requestJobStop(h.jobs, job.job_id, COMPANY_A, h.now());
   }
+
+  await build(COMPANY_A, 'heavy:publish', { state: 'failed', reason: 'exit code 1' }, { command: ['--action', 'page.publish'], computer: { command_id: 'cmd_1' } });
+  assert.match(String((await read(mine)).build_notice), /Ask here how far it came before you have it done again\.$/, 'work in the account is not just sent again');
 
   const held = await build(COMPANY_A, 'heavy:held', null);
   assert.equal((await read(mine)).build_notice, null, 'a job in its place in the line needs no word');

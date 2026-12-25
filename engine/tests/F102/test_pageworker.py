@@ -613,6 +613,38 @@ class Reviews(PageWorkerTestBase):
         self.assertEqual(scores["reviewer_model"], "stand-in-checker")
         self.assertEqual(scores["author_model"], "stand-in-writer")
 
+    def test_a_review_whose_paper_alone_is_wrong_is_asked_for_that_once_and_no_mark_moves(self):
+        self.env["SKILL71_REVIEWER_MODEL"] = "stand-in-writer"
+        (self.run_dir / "copy").mkdir()
+        (self.run_dir / "copy" / "public-copy.md").write_text("# Copy\n")
+
+        def review(*answers):
+            model = self.serve(*(openai_answer(json.dumps(one)) for one in answers))
+            self.route_file(model)
+            note = note_for(self.run_dir, "copy", "stage", "review")
+            scores = Path(str(note) + ".scores.json")
+            scores.unlink(missing_ok=True)
+            done = self.runner.start("copy", "stage", "review",
+                                     review_brief(self.run_dir, note, "Stage copy, item stage: review.", "copy/public-copy.md"))
+            return done, model, json.loads(scores.read_text(encoding="utf-8")) if scores.is_file() else None
+
+        short = {"criteria": {"quality": {"score": 6, "note": "Too thin."}, "ease": {"score": 9, "note": LONG_NOTE}}, "verdict": "fail"}
+        better = {"criteria": {"quality": {"score": 10, "note": LONG_NOTE + " Again."}, "ease": {"score": 2, "note": "x" * 50}},
+                  "verdict": "pass", "defects": "The offer is thin."}
+        done, model, kept = review(short, better)
+        self.assertEqual((done["exit"], model.request_count()), (EXIT_OK, 2), done["stderr"])
+        asked = model.request(1)["body"]["messages"][-1]["content"]
+        self.assertIn("review criterion 'quality' has no evidence note of 40 characters or more; a failed review must name its defects", asked)
+        self.assertEqual({name: (one["score"], one["note"]) for name, one in kept["criteria"].items()},
+                         {"quality": (6, LONG_NOTE + " Again."), "ease": (9, LONG_NOTE)})
+        self.assertEqual((kept["verdict"], json.loads(kept["defects"])), ("fail", ["The offer is thin."]))
+
+        done, model, kept = review(short, short)
+        self.assertEqual((done["exit"], model.request_count(), kept), (EXIT_ITEM_FAILED, 2, None), "asked once more, never twice")
+        self.assertIn("no evidence note", done["stderr"])
+        done, model, _ = review({"criteria": {"quality": {"score": "good", "note": LONG_NOTE}}, "verdict": "pass"})
+        self.assertEqual((done["exit"], model.request_count()), (EXIT_ITEM_FAILED, 1), "a mark that is not there is not asked for as paper")
+
     def test_a5_one_model_is_refused_when_skill_71_would_call_the_review_independent(self):
         writer = self.serve(openai_answer(json.dumps(self._scores())))
         self.route_file(writer)

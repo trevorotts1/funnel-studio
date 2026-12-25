@@ -681,9 +681,22 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
+    def ask(said: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        return _json_answer(lambda: _complete(
+            route, said, max_tokens, max(1.0, min(timeout, REVIEW_SECONDS - (time.monotonic() - started)))), "review")
+
     def answer() -> Dict[str, Any]:
-        return _checked_scores(_json_answer(lambda: _complete(
-            route, messages, max_tokens, max(1.0, min(timeout, REVIEW_SECONDS - (time.monotonic() - started)))), "review"))
+        first = ask(messages)
+        try:
+            return _checked_scores(first)
+        except PaperFault as why:  # its paper is asked for once more; every score and the verdict stay as they were given
+            again = ask([*messages, {"role": "assistant", "content": json.dumps(first, ensure_ascii=False)}, {"role": "user", "content":
+                         f"That answer is refused: {why.reason}. Your scores and your verdict stand. Return the same JSON object with only that put right."}])
+            notes = again.get("criteria") if isinstance(again.get("criteria"), dict) else {}
+            for name, one in first["criteria"].items():
+                if _short(one.get("note")) and isinstance(notes.get(name), dict):
+                    one["note"] = notes[name].get("note")
+            return _checked_scores({**first, "defects": first.get("defects") or again.get("defects")})
 
     def left_out(scores: Mapping[str, Any]) -> List[str]:
         given = [re.sub(r"[\W_]+", "_", name.lower()) for name in scores["criteria"]]
@@ -706,11 +719,20 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
     return result
 
 
+class PaperFault(ItemFailed):
+    """The marks are there, but not every reason a review has to give."""
+
+
+def _short(note: Any) -> bool:
+    return not isinstance(note, str) or len(note.strip()) < 40
+
+
 def _checked_scores(scores: Mapping[str, Any]) -> Dict[str, Any]:
     criteria = scores.get("criteria")
     if not isinstance(criteria, dict) or not criteria:
         raise ItemFailed("the review has no criteria scores")
     clean: Dict[str, Dict[str, Any]] = {}
+    paper: List[str] = []
     for name, entry in criteria.items():
         if not isinstance(name, str) or not name.strip() or not isinstance(entry, dict):
             raise ItemFailed("a review criterion must be a named score object")
@@ -718,8 +740,9 @@ def _checked_scores(scores: Mapping[str, Any]) -> Dict[str, Any]:
         note = entry.get("note")
         if not isinstance(score, (int, float)) or isinstance(score, bool) or not 0 <= float(score) <= 10:
             raise ItemFailed(f"review criterion {name!r} has no score from 0 to 10")
-        if not isinstance(note, str) or len(note.strip()) < 40:
-            raise ItemFailed(f"review criterion {name!r} has no evidence note of 40 characters or more")
+        if _short(note):
+            paper.append(f"review criterion {name!r} has no evidence note of 40 characters or more")
+            continue
         clean[name.strip()] = {"score": score, "note": note.strip()}
     verdict = scores.get("verdict")
     if verdict not in ("pass", "fail"):
@@ -730,9 +753,10 @@ def _checked_scores(scores: Mapping[str, Any]) -> Dict[str, Any]:
         if isinstance(defects, list):
             defects = "; ".join(str(x).strip() for x in defects if str(x).strip())
         if not isinstance(defects, str) or not defects.strip():
-            raise ItemFailed("a failed review must name its defects")
-        result["defects"] = defects.strip()
-    elif isinstance(defects, str) and defects.strip():
+            paper.append("a failed review must name its defects")
+    if paper:
+        raise PaperFault("; ".join(paper))
+    if isinstance(defects, str) and defects.strip():
         result["defects"] = defects.strip()
     return result
 
