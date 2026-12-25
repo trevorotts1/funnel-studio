@@ -199,6 +199,11 @@ test('LINKING: one client on the real screens', async (t) => {
         console.log('SAID place', href, at < 0 ? 'no campaign named' : words.slice(Math.max(0, at - 80), at + 80), '::', words.slice(260, 760));
         await shot(page, `place-${href?.replace(/\W+/g, '-')}`);
       }
+      await frame.locator('nav[aria-label="Main menu"] a[href="/embed/c/new"]').first().click();
+      await frame.getByText('Fill the spring bread class').first().click();
+      await page.waitForTimeout(3000);
+      console.log('SAID moved campaign:', (await frame.locator('body').innerText()).replace(/\s*\n\s*/g, ' | ').slice(200, 900));
+      await shot(page, 'moved-campaign');
       const board = await stack.rows("select kind, record_id, client_id, text::jsonb->'body'->>'goal' as goal, text::jsonb->>'goal' as goal2 from ufa.records where kind in ('campaign','binding')");
       console.log('ROWS', JSON.stringify(board));
     });
@@ -225,7 +230,7 @@ test('LINKING: one client on the real screens', async (t) => {
       await page.getByText('Connected to Funnel Studio').waitFor({ timeout: 20_000 });
       stack.keepOnBox(b, ['GOHIGHLEVEL_LOCATION_ID', 'GOHIGHLEVEL_API_KEY']);
       await bring(page, 'b-two-of-three');
-      assert.doesNotMatch(await sendThem(page, 'b-taken'), /is linked/);
+      assert.match(await sendThem(page, 'b-taken'), /linked to another company/);
     });
     await step('nothing on the way printed a secret', async () => {
       const logs = stack.logs(1 << 24);
