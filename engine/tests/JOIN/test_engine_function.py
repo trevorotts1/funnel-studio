@@ -910,13 +910,18 @@ class Engine(unittest.TestCase):
         return {"kind": "plan_build", "action": "page.build", "object": thing, "plan": "One page for solo owners.",
                 "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "Nothing is live yet.", **changes}
 
+    def publish_detail(self, run_id):
+        version = {"version": "A", "version_name": "Version A", "look": "passed", "look_lines": [], "narrow_picture_ref": None,
+                   "wide_picture_ref": None, "measured_checks": []}
+        return {"pages": [{"page_id": f"{run_id}:solo", "page_name": "Solo", "address": "https://www.example.com/solo", "split": None, "versions": [version]}]}
+
     def page_yes(self, run_id, approval_id, status="approved", **changes):
         """One stored approval of this company, as the app keeps it."""
         self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
                  "VALUES (%s, %s, 'location-a', %s, %s::jsonb, %s, %s::jsonb, CASE WHEN %s THEN now() END, %s, %s::jsonb)",
                  self.company, approval_id, run_id, json.dumps(self.page_plan(run_id, **changes)), status,
                  *((json.dumps({"kind": "owner", "id": "owner-1"}), True, "app") if status != "pending" else (None, False, None)),
-                 "{}" if changes.get("kind") == "publish" else None)
+                 json.dumps(self.publish_detail(run_id)) if changes.get("kind") == "publish" else None)
 
     def owner_says_yes(self, approval_id):
         """What the app writes on a yes: the approval, and decidedTurnState() of apps/web/src/lib/approvals.ts. Gives what is left for the agent."""
@@ -1438,12 +1443,9 @@ class Engine(unittest.TestCase):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         request = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": f"{run_id}:solo:A", "revision": 1},
                    "plan": "Put the page live.", "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
-        version = {"version": "A", "version_name": "Version A", "look": "passed", "look_lines": [], "narrow_picture_ref": None,
-                   "wide_picture_ref": None, "measured_checks": []}
-        detail = {"pages": [{"page_id": f"{run_id}:solo", "page_name": "Solo", "address": "https://www.example.com/solo", "split": None, "versions": [version]}]}
         self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
                  "VALUES (%s, 'apr_page_yes', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app', %s::jsonb)",
-                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}), json.dumps(detail))
+                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}), json.dumps(self.publish_detail(run_id)))
         gate = self.command.make_dispatcher(company_id=self.company).engine.authority.approvals
 
         def ran(action, state, key):
