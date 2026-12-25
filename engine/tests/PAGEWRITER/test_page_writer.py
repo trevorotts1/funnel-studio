@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -135,6 +136,14 @@ class PageWriter(unittest.TestCase):
 
     def reviews(self):
         return [messages for messages in self.asked if messages[0]["content"].startswith("You are the independent reviewer")]
+
+    def test_the_played_model_reads_a_sight_word_of_any_length(self):
+        scripts, shown = next(self.pack.glob("71-*/scripts")), Path(self.kept.name) / "sight-test.png"
+        for word in ("TMZAPX", "TMZAPXH"):  # six letters in the first engines, seven since
+            with self.subTest(word=word):
+                subprocess.run([sys.executable, "-c", "import sys, visual_check; visual_check.draw_word(*sys.argv[1:])", word, str(shown)],
+                               cwd=scripts, check=True)
+                self.assertEqual(page_author.letters_of(shown.read_bytes(), self.pack), word)
 
     def test_the_words_are_written_reviewed_apart_and_kept(self):
         self.answers()

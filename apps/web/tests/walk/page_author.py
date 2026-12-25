@@ -221,7 +221,8 @@ def letters_of(shown, pack):
                        for n in range((grey.width - 48 + 16) // 64))
     # Skill 71's: 5 by 7 squares of 18 pixels
     glyphs = json.loads(next(pack.glob("71-*/assets/visual-standards/sight-test/letters.json")).read_text())
-    rows = [["".join(dark((2 + 6 * n + x) * 18 + 9, (2 + y) * 18 + 9) for x in range(5)) for y in range(7)] for n in range(6)]
+    rows = [["".join(dark((2 + 6 * n + x) * 18 + 9, (2 + y) * 18 + 9) for x in range(5)) for y in range(7)]
+            for n in range((grey.width // 18 - 3) // 6)]
     return "".join(next(letter for letter, shape in glyphs.items() if shape == row) for row in rows)
 
 
