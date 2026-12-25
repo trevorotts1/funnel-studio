@@ -1,0 +1,32 @@
+name: sight-trial
+on:
+  push:
+    branches: [OPUS-SIGHT-REPAIR-RUN]
+permissions:
+  contents: read
+jobs:
+  t:
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [new, old-code-new-tests, old]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: {UFA_ENVIRONMENT: checks, CI: 'true'}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: python3 -m pip install -q pytest pyyaml pillow==11.3.0 -r engine/requirements.txt
+      - run: |
+          git checkout -q -f ${{ github.sha }}~1
+          if [ "${{ matrix.which }}" = old ]; then git checkout -q -f 70f75f90d3d1f871629e83341fd39ab2b9602239; fi
+          if [ "${{ matrix.which }}" = old-code-new-tests ]; then git checkout 70f75f90d3d1f871629e83341fd39ab2b9602239 -- engine/host; fi
+          C=340b9e5ccd7c3ab6f5bd68720a41fa228e2134c0; if [ "${{ matrix.which }}" = old ]; then C=4da0664df5ee20eb27145c866c5b88db4cfee47c; fi
+          curl -fsSL "https://github.com/trevorotts1/openclaw-onboarding/archive/$C.tar.gz" -o "$RUNNER_TEMP/s.tgz"
+          mkdir "$RUNNER_TEMP/s"; tar -xzf "$RUNNER_TEMP/s.tgz" --strip-components=1 -C "$RUNNER_TEMP/s"
+          python3 -I "$RUNNER_TEMP/s/86-ultimate-funnel-ai/scripts/build_pack.py" --repo-root "$RUNNER_TEMP/s" --out "$RUNNER_TEMP/p" --commit $C
+          echo "UFA_PACK_ARCHIVE=$(ls $RUNNER_TEMP/p/*.tar.gz)" >> "$GITHUB_ENV"
+      - run: |
+          for d in F99 JOIN F102 PAGEWRITER; do echo "=== $d"; python3 -m pytest -q -rs engine/tests/$d 2>&1 | grep -E "^(FAILED|ERROR|SKIPPED|SUBFAIL)|passed|failed|error" | cut -c1-300 | tail -40; done
