@@ -4,10 +4,8 @@ name: One client from start to finish
 # Center's own routes and frame, in one browser. Only the model, Convert & Flow, Vercel's build computers, Supabase Auth
 # and Cloudflare Access are stood in for (apps/web/tests/walk/stack.ts). No live service, key or Docker is used.
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: ['OPUS-LINKING-RUN']
 
 permissions:
   contents: read
@@ -27,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: trevorotts1/blackceo-command-center
-          ref: ufa-app/build
+          ref: main
           path: command-center
 
       - uses: actions/setup-node@v4
@@ -55,9 +53,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/agent-browser.tgz" -C "$RUNNER_TEMP" package/bin/agent-browser-linux-x64
           echo "UFA_AGENT_BROWSER=$RUNNER_TEMP/package/bin/agent-browser-linux-x64" >> "$GITHUB_ENV"
           chmod +x "$RUNNER_TEMP/package/bin/agent-browser-linux-x64"
-          echo '127.0.0.1 studio.example.test data.example.test database.example.test model.example.test' | sudo tee -a /etc/hosts
+          echo '127.0.0.1 box-a.example.test box-b.example.test access.example.test studio.example.test data.example.test database.example.test model.example.test' | sudo tee -a /etc/hosts
           (cd apps/web && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
-          (cd command-center && npm ci --no-audit --no-fund)
+          (cd command-center && npm ci --no-audit --no-fund && npm run build > build.log 2>&1 || { tail -60 build.log; exit 1; })
 
       - name: PostgreSQL and Supabase's data service
         run: |
@@ -86,8 +84,15 @@ jobs:
             --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
           echo "WALK_PACK=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
 
-      - name: Walk one client through the app
+      - name: Link one client on the real screens
         working-directory: apps/web
         env:
           WALK_LOGS: '1'
-        run: node --import tsx --test tests/walk/walk.test.ts
+          WALK_SHOTS: ${{ runner.temp }}/shots
+        run: node --import tsx --test tests/walk/linking.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
+          retention-days: 3

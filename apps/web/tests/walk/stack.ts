@@ -12,7 +12,7 @@
 // WALK_BUILD_MINUTES (not needed: the minutes the model takes over version A on a made-up clock, clock.cjs, and the walk then ends),
 // UFA_AGENT_BROWSER (the agent-browser program) and UFA_HEADLESS_SHELL (a headless Chromium). The Python also needs what engine/image/Dockerfile installs.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, sign as signWith, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttp, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -144,8 +144,8 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
   }
 
   try {
-    const [pg, rest, auth, supabase, next, engine, front, model, boxA, boxB, ccA, ccB, caf, vercel, outside] = await Promise.all(
-      Array.from({ length: 15 }, freePort),
+    const [pg, rest, auth, supabase, next, engine, front, model, boxA, boxB, ccA, ccB, caf, vercel, outside, access] = await Promise.all(
+      Array.from({ length: 16 }, freePort),
     );
 
     // The database, as Supabase hands it over, then every migration in order.
@@ -355,33 +355,58 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
 
     // The two clients' boxes.
     const boxes: Box[] = [
-      { address: `https://${HOST}:${boxA}`, owner: 'owner-a@example.test' },
-      { address: `https://${HOST}:${boxB}`, owner: 'owner-b@example.test' },
+      { address: `https://box-a.example.test:${boxA}`, owner: 'owner-a@example.test' },
+      { address: `https://box-b.example.test:${boxB}`, owner: 'owner-b@example.test' },
     ];
     const boxTokens = boxes.map(secret);
+    // Cloudflare Access in front of a box: its keys, and the signed name it puts on every request of the signed-in owner.
+    const issuer = `https://access.example.test:${access}`;
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    await listen(
+      createHttps(tls, (_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'walk', alg: 'RS256', use: 'sig' }] }));
+      }),
+      access,
+    );
+    const signedName = (owner: string) => {
+      const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const now = Math.floor(Date.now() / 1000);
+      const body = `${part({ alg: 'RS256', kid: 'walk', typ: 'JWT' })}.${part({ iss: issuer, aud: ['walk-audience'], sub: `sub-${owner}`, email: owner, iat: now, nbf: now - 5, exp: now + 3600 })}`;
+      return `${body}.${signWith('sha256', Buffer.from(body), privateKey).toString('base64url')}`;
+    };
+    const homes = boxes.map((_, index) => join(dir, `box-${index}`));
     const startBox = async (box: Box, index: number) => {
       const [port, front] = [[ccA, boxA], [ccB, boxB]][index];
-      const home = join(dir, `box-${index}`);
-      mkdirSync(home);
-      // WALK_CC_NODE: the Node its installed packages were built for, when that is not this one.
-      await run(`command-center-${index}`, process.env.WALK_CC_NODE ?? process.execPath, ['--import', 'tsx', join(HERE, 'command-center.ts')], {
+      const home = homes[index];
+      mkdirSync(join(home, '.openclaw', 'workspace'), { recursive: true });
+      mkdirSync(join(home, '.openclaw', 'secrets'), { recursive: true });
+      writeFileSync(join(home, '.openclaw', 'workspace', '.workforce-build-state.json'),
+        JSON.stringify({ interviewComplete: true, buildCompletedAt: new Date().toISOString() }));
+      const cc = setting('WALK_CC_DIR');
+      // The whole Command Center, built and started the way a box runs it.
+      await run(`command-center-${index}`, process.execPath, [join(cc, 'node_modules/next/dist/bin/next'), 'start', '-p', String(port), '-H', HOST], {
         port,
-        cwd: setting('WALK_CC_DIR'),
+        cwd: cc,
         env: {
-          WALK_OWNER: box.owner,
+          NODE_ENV: 'production', PORT: String(port), CC_PORT: String(port),
           DATABASE_PATH: join(home, 'mission-control.sqlite'),
-          CC_TEST_FIXTURE_ROOT: home,
-          MC_TENANT_SESSION_SECRET: secret(),
-          MC_API_TOKEN: boxTokens[index],
+          MC_TENANT_SESSION_SECRET: secret(), MC_API_TOKEN: boxTokens[index], WEBHOOK_SECRET: secret(),
+          MC_INSTALLATION_ID: 'walk',
+          MC_TENANT_REGISTRY_JSON: JSON.stringify({
+            [new URL(box.address).hostname]: { tenantId: 'self', companyId: 'default', kind: 'self', installationId: 'walk', issuer, audience: 'walk-audience', subjects: [box.owner] },
+          }),
           CC_PUBLIC_URL: box.address,
           FUNNEL_STUDIO_APP_URL: app,
           NODE_EXTRA_CA_CERTS: ca,
-          HOME: home,
-          ...CAF_ON_THE_BOX,
+          HOME: home, OPENCLAW_WORKSPACE_ROOT: join(home, '.openclaw', 'workspace'),
         },
         wait: 180_000,
       });
-      await listen(createHttps(tls, (req, res) => pass(req, res, port)), front);
+      await listen(createHttps(tls, (req, res) => {
+        if (!req.headers.authorization) req.headers['cf-access-jwt-assertion'] = signedName(box.owner);
+        pass(req, res, port);
+      }), front);
     };
     await Promise.all([startEngine(), startNext(), ...boxes.map(startBox)]);
     await listen(createHttps(tls, (req, res) => pass(req, res, (req.url ?? '').split('?')[0] === '/api/engine' ? engine : next)), front);
@@ -427,22 +452,25 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       // For the steps after a support sign-in that failed: Supabase's own session of a person past both steps.
       supportToken: (await authCall('/walk/two-step-session', { email: 'support@example.test' })).access_token as string,
       // The one command a box runs to move its campaigns in, by the box's own engine (here the same pack's Skill 86).
-      moveIn: async (box: Box) => {
+      onBox: async (box: Box, ...words: string[]) => {
         const index = boxes.indexOf(box);
         const { stdout } = await promisify(execFile)(
-          setting('WALK_PYTHON'),
-          ['-m', 'ufa.campaign.commands.run', 'move', '--client', 'default'],
+          setting('WALK_PYTHON'), words,
           {
             cwd: join(WEB, 'api/_engine/pack/86-ultimate-funnel-ai'),
             env: {
               PATH: process.env.PATH, PYTHONPATH: process.env.PYTHONPATH, PYTHONDONTWRITEBYTECODE: '1', SSL_CERT_FILE: ca,
               HOME: join(dir, `box-${index}`), OPENCLAW_ROOT: join(dir, `box-${index}`, '.openclaw'),
-              MISSION_CONTROL_URL: box.address, MC_API_TOKEN: boxTokens[index],
+              MISSION_CONTROL_URL: `http://${HOST}:${[ccA, ccB][index]}`, MC_API_TOKEN: boxTokens[index],
             } as unknown as NodeJS.ProcessEnv,
           },
         ).catch((error) => ({ stdout: String(error.stdout || error) }));
         return stdout;
       },
+      // What Skill 6 keeps on a box: names with values in its own file.
+      keepOnBox: (box: Box, names: Array<keyof typeof CAF_ON_THE_BOX>) =>
+        writeFileSync(join(homes[boxes.indexOf(box)], '.openclaw/secrets/.env'), names.map((name) => `${name}=${CAF_ON_THE_BOX[name]}\n`).join(''), { mode: 0o600 }),
+      dir,
       // Vercel's clock: the one call it makes every minute.
       runKeeper: () => call(`${app}/api/keeper`, { headers: { authorization: `Bearer ${cronSecret}` } }),
       buildMinutes,
