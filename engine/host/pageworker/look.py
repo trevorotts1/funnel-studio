@@ -65,11 +65,14 @@ def stopped() -> Optional[str]:
     return None
 
 
-def _picture(path: Path) -> dict:
+def _picture(path: Path, first_screen: Optional[Tuple[int, int]] = None) -> dict:
+    """The picture, or its first screen (page width, screen height) alone; a picture may be a whole multiple of the page's width."""
     from PIL import Image
 
     with Image.open(path) as im:
         im = im.convert("RGB")
+        if first_screen:
+            im = im.crop((0, 0, im.width, min(im.height, round(im.width * first_screen[1] / first_screen[0]))))
         im.thumbnail((LONGEST_SIDE, LONGEST_SIDE))
         kept = io.BytesIO()
         im.save(kept, "JPEG", quality=85)
@@ -126,7 +129,10 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
 
     content = [{"type": "text", "text": f"{ASK}\n\n{json.dumps(briefing(packet), ensure_ascii=False)}"}]
     for shown in packet["pictures"]:
-        content += [{"type": "text", "text": f"Picture {shown['role']}:"}, _picture(run_dir / shown["path"])]
+        kind, _, width = shown["role"].partition("-")
+        # The open form stands over the first screen of a page many screens tall: scaled whole, nobody can read it.
+        first = (int(width), rules.SCREENS[int(width)]) if kind == "form" else None
+        content += [{"type": "text", "text": f"Picture {shown['role']}:"}, _picture(run_dir / shown["path"], first)]
 
     def look(number: int) -> None:
         said = _json_answer(lambda: _ask(connection, model, content), "look")
