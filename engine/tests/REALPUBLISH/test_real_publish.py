@@ -151,7 +151,7 @@ class Played(BaseHTTPRequestHandler):
         seo = page["seo"]
         meta = "".join(f'<meta name="{name}" content="{seo.get(name, "")}">' for name in ("description", "keywords", "author"))
         self.say(f'<!doctype html><html lang="{seo.get("language", "")}"><head><meta charset="utf-8"><title>{seo.get("title", "")}</title>{meta}'
-                 f'<link rel="canonical" href="{seo.get("canonical", "")}"></head><body>' + "".join(b["html"] for b in page["blocks"]) + "</body></html>",
+                 f'<link rel="canonical" href="{seo.get("canonical", "")}"><style>{page.get("css", "")}</style></head><body>' + "".join(b["html"] for b in page["blocks"]) + "</body></html>",
                  "text/html; charset=utf-8")
 
     def rows(self, table, query):
