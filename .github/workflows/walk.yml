@@ -97,7 +97,7 @@ jobs:
           echo "WITHOUT THE REPAIR:"; grep -E "^not ok|expected:|actual:|^# (pass|fail)" "$RUNNER_TEMP/without.log"
           git checkout -q HEAD -- $F
           echo "app with=$W without=$O"; npx tsc --noEmit -p . | tail -5
-          npm run test:unit > "$RUNNER_TEMP/all.log" 2>&1; echo "app whole unit set rc=$?"; grep -E "^not ok|^# (pass|fail)" "$RUNNER_TEMP/all.log"
+          mv ../../command-center "$RUNNER_TEMP/cc-aside"; npm run test:unit > "$RUNNER_TEMP/all.log" 2>&1; echo "app whole unit set rc=$?"; grep -E "^not ok|^# (pass|fail)" "$RUNNER_TEMP/all.log"; mv "$RUNNER_TEMP/cc-aside" ../../command-center
           cd ../../command-center
           C="vitest run --config vitest.component.config.ts tests/component/walkthrough-own-pages.test.tsx"
           L="--import tsx --import ./tests/setup/no-real-launchctl.ts --import ./tests/setup/no-owner-telegram.ts --import ./tests/setup/tmp-sandbox.ts --test tests/unit/funnel-studio-caf-link.test.ts"

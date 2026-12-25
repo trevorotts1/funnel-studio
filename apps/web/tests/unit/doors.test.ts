@@ -34,6 +34,7 @@ import {
   SLOW_DOWN_WORDS,
   SlidingWindowRateLimiter,
   SupabaseDoorStore,
+  chatIdForRequest,
   defaultKeeperStatus,
   doorSigningText,
   makeDoorHandler,
@@ -1745,6 +1746,7 @@ function newDatabase(code: string, { stale = false, engineDown = false, seenAfte
       maybeSingle: async () => answer(table === 'companies' ? company : null),
       update: (row: Record<string, unknown>) => (Object.assign(company, row), query),
       upsert: (rows: Array<Record<string, unknown>>) => (stored.push(...rows), query),
+      insert: (row: Record<string, unknown>) => ((query.single = async () => ({ data: row, error: null })), query),
     };
     for (const name of ['select', 'order', 'limit', 'eq', 'range']) query[name] = () => query;
     return query;
