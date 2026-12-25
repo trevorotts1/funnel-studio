@@ -783,11 +783,13 @@ class Engine(unittest.TestCase):
         from ufa.core.contracts import records
         names = ("business_name offer_name offer_description audience offer_transformation pains deliverables funnel_shape logo_colors design_style price "
                  "checkout_url checkout_price page_pictures").split()
+        told = {"deliverables": "a jar; a card; a class; a recording; a plan",  # an engine since 1.0.6 asks for five things and nine pictures
+                "page_pictures": "\n".join(f"https://www.example.com/{number}.jpg A picture" for number in range(9))}
         self.store.put("offer", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",
             record_id=run_id, revision=1, body={
                 "name": "Evening class", "primary_action": "Register", "quality_outcome": "Attended", "terms": None, "restricted_category": None,
-                "confirmed": True, "facts": [{"name": name, "value": "said", "source": "the owner", "state": "confirmed"} for name in names]}))
+                "confirmed": True, "facts": [{"name": name, "value": told.get(name, "said"), "source": "the owner", "state": "confirmed"} for name in names]}))
 
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -236,7 +236,9 @@ test('WALK: one client from start to finish', async (t) => {
   };
 
   // An installed page carries this owner's own answers, and its price stays on the checkout page (Skill 71's rule).
-  const holdsTheOwnersAnswers = (html: string, headline: string) => {
+  // The last two words of a line may be held together by a space that does not break.
+  const holdsTheOwnersAnswers = (stored: string, headline: string) => {
+    const html = stored.replace(/&nbsp;|\u00a0/g, ' ');
     const { business_name, offer_name, checkout_url, page_pictures, price } = stack.ownersAnswers;
     const library = page_pictures.slice(0, page_pictures.indexOf('/media/')).replace('https://', '');
     for (const words of [headline, business_name, offer_name, checkout_url, library]) assert.ok(html.includes(words), `the page does not hold: ${words}`);
