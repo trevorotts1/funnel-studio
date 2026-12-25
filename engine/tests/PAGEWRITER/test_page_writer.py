@@ -212,7 +212,7 @@ class PageWriter(unittest.TestCase):
                 return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
             if len(self.reviews()) == 1 and messages in self.reviews():
                 note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+                return page_author.review(messages, {"promise": {"score": 6, "note": note}})
 
         self.play = play
         said, _ = self.build()
@@ -232,17 +232,40 @@ class PageWriter(unittest.TestCase):
 
         def play(messages):
             if messages in self.reviews():
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+                return page_author.review(messages, {"promise": {"score": 6, "note": note}})
 
         self.play = play
         said, _ = self.build()
-        self.assertTrue(said.startswith("the writing of the page refused"), said)
+        if "review_message" in dir(adapter.skill71):
+            self.assertEqual(said, f"No page was made: its words did not pass our own review. {note} Ask for the page again and the writer starts from these remarks.")
+        else:
+            self.assertTrue(said.startswith("the writing of the page refused"), said)
         self.assertEqual(len(self.reviews()), 2, "one return, as before")
         self.play = lambda messages: None
         said, _ = self.build()
         self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
         self.assertEqual(len(self.reviews()), 1, "the new words have a review of their own")
         self.assertIn("promise scored 6", self.wanted_with("What is wrong with the files now")[0])
+
+    def test_a_step_that_stands_only_in_the_manuscript_goes_back_before_any_review(self):
+        if "told_apart" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not compare the three files yet")
+        self.answers()
+        right = page_author.WRITERS[FILES[0]]
+        extra = lambda brief: right(brief).replace("\n## Section 12", f"\n{len(page_author.STEPS) + 1}. Print the plan.\n\n## Section 12")  # noqa: E731
+        self.enterContext(mock.patch.dict(page_author.WRITERS, {FILES[0]: extra}))
+
+        def play(messages):
+            if "What is wrong with the files now" in messages[-1]["content"]:
+                page_author.WRITERS[FILES[0]] = right
+                return json.dumps({"files": {FILES[0]: right(messages[-1]["content"])}})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        repairs = self.wanted_with("What is wrong with the files now")
+        self.assertEqual((len(repairs), len(self.reviews())), (1, 1), "the desk found it, so the review's one return is still there")
+        self.assertIn("section 11, says 'Print the plan.', and copy/public-copy.md does not", repairs[0])
 
     def test_a_building_note_and_a_broken_scrap_go_back_to_the_writer_and_the_reviewer_reads_every_short_text(self):
         """Both lines stood under the buttons of real pages, past the review and past the look."""
@@ -285,7 +308,25 @@ class PageWriter(unittest.TestCase):
         said, wanted = self.build()
         self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
         self.assertEqual((wanted, len(self.reviews())), (FILES, 2), "the reviewer is asked once more, the writer is not")
-        self.assertIn("One of its criteria is named finished_words.", self.reviews()[0][-1]["content"])
+        self.assertRegex(self.reviews()[0][-1]["content"], r"(One of its criteria is|Its criteria are) named .*finished_words\.$")
+
+    def test_a_criterion_left_out_is_asked_for_once_and_a_low_mark_stands(self):
+        """The three points that ended one try of a real page were not asked for in the next."""
+        if "def criteria" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not name the criteria yet")
+        self.answers()
+        note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
+
+        def play(messages):
+            if messages in self.reviews() and len(self.reviews()) == 1:
+                return json.dumps({"criteria": {"opening_promise": {"score": 6, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertIn("These criteria have no score yet: felt_recognition, ", self.reviews()[1][-1]["content"])
+        self.assertIn("opening_promise scored 6", self.wanted_with("What is wrong with the files now")[0], "the second answer gave it a 9")
+        self.assertEqual(len(self.reviews()), 3, "the one return, and the review of the new words")
 
     def test_a_review_with_a_longer_name_for_the_short_texts_did_score_them(self):
         if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
@@ -295,7 +336,9 @@ class PageWriter(unittest.TestCase):
         def play(messages):
             if messages in self.reviews():
                 note = "Every line under a button and every headline is a finished sentence for a visitor."
-                return json.dumps({"criteria": {"Finished Words (the short texts)": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+                scores = json.loads(page_author.review(messages, {"Finished Words (the short texts)": {"score": 9, "note": note}}))
+                del scores["criteria"]["finished_words"]
+                return json.dumps(scores)
 
         self.play = play
         said, _ = self.build()

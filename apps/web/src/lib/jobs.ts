@@ -69,6 +69,7 @@ export type JobListQuery = {
   states?: JobStatus[];
   kind?: JobKind;
   run_id?: string;
+  chat_id?: string;
 };
 
 export type DailyUsageRow = {
@@ -869,6 +870,7 @@ export class InMemoryJobStore implements JobStore {
       if (query.company_id !== undefined && row.company_id !== query.company_id) continue;
       if (query.kind !== undefined && row.kind !== query.kind) continue;
       if (query.run_id !== undefined && row.run_id !== query.run_id) continue;
+      if (query.chat_id !== undefined && row.chat_id !== query.chat_id) continue;
       if (query.states && !query.states.includes(row.state)) continue;
       found.push({ seq: this.seqOf.get(row.job_id) ?? 0, job: cloneJob(row) });
     }
@@ -1147,6 +1149,7 @@ export class SupabaseJobStore implements JobStore {
     if (query.company_id !== undefined) request = request.eq('company_id', query.company_id);
     if (query.kind !== undefined) request = request.eq('kind', query.kind);
     if (query.run_id !== undefined) request = request.eq('run_id', query.run_id);
+    if (query.chat_id !== undefined) request = request.eq('chat_id', query.chat_id);
     if (query.states) request = request.in('state', query.states);
     const { data, error } = await request.order('sort_seq', { ascending: true });
     if (error) throw new Error(`could not list jobs: ${error.message}`);

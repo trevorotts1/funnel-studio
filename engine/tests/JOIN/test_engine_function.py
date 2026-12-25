@@ -643,7 +643,7 @@ class Engine(unittest.TestCase):
         for part in ("fetch_pack.py", "pin.json"):
             shutil.copy(REPO / "engine" / part, cls.root / "engine" / part)
         subprocess.run(["node", "scripts/prepare-engine.mjs"], cwd=web, check=True, env={**os.environ, "UFA_PACK_SOURCE": ARCHIVE})
-        assert [p.name for p in (web / "api/_engine/pack").iterdir()] == ["86-ultimate-funnel-ai"]
+        assert sorted(p.name for p in (web / "api/_engine/pack").iterdir()) == ["44-convert-and-flow-operator", "86-ultimate-funnel-ai"]
 
         cls.enterClassContext(mock.patch.dict(os.environ, {"UFA_ENGINE_SECRET": SECRET, "UFA_WORKER_DB_URL": DSN}))
         cls.enterClassContext(mock.patch.object(sys, "path", list(sys.path)))
@@ -821,6 +821,50 @@ class Engine(unittest.TestCase):
         done, answer = self.sandbox(run_id, jobs[0][5]["command"])  # this pack has no Skill 71, and the engine says so in its own Result
         self.assertEqual((done.returncode, answer["action"], answer["failure_code"]), (4, "page.check", "missing_prerequisite"), done.stderr)
 
+    def test_a_list_of_the_account_is_read_inside_the_turn_and_waits_behind_no_build(self):
+        """The real Skill 44 out of the pack; only the web is a stand-in: Convert & Flow's one answer."""
+        self.start()
+        key = "stand-in-account-key-0123456789"
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "sitecustomize.py").write_text(
+                "try:\n    import requests\nexcept ImportError:\n    requests = None\n"
+                "def send(self, request, **_):\n"
+                "    answer = requests.Response()\n"
+                f"    good = request.headers.get('Authorization') == 'Bearer {key}' and request.method == 'GET' and '/forms/' in request.url\n"
+                "    answer.status_code, answer.url, answer.request = 200 if good else 401, request.url, request\n"
+                "    answer._content = b'{\"forms\": [{\"id\": \"form-64\", \"name\": \"Form 64\"}], \"total\": 1}' if good else b'{\"message\": \"wrong key\"}'\n"
+                "    return answer\n"
+                "if requests:\n    requests.Session.send = send\n", encoding="utf-8")
+            account = {"GOHIGHLEVEL_API_KEY": key, "GOHIGHLEVEL_LOCATION_ID": "location-a"}
+            forms = ("records__read", {"what": "forms", "filter": {}})
+            with mock.patch.object(sys, "path", [folder, *sys.path]):
+                StandInModel.script[:] = [forms, "You have one form, Form 64."]
+                outcome = self.turn("turn-2", "which forms do I have?", account=account)[1]
+                self.assertEqual((outcome["state"], outcome["final_text"], self.heavy_jobs()), ("done", "You have one form, Form 64.", []), outcome)
+                brought = json.loads(StandInModel.asked[-1]["messages"][-1]["content"])
+                self.assertEqual((brought["state"], brought["details"]["rows"]), ("done", [{"id": "form-64", "name": "Form 64"}]), brought)
+                self.assertNotIn(key, json.dumps(StandInModel.asked))
+                self.assertNotIn(key, str(self.sql("SELECT command_text, result_text FROM ufa.commands WHERE client_id = %s", self.company)))
+
+                # A key the account refuses is said at once: a cloud computer would hear the same.
+                StandInModel.script[:] = [forms, "The key is refused."]
+                self.turn("turn-3", "again", account={**account, "GOHIGHLEVEL_API_KEY": "another-stand-in-key-0123456789"})
+                brought = json.loads(StandInModel.asked[-1]["messages"][-1]["content"])
+                self.assertEqual((brought["state"], self.heavy_jobs()), ("failed", []), brought)
+                self.assertIn("401", brought["message"])
+
+                # One workflow needs the sign-in, which no turn is given.
+                StandInModel.script[:] = [("records__read", {"what": "workflow", "filter": {"workflow_id": "w-1"}})]
+                self.assertTrue(self.turn("turn-4", "show me that workflow", account=account)[1]["long_job_id"])
+
+                # Where Skill 44 cannot run, the read is a job of its own as it was.
+                with mock.patch.dict(os.environ, {"PATH": folder}):
+                    StandInModel.script[:] = [forms]
+                    self.assertTrue(self.turn("turn-5", "my forms", account=account)[1]["long_job_id"])
+            StandInModel.script[:] = [forms]
+            self.assertTrue(self.turn("turn-6", "my forms")[1]["long_job_id"])
+        self.assertEqual(len(self.heavy_jobs()), 3)
+
     def test_a_yes_the_owner_gave_is_carried_out_in_the_sandbox(self):
         run_id = self.start()
         page = self.approved_page(run_id)
@@ -861,15 +905,23 @@ class Engine(unittest.TestCase):
 
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return {"kind": "plan_build", "action": "page.build", "object": {"kind": "campaign", "id": run_id}, "plan": "One page for solo owners.",
+        version = {"page.build_version_b": "B"}.get(changes.get("action"), "A")
+        thing = {"kind": "campaign", "id": run_id} if changes.get("action") == "pages.plan" else {"kind": "page", "id": f"{run_id}:solo:{version}"}
+        return {"kind": "plan_build", "action": "page.build", "object": thing, "plan": "One page for solo owners.",
                 "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "Nothing is live yet.", **changes}
+
+    def publish_detail(self, run_id):
+        version = {"version": "A", "version_name": "Version A", "look": "passed", "look_lines": [], "narrow_picture_ref": None,
+                   "wide_picture_ref": None, "measured_checks": []}
+        return {"pages": [{"page_id": f"{run_id}:solo", "page_name": "Solo", "address": "https://www.example.com/solo", "split": None, "versions": [version]}]}
 
     def page_yes(self, run_id, approval_id, status="approved", **changes):
         """One stored approval of this company, as the app keeps it."""
-        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in) "
-                 "VALUES (%s, %s, 'location-a', %s, %s::jsonb, %s, %s::jsonb, CASE WHEN %s THEN now() END, %s)",
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
+                 "VALUES (%s, %s, 'location-a', %s, %s::jsonb, %s, %s::jsonb, CASE WHEN %s THEN now() END, %s, %s::jsonb)",
                  self.company, approval_id, run_id, json.dumps(self.page_plan(run_id, **changes)), status,
-                 *((json.dumps({"kind": "owner", "id": "owner-1"}), True, "app") if status != "pending" else (None, False, None)))
+                 *((json.dumps({"kind": "owner", "id": "owner-1"}), True, "app") if status != "pending" else (None, False, None)),
+                 json.dumps(self.publish_detail(run_id)) if changes.get("kind") == "publish" else None)
 
     def owner_says_yes(self, approval_id):
         """What the app writes on a yes: the approval, and decidedTurnState() of apps/web/src/lib/approvals.ts. Gives what is left for the agent."""
@@ -974,14 +1026,14 @@ class Engine(unittest.TestCase):
         outcome = self.turn("turn-3", "make me a page", model_connections=[{**connection, "model": "deepseek-flash"}])[1]
         self.assertEqual(outcome["waiting_on"], "approval", outcome)
 
-    def test_a_build_whose_job_failed_or_was_stopped_used_no_yes_and_is_built_when_asked_again(self):
+    def test_a_build_whose_job_failed_used_no_yes_and_is_built_when_asked_again_and_a_stopped_one_is_not(self):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
         inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
         self.page_yes(run_id, "apr_yes")
         made = []
-        for number, ended in enumerate(("failed", "stopped", None)):
+        for number, ended in enumerate(("failed", "failed", None)):
             StandInModel.script[:] = [("page__build", inputs)]
             made.append(self.turn(f"turn-again-{number}", "build it")[1]["long_job_id"])
             self.assertEqual([job[0] for job in self.heavy_jobs()], made)
@@ -994,6 +1046,74 @@ class Engine(unittest.TestCase):
         StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again."]
         self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+
+        # A failed build may be tried again for the page on the card, never for another one.
+        self.sql("UPDATE public.jobs SET state = 'failed' WHERE company_id = %s AND id = %s", self.company, made[-1])
+        StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again."]
+        self.assertEqual(self.turn("turn-other-2", "try again")[1]["final_text"], "I need your yes again.")
+        self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, made[-1])
+        StandInModel.script[:] = [("page__build", inputs), "I need your yes again."]
+        self.assertEqual(self.turn("turn-stopped", "try again")[1]["final_text"], "I need your yes again.")
+        self.assertIn("there is no unused yes", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+
+    def test_after_the_owners_stop_every_action_needs_a_new_yes(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        page = self.approved_page(run_id)
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        live = ("page__publish", {"page_key": "solo", "version": "A", "revision": 1, "page_id": "page-1"})
+        count = itertools.count()
+
+        def agent_sends(*command):
+            StandInModel.script[:] = [command, "I need your yes."]
+            self.turn(f"turn-{next(count)}", "go on")
+            return len(self.heavy_jobs())
+
+        def yes(name, **changes):
+            self.page_yes(run_id, name, **changes)
+            self.sql("UPDATE public.approvals SET decided_at = now() - interval '1 minute' WHERE company_id = %s AND approval_id = %s", self.company, name)
+
+        publish = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": page, "revision": 1}}
+        yes("apr_build")
+        yes("apr_live", **publish)
+        StandInModel.script[:] = [("campaign__stop", {"run_id": run_id}), "Stopped."]
+        self.turn("turn-stop", "stop it")
+        self.assertEqual(agent_sends("page__build", inputs), 0)
+        self.assertIn("no longer after a Stop", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual(agent_sends(*live), 0)
+        for name in ("apr_build", "apr_live"):  # the app's own job for that yes carries it out no more either
+            act = self.engine_command(run_id, "approval.act", {"approval_id": name}, run_id, f"act-{name}", kind="campaign")
+            self.assertNotEqual(self.ask(act)["state"], "running")
+        self.assertEqual(self.heavy_jobs(), [])
+
+        # The control: the same two commands with a yes from after the stop.
+        self.sql("UPDATE public.approvals SET decided_at = now() + interval '1 minute' WHERE company_id = %s", self.company)
+        self.assertEqual(agent_sends("page__build", inputs), 1)
+        self.assertEqual(agent_sends(*live), 2)
+
+    def test_the_apps_stop_counts_from_its_press_before_the_engine_has_carried_it_out(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.page_yes(run_id, "apr_build")
+        self.sql("INSERT INTO public.jobs (company_id, kind, request_key, chat_id, run_id, created_at) VALUES (%s, 'light', 'stop_job-1', %s, %s, "
+                 "now() + interval '2 seconds')", self.company, self.chat, run_id)
+        StandInModel.script[:] = [("page__build", {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}), "I need your yes."]
+        self.assertEqual(self.turn("turn-again", "go on")[1]["final_text"], "I need your yes.")
+        self.assertEqual(self.heavy_jobs(), [])
+
+    def test_a_card_for_one_page_names_it_or_is_not_shown(self):
+        run_id = self.start()
+        self.offer_answered(run_id)
+        named = self.page_plan(run_id)
+        for wrong in ({"kind": "campaign", "id": run_id}, {"kind": "page", "id": "solo"}, {"kind": "page", "id": f"{run_id}:solo:B"}):
+            StandInModel.script[:] = [("approval__ask", {"request": {**named, "object": wrong}}), "Not asked."]
+            self.assertEqual(self.turn(f"turn-{wrong['kind']}-{wrong['id'][-1]}")[1]["final_text"], "Not asked.", wrong)
+            self.assertIn(f"kind page and id {run_id}:<page_key>:A", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        StandInModel.script[:] = [("approval__ask", {"request": named})]
+        self.assertEqual(self.turn("turn-named")[1]["waiting_on"], "approval")
 
     def test_a_check_asked_in_place_of_the_build_the_owner_said_yes_to_is_answered_with_the_build(self):
         from ufa.core.contracts import tables
@@ -1120,7 +1240,7 @@ class Engine(unittest.TestCase):
         self.assertEqual(agent_sends(idea="B4")[0]["final_text"], "I need your yes.")
         self.assertEqual([one[0] for one in self.heavy_jobs()], [built], "the yes is used")
 
-    def test_a_stopped_version_b_used_no_yes_and_is_built_when_asked_again(self):
+    def test_a_failed_version_b_used_no_yes_and_is_built_when_asked_again(self):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.save_page(run_id)
@@ -1132,7 +1252,7 @@ class Engine(unittest.TestCase):
             StandInModel.script[:] = [("page__build_version_b", inputs)]
             made.append(self.turn(f"turn-b-{number}", "build version B")[1]["long_job_id"])
             self.assertEqual([one[0] for one in self.heavy_jobs()], made)
-            self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, made[-1])
+            self.sql("UPDATE public.jobs SET state = 'failed' WHERE company_id = %s AND id = %s", self.company, made[-1])
 
     def test_a_publish_that_did_not_carry_out_its_yes_is_queued_again_when_the_agent_sends_it_again(self):
         run_id = self.start()
@@ -1155,12 +1275,15 @@ class Engine(unittest.TestCase):
         for state in ("queued", "running"):  # still at work: the same job
             job_is(state)
             self.assertEqual(len(agent_sends()), 1, state)
-        for made, over in enumerate(("done", "failed", "stopped"), 2):  # over, and the page was not live yet
+        for made, over in enumerate(("done", "failed"), 2):  # over, and the page was not live yet
             job_is(over)
             jobs = agent_sends()
             self.assertEqual(len(jobs), made, over)
             argv = jobs[-1][1]["command"]
             self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.publish", approval_id))
+
+        job_is("stopped")  # the owner stopped it: this yes starts it no more
+        self.assertEqual(len(agent_sends()), len(jobs))
 
         # The sandbox's own command carried the yes out: it is used, whatever the agent sends.
         job_is("done")
@@ -1320,12 +1443,9 @@ class Engine(unittest.TestCase):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         request = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": f"{run_id}:solo:A", "revision": 1},
                    "plan": "Put the page live.", "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
-        version = {"version": "A", "version_name": "Version A", "look": "passed", "look_lines": [], "narrow_picture_ref": None,
-                   "wide_picture_ref": None, "measured_checks": []}
-        detail = {"pages": [{"page_id": f"{run_id}:solo", "page_name": "Solo", "address": "https://www.example.com/solo", "split": None, "versions": [version]}]}
         self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
                  "VALUES (%s, 'apr_page_yes', 'location-a', %s, %s::jsonb, 'approved', %s::jsonb, now(), 'app', %s::jsonb)",
-                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}), json.dumps(detail))
+                 self.company, run_id, json.dumps(request), json.dumps({"kind": "owner", "id": "owner-1"}), json.dumps(self.publish_detail(run_id)))
         gate = self.command.make_dispatcher(company_id=self.company).engine.authority.approvals
 
         def ran(action, state, key):

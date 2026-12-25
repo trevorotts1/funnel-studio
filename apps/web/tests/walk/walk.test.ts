@@ -59,7 +59,7 @@ const WORK: Record<string, () => { name: string; arguments: Record<string, unkno
     name: 'approval.ask',
     arguments: {
       request: {
-        kind: 'plan_build', action: 'page.build_version_b', object: { kind: 'campaign', id: campaign.run }, plan: B_PLAN,
+        kind: 'plan_build', action: 'page.build_version_b', object: { kind: 'page', id: `${campaign.run}:solo:B` }, plan: B_PLAN,
         audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'Version A stays as it is.',
       },
     },
@@ -101,7 +101,7 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
       name: tool('approval.ask'),
       arguments: {
         request: {
-          kind: 'plan_build', action: 'page.build', object: { kind: 'campaign', id: '' }, plan: PLAN_LINE,
+          kind: 'plan_build', action: 'page.build', object: { kind: 'page', id: '' }, plan: PLAN_LINE,
           audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'Nothing is live yet.',
         },
       },
@@ -111,7 +111,7 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
   if (asked.includes(PLAN_ASK)) {
     if (results.length === 0) return { tool: { name: tool('campaign.start'), arguments: { goal: PLAN_ASK } } };
     if (results.length > 1) return { text: last.includes('"questions"') ? ASKED_BACK : 'There is nothing to ask.' };
-    askForTheYes.tool.arguments.request.object.id = /"run_id":"([^"]+)"/.exec(last)?.[1] ?? 'run';
+    askForTheYes.tool.arguments.request.object.id = `${/"run_id":"([^"]+)"/.exec(last)?.[1] ?? 'run'}:solo:A`;
     return askForTheYes;
   }
   // The owner's answers, each part kept after a yes to its exact words; then the yes to the plan; then the page.
@@ -133,7 +133,7 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
     return { tool: { name: tool('offer.answer'), arguments: { answers } } };
   }
   if (saved === ownersAnswers.length) {
-    askForTheYes.tool.arguments.request.object.id = campaign.run;
+    askForTheYes.tool.arguments.request.object.id = `${campaign.run}:solo:A`;
     return askForTheYes;
   }
   return { text: 'There is nothing to build.' };
@@ -439,15 +439,14 @@ test('WALK: one client from start to finish', async (t) => {
       await shows(a, PLAN_LINE);
       const card = a.frame.locator('[data-approval-status="pending"]').first();
       const words = await card.innerText();
-      for (const line of ['Go ahead with this plan', 'Build one landing page', 'This campaign', 'Eastern']) assert.ok(words.includes(line), `${line}: ${words}`);
+      for (const line of ['Go ahead with this plan', 'Build one landing page', 'Page solo, version A', 'Eastern']) assert.ok(words.includes(line), `${line}: ${words}`);
       assert.doesNotMatch(words, /plan_build|page\.build|UTC|\brun[-_]/, words);
-      assert.match((await card.locator('[data-approval-record]').textContent()) ?? '', /plan_build, page\.build, campaign \S+/);
+      assert.match((await card.locator('[data-approval-record]').textContent()) ?? '', /plan_build, page\.build, page \S+:solo:A/);
       assert.doesNotMatch(await visibleText(a), /yes to \w+\.\w+/);
       assert.deepEqual(heavyJobs(a), [], 'nothing is built before the yes');
     });
 
     await step('the owner says yes in the app and the agent goes on', `JOINS1, ${ACCOUNT}, ${CALLS}`, async () => {
-      await shows(a, 'Approve', 10_000);
       await a.frame.getByRole('button', { name: 'Approve', exact: true }).first().click({ timeout: 10_000 });
       const [decided] = await until('the stored yes', 30_000, async () => {
         const rows = stack.rows(`select status, decided_in from public.approvals where company_id = '${a.company}' and status <> 'pending'
