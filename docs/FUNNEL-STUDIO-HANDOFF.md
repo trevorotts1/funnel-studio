@@ -98,7 +98,10 @@ the box's engine makes one move file with a digest, Command Center
 on the box's engine reads them, never writes them and starts no new campaign.
 Nothing on the box is deleted. A box with no campaign needs the command too.
 `/admin` shows "Campaigns not moved yet" and refuses to turn the app on until it
-is done. If the command stops half way, run it again. Only campaign records
+is done. The owner can send the Convert & Flow sign-in from Command Center's
+Settings as soon as the box is paired, before the app is on. Each moved campaign
+gets one chat in the app, which opens it.
+If the command stops half way, run it again. Only campaign records
 move: when the box also holds pages or quizzes the command says so and stops,
 unless `--campaigns-only` is added.
 Supabase is then the one authority for that company's campaigns; the box's

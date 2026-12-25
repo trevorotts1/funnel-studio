@@ -1485,3 +1485,32 @@ test('a box with the account id and key alone is linked, and a job is handed tho
   await h.store.storeValues(COMPANY_A, { location_id: 'another-account', private_token: PLANTED_PRIVATE });
   assert.equal(CAF_SKILL6_ENV_NAMES.caf_signin_token in (await h.service.handOverForJob({ job_id: JOB_A, company_id: COMPANY_A })), false);
 });
+
+test('the owner sends the sign-in before support turns the app on; the rest stays off, and an unpaired box is refused', async () => {
+  const h = makeHarness();
+  h.verifier.register('token_off_a', { company_id: COMPANY_A, owner_id: OWNER_A, role: 'owner', expires_at: iso(T0 + 3_600_000), app_on: false });
+  const send = () =>
+    call(h.handlers.POST, {
+      method: 'POST',
+      token: 'token_off_a',
+      body: {
+        action: 'link_from_box',
+        owner_approved: true,
+        request: signRequest(
+          boxRequest({ box_id: 'box_a', company_id: COMPANY_A, values: { location_id: PLANTED_LOCATION, private_token: PLANTED_PRIVATE } }),
+          h.keyA.privateKey,
+        ),
+      },
+    });
+  const sent = await send();
+  assert.equal(sent.res.status, 201, sent.text);
+  assert.equal(sent.json?.link.state, 'linked');
+  assert.equal((await call(h.handlers.GET, { token: 'token_off_a' })).res.status, 404);
+  assert.equal((await call(h.windowHandlers.POST, { method: 'POST', token: 'token_off_a', body: { action: 'start' } })).res.status, 404);
+  // Freezing a company switches it off and unpairs its boxes.
+  const box = (await h.boxes.getPairedBox('box_a'))!;
+  h.boxes.getPairedBox = async () => ({ ...box, revoked_at: iso(T0) });
+  const frozen = await send();
+  assert.equal(frozen.res.status, 403, frozen.text);
+  assert.equal(frozen.json?.refusal, 'link_box_not_paired');
+});
