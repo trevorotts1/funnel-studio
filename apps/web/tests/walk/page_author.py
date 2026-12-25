@@ -248,7 +248,7 @@ def answer(messages, pack):
     system, asked = str(messages[0]["content"]), str(content)
     if system.startswith("You are the independent reviewer for Skill 71."):
         note = "Read against the brief: the promise, the reader and the limits hold in the words on disk."
-        return json.dumps({"criteria": {name: {"score": 9, "note": note} for name in ("clarity", "truth to the owner's answers", "voice")},
+        return json.dumps({"criteria": {name: {"score": 9, "note": note} for name in ("clarity", "truth to the owner's answers", "voice", "finished_words")},
                            "verdict": "pass", "defects": ""})
     if not system.startswith("You are the page worker for Skill 71."):
         return None

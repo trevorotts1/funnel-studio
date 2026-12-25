@@ -48,6 +48,7 @@ SESSION_PREFIX = "SESSION:"
 MAX_PROMPT_FILE_CHARS = 60_000
 MAX_PROMPT_TOTAL_CHARS = 180_000
 DESK_PROMPT_CHARS = 320_000  # Skill 71's long-form guide is 194,000 characters and governs the copy whole
+SHORT_TEXTS = "finished_words"  # the criterion the engine's desk asks a copy review for by this name (desk.py finished)
 LOWEST_SCORE = 8  # Skill 71's stage contract, for the copy
 MAX_REPAIRS = 3  # the copy guides' own limit
 SESSION_SECONDS = 880  # Skill 71's runner ends a writer after 900 seconds
@@ -664,11 +665,13 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
         "{\"score\": <0-10>, \"note\": \"<at least 40 characters of evidence>\"}}, "
         "\"verdict\": \"pass\"|\"fail\", \"defects\": \"<named defects on a fail>\"}."
     )
+    short_texts = SHORT_TEXTS in brief["text"]  # an engine from before this rule does not ask for it
     user = (
         f"Objective: {brief['objective'] or brief['path'].name}\n\n"
         f"## Brief\n\n{brief['text']}\n\n"
         f"## Files the brief names\n\n{material or '(none)'}\n\n"
         "Score what is on disk and return the JSON object now."
+        + (f" One of its criteria is named {SHORT_TEXTS}." if short_texts else "")
     )
     scores = _json_answer(lambda: _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
                                             max_tokens, timeout), "review")
@@ -686,6 +689,8 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
         if not isinstance(note, str) or len(note.strip()) < 40:
             raise ItemFailed(f"review criterion {name!r} has no evidence note of 40 characters or more")
         clean[name.strip()] = {"score": score, "note": note.strip()}
+    if short_texts and SHORT_TEXTS not in {re.sub(r"[\W_]+", "_", name.lower()) for name in clean}:
+        raise ItemFailed(f"the review did not score {SHORT_TEXTS}, so nobody judged the page's short texts")
     verdict = scores.get("verdict")
     if verdict not in ("pass", "fail"):
         raise ItemFailed("the review verdict must be pass or fail")

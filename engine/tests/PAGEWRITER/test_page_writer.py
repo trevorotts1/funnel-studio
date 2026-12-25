@@ -201,7 +201,7 @@ class PageWriter(unittest.TestCase):
                 return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
             if len(self.reviews()) == 1 and messages in self.reviews():
                 note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}}, "verdict": "pass", "defects": ""})
+                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
 
         self.play = play
         said, _ = self.build()
@@ -237,6 +237,23 @@ class PageWriter(unittest.TestCase):
         read = self.reviews()[0][-1]["content"]
         for words in ("- section 1, line under the button: One evening. One price.", "- section 6, headline: Who this class is for", "criterion named finished_words"):
             self.assertIn(words, read)
+
+    def test_a_review_that_did_not_score_the_short_texts_is_asked_for_again(self):
+        """Without it nobody sees that the lines under the buttons were not judged."""
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not ask for this criterion yet")
+        self.answers()
+
+        def play(messages):
+            if messages in self.reviews() and len(self.reviews()) == 1:
+                note = "Read against the brief: the promise, the reader and the limits hold in the words on disk."
+                return json.dumps({"criteria": {"clarity": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, wanted = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertEqual((wanted, len(self.reviews())), (FILES, 2), "the reviewer is asked once more, the writer is not")
+        self.assertIn("One of its criteria is named finished_words.", self.reviews()[0][-1]["content"])
 
     def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
         """The copy check asked a real writer for a button to a form, the page's builder refused that one, and the build ended."""
