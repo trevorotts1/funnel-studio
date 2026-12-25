@@ -1,0 +1,68 @@
+name: Trial Checks
+
+# Runs on every pull request into main and on main itself. Pushing a feature
+# branch does not start it. One job runs the app's unit tests, the pipeline
+# tests, the engine's Python tests, the production build and the phase's one
+# browser test (F65, F93). No live service, key or container is used: the
+# browser test uses stand-in data and the throwaway Supabase inside the check.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [OPUS-PAGE-TEST-REPAIRS-3-RUN5]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks (unit, engine, build and browser look)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UFA_ENVIRONMENT: checks
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install web packages
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Run the web unit tests
+        working-directory: apps/web
+        run: npm run test:unit
+
+      - name: Install Python test tools
+        run: python3 -m pip install --disable-pip-version-check pytest pyyaml pillow==11.3.0
+
+      - name: Install engine requirements when present
+        run: |
+          if [ -f engine/requirements.txt ]; then
+            python3 -m pip install --disable-pip-version-check -r engine/requirements.txt
+          fi
+
+      - name: Run the pipeline and engine Python tests
+        run: python3 -m pytest -q -rs supabase/config engine/tests
+
+      - name: Production build
+        working-directory: apps/web
+        run: npm run build
+
+      - name: Install the browser for the one browser test
+        working-directory: apps/web
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+
+      - name: Run the phase's one browser test
+        working-directory: apps/web
+        run: node node_modules/@playwright/test/cli.js test -c playwright.config.ts

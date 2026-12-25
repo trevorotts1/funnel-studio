@@ -1,0 +1,107 @@
+name: Trial linking
+
+# Trial run only, never merged: the 25 minute build, the whole walk and every engine test, with the joined engine and with the pinned one.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [OPUS-PAGE-TEST-REPAIRS-3-RUN5]
+
+permissions:
+  contents: read
+
+jobs:
+  linking:
+    name: Linking on the real screens (build minutes ${{ matrix.minutes }}, onboarding ${{ matrix.onboarding }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        minutes: [0]
+        onboarding: [e1b9a266834b245e807dccfd0c0de77a1b354f0d]
+    env:
+      CI: 'true'
+      POSTGREST_SHA256: b71a3d14938c9539d04080d14ecfb21bf2ee010feb8f20261abd38eabcaf2fac
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Command Center half of the pairing and the frame is on this branch until it is released to main there.
+      - uses: actions/checkout@v4
+        with:
+          repository: trevorotts1/blackceo-command-center
+          ref: 45a8c7b12e23a65a0dd2790ed226985ee8de879e
+          path: command-center
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            apps/web/package-lock.json
+            command-center/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install packages
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check -r engine/requirements.txt
+          # What engine/image/Dockerfile puts into a build computer, at its own versions.
+          python3 -m pip install --disable-pip-version-check playwright==1.64.0 pillow==11.3.0 jsonschema==4.23.0 'click>=8.0.0' 'requests>=2.28.0'
+          python3 -m playwright install --with-deps chromium
+          echo "UFA_HEADLESS_SHELL=$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -n 1)" >> "$GITHUB_ENV"
+          curl -fsSL https://registry.npmjs.org/agent-browser/-/agent-browser-0.27.0.tgz -o "$RUNNER_TEMP/agent-browser.tgz"
+          echo "62ef3bc80c75fc68cd70a45ec4ce981a67a4a95737580b67e8a4709afc28d875  $RUNNER_TEMP/agent-browser.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/agent-browser.tgz" -C "$RUNNER_TEMP" package/bin/agent-browser-linux-x64
+          echo "UFA_AGENT_BROWSER=$RUNNER_TEMP/package/bin/agent-browser-linux-x64" >> "$GITHUB_ENV"
+          chmod +x "$RUNNER_TEMP/package/bin/agent-browser-linux-x64"
+          echo '127.0.0.1 box-a.example.test box-b.example.test access.example.test studio.example.test data.example.test database.example.test model.example.test' | sudo tee -a /etc/hosts
+          (cd apps/web && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
+          (cd command-center && npm ci --no-audit --no-fund && npm run build > build.log 2>&1 || { tail -60 build.log; exit 1; })
+          git fetch -q --depth 1 origin OPUS-MOVE-BUTTON-RUN && git checkout FETCH_HEAD -- apps/web/tests/walk/stack.ts apps/web/tests/walk/linking.test.ts && git rm -q apps/web/tests/walk/walk.test.ts && sed -i "s/^      await entry.click();/      await page.waitForTimeout(1500); await page.keyboard.press(\"Escape\"); await entry.click();/" apps/web/tests/walk/linking.test.ts && grep -n Escape apps/web/tests/walk/linking.test.ts
+
+      - name: PostgreSQL and Supabase's data service
+        run: |
+          set -euo pipefail
+          if ! ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
+          echo "WALK_PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" >> "$GITHUB_ENV"
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz -o "$RUNNER_TEMP/postgrest.tar.xz"
+          echo "$POSTGREST_SHA256  $RUNNER_TEMP/postgrest.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/postgrest.tar.xz" -C "$RUNNER_TEMP"
+          echo "WALK_POSTGREST=$RUNNER_TEMP/postgrest" >> "$GITHUB_ENV"
+          echo "WALK_PYTHON=$(command -v python3)" >> "$GITHUB_ENV"
+          echo "WALK_CC_DIR=$GITHUB_WORKSPACE/command-center" >> "$GITHUB_ENV"
+
+      - name: Build the pinned pack from the pinned onboarding commit
+        run: |
+          set -euo pipefail
+          PIN_COMMIT="${{ matrix.onboarding }}"
+          curl -fsSL "https://github.com/trevorotts1/openclaw-onboarding/archive/${PIN_COMMIT}.tar.gz" -o "$RUNNER_TEMP/onboarding-src.tar.gz"
+          mkdir -p "$RUNNER_TEMP/onboarding-src"
+          tar -xzf "$RUNNER_TEMP/onboarding-src.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/onboarding-src"
+          python3 -I "$RUNNER_TEMP/onboarding-src/86-ultimate-funnel-ai/scripts/build_pack.py" \
+            --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
+          PACK="$(ls "$RUNNER_TEMP"/pack-dist/*.tar.gz)"
+          PACK="$PACK" PIN_COMMIT="$PIN_COMMIT" python3 -I - <<'PY'
+          import hashlib, json, os
+          pack = os.environ["PACK"]
+          pin = {"version": pack.rsplit("-", 1)[1][:-len(".tar.gz")], "commit": os.environ["PIN_COMMIT"], "sha256": hashlib.sha256(open(pack, "rb").read()).hexdigest()}
+          json.dump(pin, open("engine/pin.json", "w"), indent=2)
+          print("PIN", pin)
+          PY
+          echo "WALK_PACK=$PACK" >> "$GITHUB_ENV"
+
+      - name: Walk one client through the app
+        working-directory: apps/web
+        env:
+          WALK_LOGS: '1'
+          WALK_SHOTS: ${{ runner.temp }}/shots
+          WALK_BUILD_MINUTES: ${{ matrix.minutes }}
+        run: node --import tsx --test tests/walk/linking.test.ts
+
