@@ -17,6 +17,7 @@ import {
 import {
   DAILY_LIMIT_LINE,
   createInMemoryJobStore,
+  createJob,
   finishJob,
   toJobState,
   type JobRow,
@@ -605,6 +606,46 @@ test('F75-A3: stop asks the job to stop once and the screen shows the stored sto
   const secondHtml = renderPanel(secondView);
   assert.ok(secondHtml.includes('Another thing stopped'));
   assert.ok(!secondHtml.includes('Stopped: writing the headline'));
+});
+
+test('F75-A3: stop also stops the long jobs of this chat, with a turn at work and without one, and nobody else\'s', async () => {
+  const h = makeHarness();
+  const chatOf = async (token: string, key: string) =>
+    (await sendViaRoute(h.route, token, { text: 'Build the page.', request_key: key })).json.chat.chat_id as string;
+  const [mine, other, foreign] = [await chatOf(TOKEN_OWNER_A, 'req_a'), await chatOf(TOKEN_OWNER_A, 'req_b'), await chatOf(TOKEN_OWNER_B, 'req_c')];
+  const build = async (company_id: string, chat_id: string, key: string) =>
+    (await createJob(h.jobs, { company_id, kind: 'heavy', request_key: key, chat_id, run_id: 'run_demo_1', payload: {} }, h.now())).job;
+  const running = await build(COMPANY_A, mine, 'heavy:running');
+  await makeRunning(h.jobs, running, h.now());
+  const queued = await build(COMPANY_A, mine, 'heavy:queued');
+  const otherChat = await build(COMPANY_A, other, 'heavy:other');
+  const otherCompany = await build(COMPANY_B, mine, 'heavy:foreign');
+  const foreignChat = await build(COMPANY_B, foreign, 'heavy:foreign-chat');
+  const now = async (job: JobRow) => {
+    const { state, stop_requested } = await jobOrThrow(h.jobs, job.job_id, job.company_id);
+    return [state, stop_requested];
+  };
+  const stop = () => post(h.route, TOKEN_OWNER_A, { action: 'stop', chat_id: mine });
+  const stopsQueued = async () => (await h.jobs.listJobs({ company_id: COMPANY_A, kind: 'light' })).length;
+
+  assert.equal((await stop()).json.already, false);
+  assert.deepEqual(await now(running), ['running', true], 'the keeper ends the one at work');
+  assert.deepEqual(await now(queued), ['stopped', true]);
+  for (const job of [otherChat, otherCompany, foreignChat]) assert.deepEqual(await now(job), ['queued', false]);
+
+  // The turn that asked for a build is over, and the build goes on: Stop is still on the screen and stops it.
+  assert.equal(((await get(h.route, TOKEN_OWNER_A, { chat_id: mine })).json.view as ThreadView).build, 'stopping');
+  await finishRunning(h.jobs, running.job_id, COMPANY_A, 1, h.now());
+  const later = await build(COMPANY_A, mine, 'heavy:later');
+  const view = (await get(h.route, TOKEN_OWNER_A, { chat_id: mine })).json.view as ThreadView;
+  assert.deepEqual([view.working, view.build], [false, 'working']);
+  assert.match(renderPanel(view), /You can go on writing\..*<button[^>]*>Stop<\/button>/);
+  const before = await stopsQueued();
+  const answer = (await stop()).json;
+  assert.deepEqual([answer.stopped, answer.already, answer.job], [true, false, null]);
+  assert.deepEqual(await now(later), ['stopped', true]);
+  assert.equal(await stopsQueued(), before + 1, 'the campaign itself stops too, and leaves its card');
+  assert.equal((await stop()).json.stopped, false, 'nothing is left to stop');
 });
 
 // ---------------------------------------------------------------------------

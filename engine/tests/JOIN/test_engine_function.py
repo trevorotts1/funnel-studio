@@ -858,6 +858,63 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
 
+    def test_the_owners_written_stop_stops_the_builds_of_this_chat_and_no_others(self):
+        run_id, other = self.start(), str(uuid.uuid4())
+        self.sql("INSERT INTO public.companies (company_id, company_name) VALUES (%s, 'Another Company')", other)
+
+        def job(company, chat, state):
+            return self.sql("INSERT INTO public.jobs (company_id, kind, request_key, chat_id, run_id, state) VALUES (%s, 'heavy', %s, %s, %s, %s) "
+                            "RETURNING id::text", company, f"heavy:{uuid.uuid4()}", chat, run_id, state)[0][0]
+        mine = [job(self.company, self.chat, "running"), job(self.company, self.chat, "queued"), job(self.company, self.chat, "done")]
+        others = [job(self.company, str(uuid.uuid4()), "queued"), job(other, self.chat, "queued")]
+        StandInModel.script[:] = [("campaign__stop", {"run_id": run_id}), "Stopped."]
+        self.assertEqual(self.turn("turn-stop", "stop it")[1]["final_text"], "Stopped.")
+        state = dict((row[0], row[1:]) for row in self.sql("SELECT id::text, state, stop_requested FROM public.jobs WHERE id = ANY(%s::uuid[])", mine + others))
+        self.assertEqual([state[one] for one in mine], [("running", True), ("stopped", True), ("done", False)])
+        self.assertEqual([state[one] for one in others], [("queued", False)] * 2)
+
+    def test_version_b_is_the_idea_on_the_card_or_nothing_is_built(self):
+        from ufa.core.contracts import tables
+        try:
+            from ufa.campaign.commands import ideas  # noqa: F401
+        except ImportError:
+            self.skipTest("the pinned engine is older than 1.0.9")
+        run_id = self.start()
+        self.save_page(run_id)
+        plan = "Version B changes only the opening claim, the big headline at the top: Print one sunrise of your own."
+        inputs = {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B1"}
+        vague = self.page_plan(run_id, action="page.build_version_b", plan="Only the opening promise changes, to: Print one sunrise.")
+        StandInModel.script[:] = [("approval__ask", {"request": vague}), ("approval__ask", {"request": {**vague, "plan": plan}})]
+        asked = self.turn("turn-b", "make a version B")[1]
+        self.assertEqual((asked["state"], asked["waiting_on"]), ("waiting", "approval"), asked)
+        told = json.dumps(StandInModel.asked[-1])
+        self.assertIn("The owner cannot see which idea this version B is", told)
+        self.assertIn("B3: the opening claim, the big headline at the top", told)
+        self.assertIn("There is no promise record", told)
+
+        self.owner_says_yes(asked["approval_id"])
+        StandInModel.script[:] = [("page__build_version_b", inputs), "That was another idea."]
+        self.assertEqual(self.turn("turn-b", "make a version B")[1]["final_text"], "That was another idea.")
+        self.assertIn("The owner said yes to idea B3", json.dumps(StandInModel.asked[-1]["messages"]))
+        self.assertEqual(self.heavy_jobs(), [])
+        StandInModel.script[:] = [("page__build_version_b", {**inputs, "idea": "B3"})]
+        built = self.turn("turn-b-2", "build it")[1]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [built["long_job_id"]])
+
+    def test_a_stopped_version_b_used_no_yes_and_is_built_when_asked_again(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.save_page(run_id)
+        inputs = {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B3"}
+        self.page_yes(run_id, "apr_b", action="page.build_version_b",
+                      plan="Version B changes only the opening claim, the big headline at the top: Print one sunrise of your own.")
+        made = []
+        for number in range(2):
+            StandInModel.script[:] = [("page__build_version_b", inputs)]
+            made.append(self.turn(f"turn-b-{number}", "build version B")[1]["long_job_id"])
+            self.assertEqual([one[0] for one in self.heavy_jobs()], made)
+            self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, made[-1])
+
     def test_a_publish_that_did_not_carry_out_its_yes_is_queued_again_when_the_agent_sends_it_again(self):
         run_id = self.start()
         page = self.approved_page(run_id)

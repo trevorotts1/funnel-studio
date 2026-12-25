@@ -382,6 +382,18 @@ def queue_heavy(host: Any, company_id: str, run_id: str, name: str, inputs: Mapp
     return str(rows(host, "SELECT id FROM public.jobs WHERE company_id = %s::uuid AND request_key = %s", (company_id, key))[0][0])
 
 
+def stop_builds(host: Any, company_id: str, origin: Mapping[str, Any]) -> None:
+    """The owner's Stop, asked in the chat, for the heavy jobs of this one chat: as lib/jobs.ts requestJobStop does it."""
+    chat = CHAT_REF.match(str((origin or {}).get("ref") or ""))
+    if chat:
+        rows(host, "UPDATE public.jobs SET stop_requested = true, updated_at = now(), "
+                   "waiting_on = CASE WHEN state = 'running' THEN waiting_on END, reason = CASE WHEN state = 'running' THEN reason END, "
+                   "lease_expires_at = CASE WHEN state = 'running' THEN lease_expires_at END, "
+                   "state = CASE WHEN state = 'running' THEN state ELSE 'stopped' END "
+                   "WHERE company_id = %s::uuid AND chat_id = %s::uuid AND kind = 'heavy' AND state IN ('queued', 'running', 'waiting') "
+                   "RETURNING id", (company_id, chat.group(1)))
+
+
 def queue_placed_pictures(host: Any, store: Any, command: Mapping[str, Any], saved: Mapping[str, Any]) -> None:
     """One page job for the pages with an address that nobody made here. It carries no address: the engine reads the stored one."""
     client_id, run_id = command["client_id"], command["run_id"]
@@ -509,7 +521,10 @@ class EngineBridge:
         return found[0] if len(found) == 1 else None
 
     def run_command(self, name: str, inputs: Mapping[str, Any], *, origin: Mapping[str, Any]) -> Dict[str, Any]:
-        return self.with_what_is_left(self._run_command(name, inputs, origin=origin))
+        result = self._run_command(name, inputs, origin=origin)
+        if name == "campaign.stop" and result["state"] == "done":
+            stop_builds(self.dispatcher.host, self.company_id, origin)
+        return self.with_what_is_left(result)
 
     def with_what_is_left(self, result: Dict[str, Any]) -> Dict[str, Any]:
         """An ask for a yes also says which inputs that yes will not settle: with any left, the agent sends the command itself."""
@@ -568,12 +583,12 @@ class EngineBridge:
         text, state = kept[0]
         action = json.loads(text)["action"]
         # The sandbox answers under a key of its own, so work whose job is over still reads `running` here.
-        if state == "running" and action in (*PLAN_BUILDS, "page.publish"):
+        if state == "running" and action in (*PLAN_BUILDS, "page.build_version_b", "page.publish"):
             job_id = (self.store.result_of(self.company_id, request_key)["details"] or {}).get("job_id")
             job = job_id and rows(self.dispatcher.host, "SELECT state FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid",
                                   (self.company_id, job_id))
             # A publish that carried its yes out never comes this far: with_yes has already passed that used yes over.
-            over = ("failed", "stopped") if action in PLAN_BUILDS else ("done", "failed", "stopped")
+            over = ("done", "failed", "stopped") if action == "page.publish" else ("failed", "stopped")
             if job and job[0][0] in over:
                 state = "refused"
         return text, state

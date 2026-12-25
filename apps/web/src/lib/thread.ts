@@ -1525,6 +1525,18 @@ async function chatJobs(deps: ThreadDeps, companyId: string, chatId: string): Pr
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 }
 
+// The chat's heavy jobs (a page build, a picture, an install) that are not over.
+async function chatBuilds(jobs: JobStore, companyId: string, chatId: string): Promise<JobRow[]> {
+  const rows = await jobs.listJobs({ company_id: companyId, kind: 'heavy', states: [...ACTIVE_JOB_STATES] });
+  return rows.filter((job) => job.chat_id === chatId);
+}
+
+export async function stopChatBuilds(jobs: JobStore, companyId: string, chatId: string, now: Date): Promise<JobRow[]> {
+  const builds = await chatBuilds(jobs, companyId, chatId);
+  await Promise.all(builds.filter((job) => !job.stop_requested).map((job) => requestJobStop(jobs, job.job_id, companyId, now)));
+  return builds;
+}
+
 function activeTurnJob(rows: readonly JobRow[]): JobRow | null {
   const active = rows.filter((job) => ACTIVE_JOB_STATES.includes(job.state));
   if (active.length === 0) return null;
@@ -1887,20 +1899,23 @@ export async function stopTurn(
   const chat = await requireChat(deps, companyId, id);
   const jobs = await chatJobs(deps, companyId, id);
   const active = activeTurnJob(jobs);
-  if (!active) return { stopped: false, already: false, job: null };
-  const already = active.stop_requested;
   const now = clockOf(deps)();
-  const updated = already ? active : await requestJobStop(deps.jobs, active.job_id, companyId, now);
-  if (!updated) throw new ThreadRefusal('job_not_found', 'That job could not be stopped.', 404);
+  const updated = active && !active.stop_requested ? await requestJobStop(deps.jobs, active.job_id, companyId, now) : active;
+  if (active && !updated) throw new ThreadRefusal('job_not_found', 'That job could not be stopped.', 404);
+  // A build goes on after the turn that asked for it is over, so it is stopped with the turn and without one.
+  const builds = await stopChatBuilds(deps.jobs, companyId, id, now);
+  const first = active ?? builds[0];
+  if (!first) return { stopped: false, already: false, job: null };
+  const already = [...(active ? [active] : []), ...builds].every((job) => job.stop_requested);
   // The engine stops the campaign's own work and stores the one stopped card; pressing Stop twice queues it once.
-  const runId = active.run_id ?? toChatContract(chat, await deps.store.listLinks(id, companyId)).campaign_run_ids[0];
+  const runId = first.run_id ?? toChatContract(chat, await deps.store.listLinks(id, companyId)).campaign_run_ids[0];
   if (runId) {
     await createJob(
       deps.jobs,
       {
         company_id: companyId,
         kind: 'light',
-        request_key: `stop_${active.job_id}`,
+        request_key: `stop_${first.job_id}`,
         chat_id: id,
         run_id: runId,
         payload: {
@@ -1912,7 +1927,7 @@ export async function stopTurn(
       now,
     );
   }
-  return { stopped: true, already, job: { ...toJobState(updated), stop_requested: updated.stop_requested } };
+  return { stopped: true, already, job: updated && { ...toJobState(updated), stop_requested: updated.stop_requested } };
 }
 
 // ---------------------------------------------------------------------------
@@ -2019,6 +2034,7 @@ export async function loadThreadView(
   const turns = (await deps.store.listTurns(id, companyId)).map(toTurnContract);
   const jobs = await chatJobs(deps, companyId, id);
   const active = activeTurnJob(jobs);
+  const builds = await chatBuilds(deps.jobs, companyId, id);
   const latest = jobs.length > 0 ? jobs[jobs.length - 1] : null;
   const queued = (await deps.store.listQueued(id, companyId))
     .filter((row) => row.consumed_at === null)
@@ -2078,6 +2094,7 @@ export async function loadThreadView(
     jobs: jobs.map(toJobState),
     active_job: active ? toJobState(active) : null,
     active_job_stop_requested: active ? active.stop_requested : false,
+    build: builds.length === 0 ? null : builds.every((job) => job.stop_requested) ? 'stopping' : 'working',
     marks,
     events,
     chats,

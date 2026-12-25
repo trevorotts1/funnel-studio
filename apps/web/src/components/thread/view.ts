@@ -82,6 +82,7 @@ export type ThreadView = {
   jobs: JobState[];
   active_job: JobState | null;
   active_job_stop_requested: boolean;
+  build: 'working' | 'stopping' | null; // the chat's page build or other long job; it goes on after its turn is over
   marks: AnswerMarkView[];
   events: ThreadEvent[];
   chats: ChatSummary[];
@@ -201,6 +202,7 @@ export function emptyThreadView(chats: ChatSummary[] = []): ThreadView {
     jobs: [],
     active_job: null,
     active_job_stop_requested: false,
+    build: null,
     marks: [],
     events: [],
     chats,

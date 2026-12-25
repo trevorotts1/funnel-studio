@@ -239,6 +239,7 @@ function demoThreadView(): Record<string, unknown> {
     jobs: [],
     active_job: null,
     active_job_stop_requested: false,
+    build: null,
     marks: [],
     events: [],
     chats: [
