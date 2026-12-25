@@ -29,7 +29,7 @@ import {
 import { SupabaseAuthStore } from './auth/supabase-store';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase';
 import { notesForBackground, type MemoryNote } from './brain';
-import { CafLinkService, createSupabaseCafLinkStore, SKILL6_REVOKED_EXIT_CODE } from './caf-link';
+import { CAF_SIGN_IN_FIRST_LINE, CAF_SKILL6_ENV_NAMES, CafLinkService, createSupabaseCafLinkStore, SKILL6_REVOKED_EXIT_CODE } from './caf-link';
 import type { ModelConnectionRecord } from './connect';
 import { parseHeaderLine } from './contract';
 import { callEngine, EngineRefusal } from './engine';
@@ -42,6 +42,7 @@ import {
   finishJob,
   heartbeatJob,
   makesPicture,
+  opensConvertAndFlow,
   REASON_DATABASE_BUSY,
   resumeWaitingJob,
   TIMED_ENGINE_PREFIX,
@@ -63,7 +64,7 @@ import {
   type ModelCredential,
   type SandboxFactory,
 } from './sandbox';
-import { createSessionThreadDeps, prepareTurnForAgent, promoteQueuedAfterTurn, type ThreadDeps } from './thread';
+import { createSessionThreadDeps, prepareTurnForAgent, promoteQueuedAfterTurn, stopChatBuilds, type ThreadDeps } from './thread';
 
 // The engine function's own host-level action for the pinned engine's timed work.
 export const ENGINE_TICK_ACTION = 'engine.tick';
@@ -552,7 +553,8 @@ function notSetUp(setting: string): JobOutcome {
 async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
   const caf = cafLinkService(rt.client, rt.now);
   const atWork = computerAtWork(job);
-  const gate = atWork ? null : await caf.browserJobGate(job.company_id);
+  const withSignIn = opensConvertAndFlow(job);
+  const gate = atWork ? null : await caf.browserJobGate(job.company_id, withSignIn);
   if (gate && !gate.allowed) return { state: 'waiting', waiting_on: gate.waiting_on, reason: gate.line };
 
   const signingSecret = process.env.SUPABASE_JWT_SECRET;
@@ -574,6 +576,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   let startedAt = atWork ? jobComputer(job)?.started_at : undefined;
   let login: string | null = null;
   let databaseBusy = false;
+  let signInFirst = false;
   const runInSandbox = createSandboxJobRunner({
     image: process.env.UFA_SANDBOX_IMAGE || undefined,
     // shortcut: a build over 30 minutes is carried on from its stored steps in a new computer; a longer limit
@@ -592,7 +595,11 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
         throw new Error(REASON_DATABASE_BUSY); // ends the start before a sign-in is read or a sandbox made
       }
       login = own.login;
-      const handed = await caf.handOverForJob(row, 'keeper');
+      const handed = await caf.handOverForJob(row, 'keeper', withSignIn);
+      if (withSignIn && !handed[CAF_SKILL6_ENV_NAMES.caf_signin_token]) {
+        signInFirst = true;
+        throw new Error(CAF_SIGN_IN_FIRST_LINE); // ends the start before a sandbox is made
+      }
       return {
         ...handed,
         // The look's reviewer (engine/host/pageworker/look.py): how to ask the chosen model, without its key.
@@ -610,7 +617,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       const key = await createSupabaseSecretVault(rt.client).read(job.company_id, connection.key_name);
       return key ? { host: hostOfAddress(connection.address), headers: modelHeaders(connection.kind, key) } : null;
     },
-    readHandedSecrets: async (row) => Object.values(await caf.handOverForJob(row, 'keeper')),
+    readHandedSecrets: async (row) => Object.values(await caf.handOverForJob(row, 'keeper', withSignIn)),
     keepComputer: async (row, computer) => {
       startedAt = computer.started_at;
       const guard = { company_id: row.company_id, state: 'running' as const, attempts: row.attempts };
@@ -625,6 +632,10 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   if (outcome.state === 'running') return outcome; // the login ends with the job, or when its attempt is over
   if (login) await closeJobLogins(rt.client, login).catch(() => undefined);
   if (databaseBusy) return { state: 'queued', reason: REASON_DATABASE_BUSY };
+  if (signInFirst) {
+    await caf.markDeadToken(job.company_id, CAF_SIGN_IN_FIRST_LINE); // the link says so before the job waits on it
+    return { state: 'waiting', waiting_on: 'sign-in', reason: CAF_SIGN_IN_FIRST_LINE };
+  }
   const worked = startedAt ? Math.ceil((rt.now().getTime() - Date.parse(startedAt)) / 1000) : 0;
   const seconds = Math.min(worked, timeLimitSeconds);
   // A count that could not be written must not turn finished work into a failed job.
@@ -674,7 +685,7 @@ const WAKE_STEP_MS = 10 * 60_000;
 const WAKE_MOST_MS = 60 * 60_000;
 
 async function canGoOn(client: SupabaseClient, job: JobRow, now: () => Date): Promise<boolean> {
-  if (job.waiting_on === 'sign-in') return (await cafLinkService(client, now).browserJobGate(job.company_id)).allowed;
+  if (job.waiting_on === 'sign-in') return (await cafLinkService(client, now).browserJobGate(job.company_id, opensConvertAndFlow(job))).allowed;
   const connection = await chosenConnection(client, job.company_id);
   if (!connection?.model) return false;
   if (job.reason === NO_MODEL_LINE || job.reason === NO_MODEL_NAME_LINE) return true; // what was missing is there now
@@ -837,7 +848,11 @@ export function createProductionJobRunner(options: ProductionJobRunnerOptions = 
         }
         outcome = { state: 'failed', reason: words(error instanceof Error ? error.message : null) ?? 'The job failed.' };
       }
-      if (await ctx.shouldStop()) outcome = { state: 'stopped' };
+      if (await ctx.shouldStop()) {
+        outcome = { state: 'stopped' };
+        // A build this turn still asked for after the owner pressed Stop.
+        if (job.kind === 'turn' && job.chat_id) await stopChatBuilds(rt.jobs, job.company_id, job.chat_id, now());
+      }
       if (job.kind === 'turn') await settleChat(rt, job, outcome);
       return outcome;
     } finally {

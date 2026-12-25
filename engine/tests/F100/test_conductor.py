@@ -6,9 +6,11 @@ No real model call, key, browser, sandbox or live service is used.
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import hashlib
 import inspect
+import io
 import json
 import os
 import sys
@@ -380,6 +382,12 @@ class TestTurnRunsCommands(ConductorTestCase):
 
 
 class TestToolListAndUnknownTool(ConductorTestCase):
+    def test_a_thinking_model_gets_the_room_the_page_writer_has(self):
+        model = FakeModel([{"state": "done", "text": "Done.", "tool_calls": []}])
+        make_conductor = Conductor(model=model, engine=FakeEngine([], None), emit=lambda event: None)
+        self.assertEqual(make_conductor.run_turn(self.request())["state"], "done")
+        self.assertEqual(model.calls[0]["max_tokens"], 65536, "4,096 cut the thoughts off before the first word")
+
     def test_a2_tool_list_equals_registry_and_invented_name_is_refused_with_nothing_written(self):
         registry = [
             cmd("page.create", "Create a page", ("page_key",)),
@@ -721,6 +729,10 @@ class TestLimitsAndRepeats(ConductorTestCase):
         messages = [event for event in events if event.get("kind") == "message"]
         self.assertTrue(messages)
         self.assertEqual(messages[-1]["text"], outcome["reason"])
+        self.assertIn("not finished", outcome["reason"])
+        [card] = [event for event in events if event.get("card_kind") == "question"]  # the button to go on, as for any question
+        self.assertEqual((card["payload"]["question_id"], outcome["choices"]), (outcome["question_id"], ["Yes, go on with the work I asked for."]))
+        self.assertEqual([one["label"] for one in card["payload"]["questions"][0]["choices"]], outcome["choices"])
         stored = store.load(f"{COMPANY}:turn:turn_a5_limit")
         self.assertEqual(len(stored["steps"]), 2)
         self.assertTrue(stored["done"])
@@ -912,6 +924,56 @@ class TestResumeAfterCutOff(ConductorTestCase):
         outcome = Conductor(model=model, engine=engine, emit=[].append, state_store=store, clock=FixedClock()).run_turn(
             self.request(turn_id="turn_a6_refused", owner_message="Make the solo page."))
         self.assertEqual((outcome["state"], [sent["action"] for sent in engine.submitted]), ("done", ["page.create"]))
+
+    def test_a6_only_a_command_with_the_owners_yes_is_run_when_it_is_sent_again(self):
+        """The states decidedTurnState() of apps/web/src/lib/approvals.ts gives a step once the owner has decided."""
+        call = {"name": "page.create", "arguments": {"page_key": "solo"}}
+        for status, ran in (("approved", ["page.create"]), ("changes_requested", []), ("expired", [])):
+            with self.subTest(status):
+                engine, store = self._engine(), MemoryTurnStateStore()
+                store.save(f"{COMPANY}:turn:turn_decided", {"turn_id": "turn_decided", "done": False, "outcome": None, "steps": [
+                    {**call, "call_id": "c1", "executed": True, "result": {
+                        "state": "ready" if ran else status, "message": "Decided.", "details": {"approval_id": "apr_1", "status": status}}}]})
+                model = FakeModel([{"state": "done", "text": "", "tool_calls": [{**call, "id": "c2"}]},
+                                   {"state": "done", "text": "So be it.", "tool_calls": []}])
+                Conductor(model=model, engine=engine, emit=[].append, state_store=store, clock=FixedClock()).run_turn(
+                    self.request(turn_id="turn_decided", owner_message="Make the solo page."))
+                self.assertEqual([sent["action"] for sent in engine.submitted], ran)
+
+    def test_a6_after_the_yes_the_model_gets_its_own_answers_back_unchanged_with_its_thinking(self):
+        """As the providers ask: every earlier message as it was, thinking included, and an answer to every call."""
+        waiting = make_result("page.create", "I need your yes.", state="waiting_on_owner", details={"approval_id": "apr_1", "status": "pending"})
+        done = make_result("page.install", "Installed.")
+        for wire_format in ("openai_chat", "anthropic_messages"):
+            with self.subTest(wire_format):
+                engine = FakeEngine(self._registry(), lambda name, args, origin, index: waiting if name == "page.create" else done)
+                store, events, key = MemoryTurnStateStore(), [], f"{COMPANY}:turn:turn_think"
+                calls = [{"id": "c1", "name": "page.install", "arguments": {"page_key": "solo"}},
+                         {"id": "c2", "name": "page.create", "arguments": {"page_key": "solo"}},
+                         {"id": "c3", "name": "page.install", "arguments": {"page_key": "two"}}]
+                thinking = {"said": "SECRET-THOUGHT", "route": ["conn", wire_format]}
+                model = FakeModel([{"state": "done", "text": "One moment.", "tool_calls": calls, "thinking": thinking}])
+                req = self.request(turn_id="turn_think")
+                run = lambda model: Conductor(model=model, engine=engine, emit=events.append, state_store=store, clock=FixedClock()).run_turn(req)  # noqa: E731
+                outcomes = [run(model)]
+                self.assertEqual(outcomes[0]["waiting_on"], "approval")
+
+                state = store.load(key)  # decidedTurnState() of apps/web/src/lib/approvals.ts
+                state["steps"][-1]["result"]["message"] = "The owner said yes."
+                state["steps"][-1]["result"]["details"]["status"] = "approved"
+                store.save(key, {**state, "done": False, "outcome": None})
+                resumed = FakeModel([{"state": "done", "text": "Done.", "tool_calls": []}])
+                outcomes.append(run(resumed))
+
+                before, after = model.calls[0]["messages"], resumed.calls[0]["messages"]
+                self.assertEqual(after[:len(before)], before)
+                self.assertEqual(after[len(before)], {"role": "assistant", "content": "One moment.", "tool_calls": calls, "thinking": thinking})
+                answers = after[len(before) + 1:]
+                self.assertEqual([m["tool_call_id"] for m in answers], ["c1", "c2", "c3"])
+                self.assertIn("The owner said yes.", answers[1]["content"])
+                self.assertIn("was not run", answers[2]["content"])
+                self.assertNotIn("SECRET-THOUGHT", json.dumps([events, outcomes]))
+                self.assertNotIn("SECRET-THOUGHT", json.dumps(store.load(key)), "a finished turn keeps no thinking")
 
     def test_a6_finished_turn_repeated_returns_stored_outcome_without_running_again(self):
         engine = self._engine()
@@ -1120,6 +1182,47 @@ class TestHeaderHelpers(unittest.TestCase):
             render_header_line(parsed["origin_tag"], parsed["campaign_run_id"], parsed["working_mode"]),
             no_campaign,
         )
+
+
+class TestWhatTheAgentAndTheLogAreTold(ConductorTestCase):
+    def run_one(self, engine, script):
+        model = FakeModel(script)
+        outcome = Conductor(model=model, engine=engine, emit=[].append, state_store=MemoryTurnStateStore(), clock=FixedClock()).run_turn(
+            self.request(turn_id="turn_told"))
+        return outcome, model
+
+    def test_the_agent_knows_the_day_and_what_is_live(self):
+        engine = FakeEngine([cmd("page.create", "Create a page", ("page_key",))], None)
+        engine.page_state = lambda: "Live in this campaign now: nothing."
+        _, model = self.run_one(engine, [{"state": "done", "text": "Hello.", "tool_calls": []}])
+        told = model.calls[0]["messages"][0]["content"]
+        self.assertIn(f"Now it is {FixedClock()():%A, %Y-%m-%d}T", told)
+        self.assertIn("Live in this campaign now: nothing.", told)
+
+    def test_a_chat_without_a_campaign_is_not_a_company_with_nothing(self):
+        model = FakeModel([{"state": "done", "text": "Hello.", "tool_calls": []}])
+        Conductor(model=model, engine=FakeEngine([], None), emit=[].append, state_store=MemoryTurnStateStore(), clock=FixedClock()).run_turn(
+            self.request(turn_id="turn_new", run_id=None))
+        told = model.calls[0]["messages"][0]["content"]
+        self.assertIn("Campaign in hand: none in this chat yet. That says nothing about what the company has in its other chats.", told)
+        self.assertIn("campaign=no campaign yet", told, "the fixed header line stays as it is")
+
+    def test_a_command_that_crashes_leaves_its_reason_in_the_log_and_true_words_for_the_owner(self):
+        def crash(*_):
+            try:
+                raise ValueError("thinking: not-for-the-log")
+            except ValueError as why:
+                raise TypeError("key=not-for-the-log") from why
+        engine = FakeEngine([cmd("audiences.propose", "Propose", ("request",))], crash)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            outcome, _ = self.run_one(engine, [{"state": "done", "text": "", "tool_calls": [
+                {"id": "c1", "name": "audiences.propose", "arguments": {"request": "not-for-the-log"}}]}])
+        self.assertEqual(outcome["state"], "failed")
+        self.assertIn("broke on our side", outcome["reason"])
+        self.assertNotIn("audiences.propose", outcome["reason"])
+        self.assertRegex(log.getvalue(), r"engine crash: the turn's command audiences\.propose: TypeError at .*:\d+ crash.*; after ValueError at ")
+        self.assertNotIn("not-for-the-log", log.getvalue())
 
 
 class TestTurnEntry(ConductorTestCase):

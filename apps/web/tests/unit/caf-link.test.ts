@@ -118,7 +118,7 @@ let requestCounter = 0;
 function boxRequest(input: {
   box_id: string;
   company_id: string;
-  values: { location_id: string; private_token: string; signin_token: string };
+  values: { location_id: string; private_token: string; signin_token?: string };
   issued_at?: string;
   request_key?: string;
 }): Record<string, unknown> {
@@ -200,6 +200,7 @@ function seedJob(
     lease_expires_at?: string | null;
     kind?: string;
     needs_browser?: boolean;
+    payload?: Record<string, unknown>;
   },
 ): void {
   store.tables.jobs.push({
@@ -209,7 +210,7 @@ function seedJob(
     state: input.state ?? 'running',
     attempts: input.attempts ?? 1,
     lease_expires_at: input.lease_expires_at === undefined ? iso(T0 + 300_000) : input.lease_expires_at,
-    payload: { needs_browser: input.needs_browser ?? true },
+    payload: input.payload ?? { needs_browser: input.needs_browser ?? true },
     updated_at: iso(T0),
   });
 }
@@ -301,7 +302,7 @@ async function linkCompany(
   });
 }
 
-type CafLinkViewValues = { location_id: string; private_token: string; signin_token: string };
+type CafLinkViewValues = { location_id: string; private_token: string; signin_token?: string };
 
 async function linkA(h: Harness): Promise<CafLinkView> {
   return linkCompany(h, {
@@ -674,9 +675,13 @@ test('F104-A5: a dead token flips the state to needs you to sign in again and no
   const h = makeHarness();
   await linkA(h);
   seedJob(h.store, { id: JOB_A, company_id: COMPANY_A, state: 'running', attempts: 1 });
+  const build = { command: ['python3', '-m', 'engine.host.compose', '--action', 'page.build'] };
+  seedJob(h.store, { id: JOB_OTHER_A, company_id: COMPANY_A, state: 'queued', payload: build });
 
   assert.equal(SKILL6_REVOKED_EXIT_CODE, 3);
   const first = await h.service.handleSkill6Exit(COMPANY_A, 3);
+  assert.equal(h.store.tables.jobs.find((row) => row.id === JOB_OTHER_A)?.state, 'queued', 'a page is written without the sign-in');
+  assert.equal((await h.service.browserJobGate(COMPANY_A, false)).allowed, true);
   assert.equal(first.dead_token, true);
   assert.equal(first.retry, false);
   assert.equal(first.attempts_added, 0);
@@ -1462,4 +1467,55 @@ test('ACCOUNT a link is saved only when Convert & Flow and the engine both answe
     company_id: COMPANY_A,
     account: { location_id: PLANTED_LOCATION, location_name: 'Example Company', domain: 'www.example.com', timezone: 'US/Eastern', currency: null },
   });
+});
+
+test('a box with the account id and key alone is linked, and a job is handed those two', async () => {
+  const h = makeHarness();
+  const view = await linkCompany(h, {
+    company_id: COMPANY_A,
+    box_id: 'box_a',
+    privateKey: h.keyA.privateKey,
+    values: { location_id: PLANTED_LOCATION, private_token: PLANTED_PRIVATE },
+  });
+  assert.equal(view.state, 'linked');
+  seedJob(h.store, { id: JOB_A, company_id: COMPANY_A });
+  const env = await h.service.handOverForJob({ job_id: JOB_A, company_id: COMPANY_A });
+  assert.deepEqual(env, {
+    [CAF_SKILL6_ENV_NAMES.caf_location_id]: PLANTED_LOCATION,
+    [CAF_SKILL6_ENV_NAMES.caf_private_token]: PLANTED_PRIVATE,
+  });
+  await h.store.storeSignInToken(COMPANY_A, PLANTED_WINDOW_TOKEN);
+  await h.store.storeValues(COMPANY_A, { location_id: PLANTED_LOCATION, private_token: PLANTED_PRIVATE });
+  assert.equal((await h.service.handOverForJob({ job_id: JOB_A, company_id: COMPANY_A }))[CAF_SKILL6_ENV_NAMES.caf_signin_token], PLANTED_WINDOW_TOKEN);
+  await h.store.storeValues(COMPANY_A, { location_id: 'another-account', private_token: PLANTED_PRIVATE });
+  assert.equal(CAF_SKILL6_ENV_NAMES.caf_signin_token in (await h.service.handOverForJob({ job_id: JOB_A, company_id: COMPANY_A })), false);
+});
+
+test('the owner sends the sign-in before support turns the app on; the rest stays off, and an unpaired box is refused', async () => {
+  const h = makeHarness();
+  h.verifier.register('token_off_a', { company_id: COMPANY_A, owner_id: OWNER_A, role: 'owner', expires_at: iso(T0 + 3_600_000), app_on: false });
+  const send = () =>
+    call(h.handlers.POST, {
+      method: 'POST',
+      token: 'token_off_a',
+      body: {
+        action: 'link_from_box',
+        owner_approved: true,
+        request: signRequest(
+          boxRequest({ box_id: 'box_a', company_id: COMPANY_A, values: { location_id: PLANTED_LOCATION, private_token: PLANTED_PRIVATE } }),
+          h.keyA.privateKey,
+        ),
+      },
+    });
+  const sent = await send();
+  assert.equal(sent.res.status, 201, sent.text);
+  assert.equal(sent.json?.link.state, 'linked');
+  assert.equal((await call(h.handlers.GET, { token: 'token_off_a' })).res.status, 404);
+  assert.equal((await call(h.windowHandlers.POST, { method: 'POST', token: 'token_off_a', body: { action: 'start' } })).res.status, 404);
+  // Freezing a company switches it off and unpairs its boxes.
+  const box = (await h.boxes.getPairedBox('box_a'))!;
+  h.boxes.getPairedBox = async () => ({ ...box, revoked_at: iso(T0) });
+  const frozen = await send();
+  assert.equal(frozen.res.status, 403, frozen.text);
+  assert.equal(frozen.json?.refusal, 'link_box_not_paired');
 });

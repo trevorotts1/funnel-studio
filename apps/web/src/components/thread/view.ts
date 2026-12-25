@@ -82,12 +82,15 @@ export type ThreadView = {
   jobs: JobState[];
   active_job: JobState | null;
   active_job_stop_requested: boolean;
+  build: 'working' | 'stopping' | null; // the chat's page build or other long job; it goes on after its turn is over
   marks: AnswerMarkView[];
   events: ThreadEvent[];
   chats: ChatSummary[];
   working_mode: WorkingMode;
   working: boolean;
   notice: string | null;
+  // Why this chat's newest long job stands still or ended; apart from `notice`, which speaks of the turn.
+  build_notice: string | null;
   question_id: string | null;
   now_ms?: number;
 };
@@ -175,6 +178,7 @@ export type ThreadTransport = {
   load(chatId: string | null, afterEventId?: string | null): Promise<ThreadView>;
   send(input: SendInput): Promise<SendResult>;
   stop(chatId: string): Promise<StopResult>;
+  tryAgain(chatId: string): Promise<{ queued: boolean }>;
   previewUndo(chatId: string, turnId: string): Promise<UndoPreviewResult>;
   confirmUndo(chatId: string, turnId: string): Promise<UndoConfirmResult>;
   newChatFromHere(chatId: string, turnId: string): Promise<NewChatResult>;
@@ -201,12 +205,14 @@ export function emptyThreadView(chats: ChatSummary[] = []): ThreadView {
     jobs: [],
     active_job: null,
     active_job_stop_requested: false,
+    build: null,
     marks: [],
     events: [],
     chats,
     working_mode: 'do_it_for_me',
     working: false,
     notice: null,
+    build_notice: null,
     question_id: null,
   };
 }
@@ -501,6 +507,10 @@ export function buildFetchTransport(options: {
         already: Boolean(data.already),
         job: (data.job as StopResult['job']) ?? null,
       };
+    },
+    async tryAgain(chatId) {
+      const data = await call('', { action: 'try_again', chat_id: chatId });
+      return { queued: Boolean(data.queued) };
     },
     async previewUndo(chatId, turnId) {
       const data = await call('', { action: 'undo_after_preview', chat_id: chatId, turn_id: turnId });

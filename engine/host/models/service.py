@@ -206,7 +206,7 @@ class ModelConnections:
         }
 
     def turn(
-        self, company_id: str, role: str, messages: Any, tools: Any = (), *, max_tokens: int = 4096
+        self, company_id: str, role: str, messages: Any, tools: Any = (), *, max_tokens: int = 65536
     ) -> Dict[str, Any]:
         """Run one turn on the chosen connection, or wait with a plain reason."""
         company_id = check_id(company_id, "company_id")
@@ -361,6 +361,7 @@ class ModelConnections:
                 result = wire.complete_turn(
                     connection, model, messages, (),
                     secret_reader=self.secret_reader, sleep=self.sleep, timeout=self.timeout,
+                    max_tokens=16384,  # one word, but a model that thinks first spends thousands on it
                 )
             except ModelRequestError as err:
                 proof["reason"] = f"The sight test failed: {err.reason}"

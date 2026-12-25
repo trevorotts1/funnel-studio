@@ -19,6 +19,8 @@ import {
   addModelConnection,
   buildConnectionReport,
   chooseModelConnection,
+  removeModelConnection,
+  removeQuestion,
   connectKeyPlan,
   connectRequestInit,
   connectionsWindowTools,
@@ -162,6 +164,14 @@ class FakeRecordStore implements ConnectRecordStore {
       throw new Error('save refused');
     }
     this.state(companyId).records = clone(records);
+  }
+
+  failRemove = false;
+
+  async removeModelConnection(companyId: string, connectionId: string): Promise<void> {
+    if (this.failRemove) throw new Error('the store refused the removal');
+    const state = this.state(companyId);
+    state.records = state.records.filter((record) => record.connection_id !== connectionId);
   }
 
   async loadConvertAndFlow(companyId: string): Promise<ConvertAndFlowReport> {
@@ -466,7 +476,7 @@ test('F112-A1 the report matches the frozen contract sample and the window lists
   assert.ok(html.includes('Provider style'));
   assert.ok(html.includes('>Healthy<'));
   assert.ok(html.includes('>Not healthy<'));
-  assert.ok(html.includes('Last passed: 2026-12-22 14:20 UTC'));
+  assert.ok(html.includes(`Last passed: ${formatContractTime('2026-12-22T14:20:00Z')}`));
   assert.ok(html.includes('Last passed: Never'));
 
   // The one in use is marked without relying on colour: tag, attribute and aria-current.
@@ -489,7 +499,7 @@ test('F112-A1 the report matches the frozen contract sample and the window lists
 
   // Convert & Flow and Browser sections from the report and contract tool list.
   assert.ok(html.includes('>Linked<'));
-  assert.ok(html.includes('Last worked: 2026-12-22 14:10 UTC'));
+  assert.ok(html.includes(`Last worked: ${formatContractTime('2026-12-22T14:10:00Z')}`));
   assert.ok(html.includes(`aria-label="${esc('Link Convert & Flow')}"`));
   assert.ok(html.includes(`aria-label="${esc('Unlink Convert & Flow')}"`));
   assert.ok(html.includes(esc(UNLINK_WARNING)));
@@ -579,7 +589,12 @@ test('F112-A1 the report matches the frozen contract sample and the window lists
   );
 
   assert.equal(formatContractTime(null), 'Never');
-  assert.equal(formatContractTime('2026-12-22T14:20:00Z'), '2026-12-22 14:20 UTC');
+  // The owner's own time zone, never UTC (the newest engines put a narrow space before AM).
+  assert.match(formatContractTime('2026-12-22T14:20:00Z', 'America/New_York'), /^Dec 22, 2026, 9:20\sAM EST$/);
+  assert.equal(
+    formatContractTime('2026-12-22T14:20:00Z'),
+    formatContractTime('2026-12-22T14:20:00Z', Intl.DateTimeFormat().resolvedOptions().timeZone),
+  );
   assert.equal(modelKindLabel('9router_style'), '9Router style');
   assert.equal(modelKindLabel('provider_style'), 'Provider style');
   assert.equal(healthLabel(true), 'Healthy');
@@ -1054,6 +1069,7 @@ test('F112-A3 only the owner can add, choose, test, link or unlink', async () =>
     },
     { label: 'choose', body: { action: 'choose_model', connection_id: CONN_A2 } },
     { label: 'test', body: { action: 'test_model', connection_id: CONN_A1 } },
+    { label: 'remove', body: { action: 'remove_model', connection_id: CONN_A1 } },
     { label: 'link', body: { action: 'link_caf' } },
     { label: 'unlink', body: { action: 'unlink_caf' } },
   ];
@@ -1074,6 +1090,7 @@ test('F112-A3 only the owner can add, choose, test, link or unlink', async () =>
   assert.equal(h.store.saves, 0, 'no record was saved by a non-owner');
   assert.equal(h.store.cafSaves, 0);
   assert.equal(h.vault.putCalls, 0);
+  assert.equal(h.vault.removeCalls, 0);
   assert.equal(h.tester.calls.length, 0);
   assert.equal(h.linker.linkCalls, 0);
   assert.equal(h.linker.unlinkCalls, 0);
@@ -1159,6 +1176,57 @@ test('company wall: one company never reads, chooses or tests another company co
   assert.equal(rogueAnswer.json.refusal, 'connect_unavailable');
   assert.equal(rogueAnswer.text.includes('Company B router'), false);
   assert.equal(rogueAnswer.text.includes('standin-company-b-value'), false);
+});
+
+test('an owner takes a model connection back: its key leaves the vault, and no other company can do it', async () => {
+  const h = makeHarness();
+  const remove = (token: string, connection_id: string) =>
+    h.handlers.post(makeRequest('POST', { token, body: { action: 'remove_model', connection_id } }));
+
+  // Another company's owner reaches neither the connection nor its key.
+  const foreign = await remove(TOKEN_B, CONN_A1);
+  assert.equal(foreign.status, 404);
+  assert.equal(h.vault.removeCalls, 0);
+  assert.equal(h.vault.valueFor(COMPANY_A, keyNameForConnection(CONN_A1)), FAKE_KEY);
+
+  // The row stays when it cannot be deleted, but never with a key left behind; pressing Remove again finishes it.
+  h.store.failRemove = true;
+  assert.equal((await remove(TOKEN_A, CONN_A1)).status, 500);
+  assert.equal(h.vault.valueFor(COMPANY_A, keyNameForConnection(CONN_A1)), null);
+  h.store.failRemove = false;
+
+  const res = await remove(TOKEN_A, CONN_A1);
+  assert.equal(res.status, 200);
+  const report = connectionReportSchema.parse((await readAnswer(res)).json.report);
+  assert.deepEqual(report.model_connections.map((item) => item.connection_id), [CONN_A2]);
+  assert.equal(report.model_connections[0].chosen, false, 'no other model is put in use without the owner');
+  assert.deepEqual(h.store.state(COMPANY_A).records.map((item) => item.connection_id), [CONN_A2]);
+  assert.equal(h.store.state(COMPANY_B).records.length, 1);
+  assert.equal((await remove(TOKEN_A, CONN_A1)).status, 404);
+});
+
+test('the window asks before it removes a model, and says what happens when it is the one in use', () => {
+  const html = renderToStaticMarkup(createElement(ConnectionsWindow, { open: true, focus: 'model', report: fixtureReport() }));
+  assert.ok(html.includes('aria-label="Remove Example router"'));
+  assert.ok(html.includes('aria-label="Remove Example provider"'));
+  assert.equal(html.includes('Yes, remove'), false, 'the first press only asks');
+  assert.match(removeQuestion({ connection_name: 'Mine', chosen: true }), /^Remove Mine\? Its key is deleted.*in use: the agent and page building wait/);
+  assert.equal(/in use/.test(removeQuestion({ connection_name: 'Mine', chosen: false })), false);
+});
+
+test('the server key deletes one connection of one company', async () => {
+  const asked: string[][] = [];
+  const query = {
+    eq(column: string, value: string) {
+      asked.push([column, value]);
+      return asked.length === 2 ? Promise.resolve({ error: null }) : query;
+    },
+  };
+  const admin = { from: (table: string) => ({ delete: () => (asked.length === 0 && table === 'model_connections' ? query : null) }) };
+  const session = { from: () => assert.fail('a signed-in session may not delete a connection') };
+  await createSupabaseConnectRecordStore(session as unknown as SupabaseClient, admin as unknown as SupabaseClient)
+    .removeModelConnection(COMPANY_A, CONN_A1);
+  assert.deepEqual(asked, [['company_id', COMPANY_A], ['connection_id', CONN_A1]]);
 });
 
 // ---------------------------------------------------------------------------
@@ -1746,6 +1814,7 @@ test('client calls parse every answer and surface the plain refusal', async () =
     const got = await fetchConnectionReport();
     assert.deepEqual(got, report);
     assert.deepEqual(await chooseModelConnection(CONN_A1), report);
+    assert.deepEqual(await removeModelConnection(CONN_A1), report);
     assert.deepEqual(await linkConvertAndFlow(), report);
     assert.deepEqual(await unlinkConvertAndFlow(), report);
     const tested = await testModelConnection(CONN_A1);

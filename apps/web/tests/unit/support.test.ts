@@ -841,7 +841,8 @@ test('admin console: make a company, make a pairing code, switch the app, set ca
   // Not before the box's campaigns are moved in (Design 7).
   const early = await callAdmin(h.adminRoute, 'POST', `companies/${company.company_id}/app`, { token: TOKEN_ADMIN, body: { app_on: true } });
   assert.deepEqual([early.status, early.json?.refusal], [409, 'campaigns_not_moved']);
-  assert.match(String(early.json?.message), /commands\.run move --client/);
+  assert.match(String(early.json?.message), /"Move my campaigns from this box"/);
+  assert.doesNotMatch(String(early.json?.message), /python3/, 'nobody is told to type a command');
   assert.equal((await h.store.getCompany(company.company_id))?.app_on, false);
   h.store.companies.find((row) => row.company_id === company.company_id)!.campaigns_moved_at = isoSeconds(T0);
 

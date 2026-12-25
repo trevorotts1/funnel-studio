@@ -36,7 +36,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from engine.host.models import InvalidInput, ModelRequestError, wire
 
@@ -48,9 +48,11 @@ SESSION_PREFIX = "SESSION:"
 MAX_PROMPT_FILE_CHARS = 60_000
 MAX_PROMPT_TOTAL_CHARS = 180_000
 DESK_PROMPT_CHARS = 320_000  # Skill 71's long-form guide is 194,000 characters and governs the copy whole
+SHORT_TEXTS = "finished_words"  # the criterion the engine's desk asks a copy review for by this name (desk.py finished)
 LOWEST_SCORE = 8  # Skill 71's stage contract, for the copy
 MAX_REPAIRS = 3  # the copy guides' own limit
-LAST_ASK_SECONDS = 500  # Skill 71's runner ends a writer after 900 seconds, and one answer may take --timeout of them
+SESSION_SECONDS = 880  # Skill 71's runner ends a writer after 900 seconds
+LAST_ASK_SECONDS = 650  # the longest answer of a model that thinks took 190 seconds, so a repair asked for by now still ends in time
 RETURNED = "The reviewer failed this item. Defects:"  # the runner's own words when a review sends an item back
 DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TIMEOUT = 60.0
@@ -530,12 +532,20 @@ def _json_object(text: str, label: str) -> Dict[str, Any]:
             lines = lines[:-1]
         raw = "\n".join(lines).strip()
     try:
-        value = json.loads(raw)
+        value, _ = json.JSONDecoder().raw_decode(raw)  # a mark too many after the object is no part of it
     except (ValueError, TypeError):
         raise ItemFailed(f"The model did not answer with JSON for the {label}.") from None
     if not isinstance(value, dict):
         raise ItemFailed(f"The model's {label} answer is not a JSON object.")
     return value
+
+
+def _json_answer(ask: Callable[[], str], label: str) -> Dict[str, Any]:
+    """The model's JSON object; an answer that is none is asked for once more."""
+    try:
+        return _json_object(ask(), label)
+    except ItemFailed:
+        return _json_object(ask(), label)
 
 
 # ---------------------------------------------------------------------------
@@ -581,15 +591,19 @@ def _work(route: Route, brief: Dict[str, Any], material: str,
         "## Expected outputs\n\n" + "\n".join(f"- {path}" for path in outputs) + "\n\n"
         "Return the JSON object now."
     )
-    answer = _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                       max_tokens, timeout)
-    data = _json_object(answer, "item")
+    data = _json_answer(lambda: _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                                          max_tokens, timeout), "item")
     if "files" in data:
         files = data.get("files")
         extra_note = data.get("note") if isinstance(data.get("note"), str) else None
     else:
         files = data
         extra_note = None
+    if isinstance(files, dict) and "note" in files and "note" not in brief["outputs"]:
+        # Many models put the note the brief asks for among the files. Only this one key; every other unnamed file is refused.
+        files = dict(files)
+        misplaced = files.pop("note")
+        extra_note = extra_note or (misplaced if isinstance(misplaced, str) else None)
     return files, extra_note
 
 
@@ -606,9 +620,10 @@ def _failures(desk: Path, skill_root: Path, run: Path, stage: str) -> List[str]:
 
 
 def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: WriteGuard, desk: Path, skill_root: Path,
-                  stage: str, max_tokens: int, timeout: float) -> List[Path]:
-    """Make every output that is not there yet, then have the writer repair what the checks or a reviewer refused."""
-    started = time.monotonic()
+                  stage: str, max_tokens: int, timeout: float) -> Tuple[List[Path], str]:
+    """Make every output that is not there yet, then have the writer repair what the checks or a reviewer refused.
+    Answers the outputs and the writer's own notes."""
+    started, notes = time.monotonic(), []
 
     def on_disk() -> Dict[str, str]:
         found = {key: path.read_text(encoding="utf-8") for key, path in guard.outputs.items() if path.is_file()}
@@ -622,7 +637,8 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
         if key in made:
             continue
         # The first file is written from the guides, the others from the files before them.
-        files, _ = _work(route, brief, shown(made) or material, max_tokens, timeout, [key])
+        files, note = _work(route, brief, shown(made) or material, max_tokens, timeout, [key])
+        notes.append(note)
         guard.write_outputs({name: text for name, text in files.items() if name == key} or files, partial=True)
     _, returned, defects = brief["text"].partition(RETURNED)
     failures = [defects.split("\n\n")[0].strip()] if returned else _failures(desk, skill_root, guard.run_dir, stage)
@@ -632,12 +648,13 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
         asked = {**brief, "text": brief["text"] + "\n\n## What is wrong with the files now\n\n" + "\n".join(f"- {one}" for one in failures)
                  + "\n\nReturn every file that has to change, whole, and no other. Change only what these lines name, "
                  "and carry a changed sentence into every file that holds it."}
-        files, _ = _work(route, asked, shown(on_disk()), max_tokens, timeout)
+        files, note = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, SESSION_SECONDS - (time.monotonic() - started)))
+        notes.append(note)
         guard.write_outputs(files, partial=True)
         failures = _failures(desk, skill_root, guard.run_dir, stage)
     if failures:
         raise ItemFailed("; ".join(failures))
-    return list(guard.outputs.values())
+    return list(guard.outputs.values()), "\n\n".join(filter(None, notes))
 
 
 def _review(route: Route, brief: Dict[str, Any], material: str,
@@ -648,15 +665,16 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
         "{\"score\": <0-10>, \"note\": \"<at least 40 characters of evidence>\"}}, "
         "\"verdict\": \"pass\"|\"fail\", \"defects\": \"<named defects on a fail>\"}."
     )
+    short_texts = SHORT_TEXTS in brief["text"]  # an engine from before this rule does not ask for it
     user = (
         f"Objective: {brief['objective'] or brief['path'].name}\n\n"
         f"## Brief\n\n{brief['text']}\n\n"
         f"## Files the brief names\n\n{material or '(none)'}\n\n"
         "Score what is on disk and return the JSON object now."
+        + (f" One of its criteria is named {SHORT_TEXTS}." if short_texts else "")
     )
-    answer = _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                       max_tokens, timeout)
-    scores = _json_object(answer, "review")
+    scores = _json_answer(lambda: _complete(route, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                                            max_tokens, timeout), "review")
     criteria = scores.get("criteria")
     if not isinstance(criteria, dict) or not criteria:
         raise ItemFailed("the review has no criteria scores")
@@ -671,6 +689,8 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
         if not isinstance(note, str) or len(note.strip()) < 40:
             raise ItemFailed(f"review criterion {name!r} has no evidence note of 40 characters or more")
         clean[name.strip()] = {"score": score, "note": note.strip()}
+    if short_texts and not any(SHORT_TEXTS in re.sub(r"[\W_]+", "_", name.lower()) for name in clean):
+        raise ItemFailed(f"the review did not score {SHORT_TEXTS}, so nobody judged the page's short texts")
     verdict = scores.get("verdict")
     if verdict not in ("pass", "fail"):
         raise ItemFailed("the review verdict must be pass or fail")
@@ -795,7 +815,7 @@ def run_item(
     try:
         if kind == "work":
             if desk is not None:
-                written, model_note = _work_checked(route, brief, material, write_guard, desk, skill_root, stage, max_tokens, timeout), None
+                written, model_note = _work_checked(route, brief, material, write_guard, desk, skill_root, stage, max_tokens, timeout)
             else:
                 files, model_note = _work(route, brief, material, max_tokens, timeout)
                 written = write_guard.write_outputs(files)

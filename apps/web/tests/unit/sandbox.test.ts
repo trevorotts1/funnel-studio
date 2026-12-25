@@ -118,13 +118,18 @@ class StandInSandbox implements JobSandbox {
   async runCommand(params: SandboxRunCommandParams & { detached?: boolean }): Promise<any> {
     this.commands.push(params);
     assert.equal(params.detached, true, 'no keeper call holds the command');
-    let said: RunResult = { exitCode: 0 };
+    let said: RunResult | null = null;
     const command: NonNullable<StandInSandbox['command']> = {
-      cmdId: `cmd_${this.name}`, exitCode: null, stdout: async () => said.stdout ?? '', stderr: async () => said.stderr ?? '',
+      cmdId: `cmd_${this.name}`, exitCode: null, stdout: async () => said?.stdout ?? '', stderr: async () => said?.stderr ?? '',
+      // As Vercel does: a plain question never tells that the command ended, only one that waits for it.
+      wait: async () => {
+        if (!said) throw new Error('aborted: it still works');
+        return { ...command, exitCode: said.exitCode };
+      },
     };
     this.command = command;
     void this.behaviour(params, this).then(
-      (result) => { said = result; command.exitCode = result.exitCode; },
+      (result) => { said = result; },
       (error) => { command.broke = error; },
     );
     return { ...command };
@@ -602,6 +607,28 @@ test('F101-A4: a sandbox over its time limit is destroyed and the keeper takes t
   assert.equal(cap.sandboxes[1].stopCalls, 1, 'the second sandbox was destroyed when the job ended');
   const finished = (await store.getJob(job.job_id)) as JobRow;
   assert.deepEqual([finished.state, finished.attempts, finished.lease_expires_at], ['done', 2, null]);
+});
+
+test('F101-A4: a job Vercel ended at its limit goes on in a new computer, one killed before it fails, and a stopped one stays stopped', async () => {
+  for (const exitCode of [143, 137]) {
+    for (const [endsAt, stop, state, computers] of [[30 * 60, false, 'done', 2], [20 * 60, false, 'failed', 1], [30 * 60, true, 'stopped', 1]] as const) {
+      const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+      const job = await seedHeavy(store, 'req_f101_limit', 'run_f101_limit');
+      let nowSeconds = 0;
+      let finish: (result: RunResult) => void = () => undefined;
+      const cap = makeFactory(() => new Promise((ended) => (finish = ended)), async () => ({ exitCode: 0 }));
+      const runner = createSandboxJobRunner({
+        addresses: ADDRESSES, readJobSecrets: () => JOB_SECRETS, createSandbox: cap.factory, ...cap.kept, keepComputer: keptIn(store),
+      });
+      await minute(store, runner, () => at(nowSeconds));
+      for (nowSeconds = 60; nowSeconds < endsAt; nowSeconds += 60) await minute(store, runner, () => at(nowSeconds));
+      finish({ exitCode, stderr: 'Terminated' });
+      if (stop) await requestJobStop(store, job.job_id, A, at(nowSeconds));
+      await minute(store, runner, () => at(nowSeconds));
+      const ended = (await store.getJob(job.job_id)) as JobRow;
+      assert.deepEqual([ended.state, cap.creates.length, cap.sandboxes[0].stopCalls], [state, computers, 1], `${exitCode} at ${endsAt}`);
+    }
+  }
 });
 
 test('F101-A4: a running job renews its lease while the sandbox runs and a stop destroys the sandbox', async () => {

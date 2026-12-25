@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import '../setup/safe-assert';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { makeConnectHandlers } from '../../src/app/api/connect/route-factory';
+import { TestOutcomeLine } from '../../src/components/connect/ConnectionsWindow';
 import { createEngineConnectionTester, createSupabaseCafLinker } from '../../src/components/connect/supabase-adapters';
 import { SESSION_HEADER } from '../../src/lib/auth/session-constants';
 import { createConnectService, type ConvertAndFlowReport, type ModelConnectionRecord } from '../../src/lib/connect';
@@ -55,6 +58,7 @@ function world() {
         state.modelSaves += 1;
         state.models = records;
       },
+      removeModelConnection: async () => {},
       loadConvertAndFlow: async () => caf,
       saveConvertAndFlow: async () => {},
     },
@@ -148,6 +152,17 @@ test('CF-8 a connection added with its model tests healthy; one stored without a
     assert.equal(stored?.healthy, true);
     assert.equal(w.state.models[0].healthy, false);
   });
+});
+
+test('a test that passes still carries what the engine says of this model and pages', async () => {
+  const w = world();
+  const note = 'The connected AI model, example-model, is not proven for pages yet.';
+  await withEngine(() => Response.json({ passed: true, reason: note }), async () => {
+    const answer = await w.post(TEST_MODEL);
+    assert.deepEqual([answer.body.passed, answer.body.reason], [true, note]);
+  });
+  assert.ok(renderToStaticMarkup(createElement(TestOutcomeLine, { result: { passed: true, reason: note } })).includes(`Test passed. ${note}`));
+  assert.ok(renderToStaticMarkup(createElement(TestOutcomeLine, { result: { passed: true, reason: null } })).includes('>Test passed.<'));
 });
 
 test('CF-8 a failing or refusing engine shows a reason, hides the key and changes nothing', async () => {

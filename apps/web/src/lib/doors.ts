@@ -1468,6 +1468,20 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
     }
     await deps.store.importCampaigns(companyId, file, nowIso);
   }
+  // The app opens a campaign from a chat linked to it, so each moved campaign gets one; the same file again finds it.
+  for (const record of file.campaigns) {
+    const runId = String(record.run_id);
+    const { chat } = await deps.store.createChat({
+      chat_id: chatIdForRequest(companyId, `move:${runId}`),
+      company_id: companyId,
+      title: titleFromFirstMessage(typeof record.goal === 'string' && record.goal.trim() ? record.goal : runId),
+      state: 'idle',
+      last_activity_at: nowIso,
+      hidden: false,
+      created_at: nowIso,
+    });
+    await deps.store.linkChatRun(companyId, chat.chat_id, runId);
+  }
   return jsonResponse(
     okBody(ctx, call, {
       direction: 'import',

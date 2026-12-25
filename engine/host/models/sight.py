@@ -13,74 +13,55 @@ from typing import Dict, List
 
 from .records import InvalidInput
 
-CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-# 3 by 5 block glyphs, rows top to bottom.
+# 5 by 7 letters, rows top to bottom: only the ones no model takes for another. Skill 71 draws its own sight test with the
+# same shapes, and every model tried read them, while smaller ones (3 by 5) were misread.
 _FONT_TEXT = {
-    "A": "010/101/111/101/101",
-    "B": "110/101/110/101/110",
-    "C": "011/100/100/100/011",
-    "D": "110/101/101/101/110",
-    "E": "111/100/110/100/111",
-    "F": "111/100/110/100/100",
-    "G": "011/100/101/101/011",
-    "H": "101/101/111/101/101",
-    "I": "111/010/010/010/111",
-    "J": "001/001/001/101/010",
-    "K": "101/101/110/101/101",
-    "L": "100/100/100/100/111",
-    "M": "101/111/101/101/101",
-    "N": "110/101/101/101/101",
-    "O": "010/101/101/101/010",
-    "P": "110/101/110/100/100",
-    "Q": "010/101/101/111/011",
-    "R": "110/101/110/101/101",
-    "S": "011/100/010/001/110",
-    "T": "111/010/010/010/010",
-    "U": "101/101/101/101/111",
-    "V": "101/101/101/101/010",
-    "W": "101/101/101/111/101",
-    "X": "101/101/010/101/101",
-    "Y": "101/101/010/010/010",
-    "Z": "111/001/010/100/111",
-    "0": "111/101/101/101/111",
-    "1": "010/110/010/010/111",
-    "2": "110/001/010/100/111",
-    "3": "110/001/010/001/110",
-    "4": "101/101/111/001/001",
-    "5": "111/100/110/001/110",
-    "6": "011/100/111/101/111",
-    "7": "111/001/010/010/010",
-    "8": "111/101/111/101/111",
-    "9": "111/101/111/001/110",
+    "A": "01110/10001/10001/11111/10001/10001/10001",
+    "E": "11111/10000/10000/11110/10000/10000/11111",
+    "F": "11111/10000/10000/11110/10000/10000/10000",
+    "H": "10001/10001/10001/11111/10001/10001/10001",
+    "K": "10001/10010/10100/11000/10100/10010/10001",
+    "L": "10000/10000/10000/10000/10000/10000/11111",
+    "M": "10001/11011/10101/10101/10001/10001/10001",
+    "P": "11110/10001/10001/11110/10000/10000/10000",
+    "R": "11110/10001/10001/11110/10100/10010/10001",
+    "T": "11111/00100/00100/00100/00100/00100/00100",
+    "X": "10001/10001/01010/00100/01010/10001/10001",
+    "Y": "10001/10001/01010/00100/00100/00100/00100",
+    "Z": "11111/00001/00010/00100/01000/10000/11111",
 }
 _GLYPHS: Dict[str, List[str]] = {char: rows.split("/") for char, rows in _FONT_TEXT.items()}
+CODE_ALPHABET = "".join(_GLYPHS)
 
-_GLYPH_WIDTH = 3
-_GLYPH_HEIGHT = 5
+_GLYPH_WIDTH = 5
+_GLYPH_HEIGHT = 7
 _GLYPH_GAP = 1
 
 
 def check_code_word(code_word: str) -> str:
     if not isinstance(code_word, str) or not (4 <= len(code_word) <= 12):
-        raise InvalidInput("a code word is 4 to 12 capital letters or digits")
+        raise InvalidInput("a code word is 4 to 12 capital letters")
     for char in code_word:
         if char not in _GLYPHS:
-            raise InvalidInput("a code word uses capital letters and digits only")
+            raise InvalidInput(f"a code word uses only the letters {CODE_ALPHABET}")
     return code_word
 
 
-def make_code_word(length: int = 6) -> str:
+def make_code_word(length: int = 7) -> str:
+    """Never the same letter twice in a row: a model that sees can read the two as one."""
     if not isinstance(length, int) or isinstance(length, bool) or not (4 <= length <= 12):
         raise InvalidInput("a code word is 4 to 12 characters long")
-    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(length))
+    word = ""
+    while len(word) < length:
+        word += secrets.choice([char for char in CODE_ALPHABET if char != word[-1:]])
+    return word
 
 
 def _chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
 
-def make_code_picture_png(code_word: str, *, scale: int = 16, margin: int = 24) -> bytes:
+def make_code_picture_png(code_word: str, *, scale: int = 18, margin: int = 36) -> bytes:
     """A grayscale PNG with the code word drawn in black blocks on white."""
     word = check_code_word(code_word)
     if not isinstance(scale, int) or isinstance(scale, bool) or scale < 4:

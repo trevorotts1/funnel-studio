@@ -5,6 +5,7 @@ import { canonicalJson, idSchema, lineSchema, timeSchema } from './contract/comm
 import { parseEd25519PublicKey, verifyEd25519Signature } from './auth/keys';
 import type { AuthStore } from './auth/store';
 import { callEngine } from './engine';
+import { opensConvertAndFlow } from './jobs';
 import {
   CAF_SIGNIN_DONE_LINE,
   CAF_SIGNIN_IDLE_LINE,
@@ -45,6 +46,7 @@ export const CAF_STATES = ['linked', 'not_linked', 'needs_attention'] as const;
 export type CafLinkState = (typeof CAF_STATES)[number];
 
 export const CAF_NEEDS_SIGN_IN_LINE = 'needs you to sign in again';
+export const CAF_SIGN_IN_FIRST_LINE = 'needs you to sign in once before a page can go into Convert & Flow';
 export const CAF_NOT_LINKED_LINE = 'Convert & Flow is not linked yet. Link it in Connections.';
 export const CAF_SIGNIN_START_UNAVAILABLE = 'The sign-in window is not available right now.';
 export const CAF_LINK_REQUEST_MAX_AGE_MS = 60_000;
@@ -55,7 +57,8 @@ const SECRET_LINE = z.string().min(1).max(8192).refine((value) => !/[\r\n\0]/.te
 export const cafLinkValuesSchema = z.strictObject({
   location_id: SECRET_LINE,
   private_token: SECRET_LINE,
-  signin_token: SECRET_LINE,
+  // Only putting a page into Convert & Flow needs it, and a box may hold none: the owner is asked for it then.
+  signin_token: SECRET_LINE.optional(),
 });
 export type CafLinkValues = z.infer<typeof cafLinkValuesSchema>;
 
@@ -127,9 +130,10 @@ function contractTime(value: unknown): string {
   return toUtcSeconds(parsed);
 }
 
-export function linkWaitingLine(record: CafLinkRecord | null): string | null {
+// Work that writes pages is given the account's id and key and no sign-in, so a dead sign-in does not hold it.
+export function linkWaitingLine(record: CafLinkRecord | null, withSignIn = true): string | null {
   if (!record || record.state === 'not_linked') return CAF_NOT_LINKED_LINE;
-  if (record.state === 'needs_attention') return record.note ?? CAF_NEEDS_SIGN_IN_LINE;
+  if (record.state === 'needs_attention' && withSignIn) return record.note ?? CAF_NEEDS_SIGN_IN_LINE;
   return null;
 }
 
@@ -354,6 +358,8 @@ export class MemoryCafLinkStore implements CafLinkStore {
       if (job.company_id !== companyId) continue;
       if (job.kind !== 'heavy') continue;
       if (job.state !== 'queued' && job.state !== 'running') continue;
+      const deadSignIn = this.connectionRow(companyId)?.state === 'needs_attention';
+      if (deadSignIn && !opensConvertAndFlow({ payload: (job.payload ?? {}) as Record<string, unknown> })) continue;
       job.state = 'waiting';
       job.waiting_on = 'sign-in';
       job.reason = line;
@@ -386,9 +392,12 @@ export class MemoryCafLinkStore implements CafLinkStore {
     idSchema.parse(companyId);
     const existing = this.connectionRow(companyId);
     const linkedAt = typeof existing?.linked_at === 'string' ? existing.linked_at : this.nowIso();
+    if (checked.signin_token === undefined && this.vault.get(this.vaultKey(companyId, 'caf_location_id')) !== checked.location_id) {
+      this.vault.delete(this.vaultKey(companyId, 'caf_signin_token')); // it was another account's
+    }
     this.vault.set(this.vaultKey(companyId, 'caf_location_id'), checked.location_id);
     this.vault.set(this.vaultKey(companyId, 'caf_private_token'), checked.private_token);
-    this.vault.set(this.vaultKey(companyId, 'caf_signin_token'), checked.signin_token);
+    if (checked.signin_token !== undefined) this.vault.set(this.vaultKey(companyId, 'caf_signin_token'), checked.signin_token);
     return this.upsertConnection(companyId, { state: 'linked', note: null, linked_at: linkedAt });
   }
 
@@ -546,7 +555,7 @@ export class SupabaseCafLinkStore implements CafLinkStore {
         p_company_id: companyId,
         p_location_id: checked.location_id,
         p_private_token: checked.private_token,
-        p_signin_token: checked.signin_token,
+        p_signin_token: checked.signin_token ?? null,
       },
       'The Convert & Flow link could not be saved.',
     );
@@ -663,7 +672,7 @@ export class CafLinkService {
     return publicCafLinkView(record, companyId);
   }
 
-  // Bring the three named values once, inside a signed request from the
+  // Bring the named values once, inside a signed request from the
   // paired box, after the owner's yes; put them in Vault. A link that is
   // refused on the way leaves the earlier link and its campaigns as they were.
   async linkFromBox(input: {
@@ -703,8 +712,8 @@ export class CafLinkService {
     return publicCafLinkView(record, companyId);
   }
 
-  async markDeadToken(companyId: string): Promise<CafLinkView> {
-    const record = await this.store.markNeedsSignIn(companyId, CAF_NEEDS_SIGN_IN_LINE);
+  async markDeadToken(companyId: string, line = CAF_NEEDS_SIGN_IN_LINE): Promise<CafLinkView> {
+    const record = await this.store.markNeedsSignIn(companyId, line);
     return publicCafLinkView(record, companyId);
   }
 
@@ -737,26 +746,32 @@ export class CafLinkService {
     };
   }
 
-  async browserJobGate(companyId: string): Promise<CafBrowserJobGate> {
+  async browserJobGate(companyId: string, withSignIn = true): Promise<CafBrowserJobGate> {
     const record = await this.store.getRecord(companyId);
-    const line = linkWaitingLine(record);
+    const line = linkWaitingLine(record, withSignIn);
     if (line === null) return { allowed: true, waiting_on: null, line: null };
     return { allowed: false, waiting_on: 'sign-in', line };
   }
 
   // The one hand-over path for a job: the store's function checks the live
   // lease, logs every read and never logs a value; the env names are Skill 6's.
+  // The sign-in is left out for work that has no use for it, and when the link was brought without one.
   async handOverForJob(
     job: { job_id: string; company_id: string },
     readBy = 'job_runner',
+    withSignIn = true,
   ): Promise<Record<string, string>> {
     const record = await this.store.getRecord(job.company_id);
-    const line = linkWaitingLine(record);
+    const line = linkWaitingLine(record, withSignIn);
     if (line !== null) throw new CafWaiting(line);
     const env: Record<string, string> = {};
     for (const name of CAF_SECRET_NAMES) {
-      const value = await this.store.handOverSecret(job.company_id, name, job.job_id, readBy);
-      env[CAF_SKILL6_ENV_NAMES[name]] = value;
+      if (name === 'caf_signin_token' && !withSignIn) continue;
+      const value = await this.store.handOverSecret(job.company_id, name, job.job_id, readBy).catch((error: unknown) => {
+        if (name === 'caf_signin_token' && error instanceof CafRefusal && error.code === 'secret_not_found') return null;
+        throw error;
+      });
+      if (value !== null) env[CAF_SKILL6_ENV_NAMES[name]] = value;
     }
     return env;
   }

@@ -22,6 +22,7 @@ if (_REPO_ROOT / "engine").is_dir() and str(_REPO_ROOT) not in sys.path:
 
 from engine import fetch_pack  # noqa: E402
 from engine.host.approvals import cloud_approvals_module  # noqa: E402
+from engine.host.crash import log_crash  # noqa: E402
 from engine.host.compose import EngineHost, NeedsSandbox, company_files, composed_dispatcher, queue_for_sandbox  # noqa: E402
 
 PACK_DIR_ENV = "UFA_PACK_ROOT"
@@ -121,6 +122,7 @@ def handle_command(payload: Any, *, dispatcher_factory: Optional[Callable[[], An
     except EngineEntryError as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:  # a missing pack or connection never prints a secret or an internal value
+        log_crash("starting the engine", exc)
         return {"ok": False, "error": f"the engine could not be started: {type(exc).__name__}"}
     try:
         if command["action"] == TICK_ACTION:
@@ -130,6 +132,7 @@ def handle_command(payload: Any, *, dispatcher_factory: Optional[Callable[[], An
     except NeedsSandbox:
         result = queue_for_sandbox(dispatcher, command)
     except Exception as exc:  # the engine's own refusal or contract failure is reported plainly
+        log_crash("the app's command", exc)
         return {"ok": False, "error": f"the engine refused the command: {type(exc).__name__}"}
     if not isinstance(result, dict):
         return {"ok": False, "error": "the engine returned no Result"}

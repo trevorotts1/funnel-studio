@@ -897,8 +897,9 @@ export async function createCompany(
 }
 
 const CAMPAIGNS_NOT_MOVED =
-  "This company's campaigns are not moved into the app yet, so it was not switched on. On the company's own box run: " +
-  'python3 -m ufa.campaign.commands.run move --client <the company id Command Center uses>. A box with no campaign needs it too.';
+  "This company's campaigns are not moved into the app yet, so it was not switched on. Ask the owner to open Settings in " +
+  'Command Center and press "Move my campaigns from this box" under "Connect Funnel Studio". A box with no campaign says so ' +
+  'by itself when the owner sends the Convert & Flow sign-in there.';
 
 export async function switchCompanyApp(
   deps: Pick<SupportDeps, 'store' | 'namedAccounts'>,
