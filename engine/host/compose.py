@@ -592,6 +592,29 @@ class EngineBridge:
         key = next(iter(given.values()))[1]
         return {**command, "command_id": "command:" + digest(key), "request_key": key, "approval_refs": [yes[0] for yes in given.values()]}
 
+    def build_first(self, page: Any) -> Optional[Dict[str, Any]]:
+        """The answer to page.check while the owner's yes to building that page stands unused: agents measured the page in
+        place of building it, and the turn ended with nothing built. This starts nothing itself.
+
+        A yes that ever started a build, or that is older than a stop, is not pointed at: the owner is asked first."""
+        key = str(page).removeprefix(f"{self.run_id}:").split(":")[0]
+        for action, version in (("page.build", "A"), ("page.build_version_b", "B")):
+            build = {**self.scope(self.run_id), "action": action, "inputs": None, "approval_refs": [],
+                     "target": {"kind": "page", "id": f"{self.run_id}:{key}:{version}"}}
+            for approval_id in self.with_yes(build)["approval_refs"]:
+                approval = self.dispatcher.modules["approvals"].read(self.company_id, approval_id)
+                if approval["request"]["kind"] != "plan_build" or rows(
+                        self.dispatcher.host, "SELECT 1 FROM commands WHERE client_id = %s AND run_id = %s AND ("
+                        "(command_text::jsonb -> 'approval_refs' @> to_jsonb(%s::text) AND result_state IS DISTINCT FROM 'refused') OR "
+                        "(command_text::jsonb ->> 'action' = 'campaign.stop' AND result_text::jsonb ->> 'observed_at' >= %s))",
+                        (self.company_id, self.run_id, approval_id, approval["decided_at"])):
+                    continue
+                return {"state": "refused", "failure_code": "missing_prerequisite", "details": {},
+                        "message": f"Nothing was checked. The owner's yes to {action} is there and unused, and that build is not started yet.",
+                        "recovery_action": f"Send {action} now, with all its inputs as the owner's yes says them. Nothing has to be looked up "
+                                           "first" + ("; promise_id is the page_key when no promise is known." if version == "A" else ".")}
+        return None
+
     def _kept(self, request_key: str) -> Any:
         """What the store holds for a request: (the command, the state of its Result), or None.  A plan build that built
         nothing and a publish that did not carry out its yes are `refused`."""
@@ -621,6 +644,9 @@ class EngineBridge:
         if name == "campaign.start" and self.store.get(self.company_id, "campaign", self.run_id):
             self.run_id = self.new_run
         inputs = dict(inputs)
+        first = self.build_first(inputs.get("page_key")) if name == "page.check" else None
+        if first:
+            return first
         asked = digest(self.run_id, name, inputs)
         earlier = {"state": "refused"}
         while earlier and earlier["state"] == "refused":  # a turn that goes on counts from 1 again, and a refused command did nothing
