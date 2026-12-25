@@ -63,7 +63,7 @@ import {
   type ModelCredential,
   type SandboxFactory,
 } from './sandbox';
-import { createSessionThreadDeps, prepareTurnForAgent, promoteQueuedAfterTurn, type ThreadDeps } from './thread';
+import { createSessionThreadDeps, prepareTurnForAgent, promoteQueuedAfterTurn, stopChatBuilds, type ThreadDeps } from './thread';
 
 // The engine function's own host-level action for the pinned engine's timed work.
 export const ENGINE_TICK_ACTION = 'engine.tick';
@@ -854,7 +854,11 @@ export function createProductionJobRunner(options: ProductionJobRunnerOptions = 
         }
         outcome = { state: 'failed', reason: words(error instanceof Error ? error.message : null) ?? 'The job failed.' };
       }
-      if (await ctx.shouldStop()) outcome = { state: 'stopped' };
+      if (await ctx.shouldStop()) {
+        outcome = { state: 'stopped' };
+        // A build this turn still asked for after the owner pressed Stop.
+        if (job.kind === 'turn' && job.chat_id) await stopChatBuilds(rt.jobs, job.company_id, job.chat_id, now());
+      }
       if (job.kind === 'turn') await settleChat(rt, job, outcome);
       return outcome;
     } finally {

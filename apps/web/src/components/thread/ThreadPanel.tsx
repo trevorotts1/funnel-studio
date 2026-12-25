@@ -687,19 +687,23 @@ export function ThreadPanel({
       </div>
 
       <div className="fs-thread-composer">
-        {view.working && chatId ? (
+        {(view.working || view.build) && chatId ? (
           <div className="fs-thread-meta">
-            <span>The agent is working. Messages you send are added to the queue.</span>
+            <span>
+              {view.working
+                ? 'The agent is working. Messages you send are added to the queue.'
+                : 'A longer job is being worked on. You can go on writing.'}
+            </span>
             {view.active_job?.waiting_on === 'model' ? (
               <button type="button" className="fs-btn" onClick={() => void tryAgain()}>
                 Try again
               </button>
             ) : null}
-            {view.active_job && !view.active_job_stop_requested ? (
+            {(view.active_job && !view.active_job_stop_requested) || view.build === 'working' ? (
               <button type="button" className="fs-btn" onClick={() => void stopAgent()}>
                 Stop
               </button>
-            ) : view.active_job_stop_requested ? (
+            ) : view.active_job_stop_requested || view.build === 'stopping' ? (
               <span>Stop asked once.</span>
             ) : null}
           </div>

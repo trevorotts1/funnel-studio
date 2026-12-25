@@ -1480,6 +1480,21 @@ test('F75-A3: Stop has the engine stop the campaign for this chat, and its stopp
   ]);
 });
 
+test('F75-A3: a build the turn still asks for after Stop was pressed does not run', async () => {
+  const h = harness(async (body) => {
+    if (body.op === 'turn') {
+      await stopTurn(chatDeps(h), asOwner, CHAT);
+      await queue(h.jobs, 'heavy', 'heavy:late', { command: [] }, { chat_id: CHAT, run_id: RUN });
+    }
+    return { state: 'done' };
+  });
+  await queueTurn(h.jobs);
+  await h.keep(false);
+  const [late] = await h.jobs.listJobs({ company_id: A, kind: 'heavy' });
+  assert.equal(late.state, 'stopped');
+  assert.deepEqual(h.sandboxes, []);
+});
+
 test('F75-A3: a queued message starts after the running turn although nobody opens the chat', async () => {
   const h = harness(() => ({ state: 'done' }));
   h.db.tables.queued_messages = [
