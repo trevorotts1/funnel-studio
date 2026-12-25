@@ -85,7 +85,12 @@ on its box exactly as before; the box's engine is the one authority for
 campaigns.
 
 **On for a company.** Before switching on, the company is moved once (F116).
-One command on the client's box does the whole move, after the box is paired:
+After the box is paired the owner does it in Command Center: Settings, "Connect
+Funnel Studio", "Move my campaigns from this box". The card says how many
+campaigns the box holds and moves them after the owner's yes. A box with no
+campaign, page or quiz is done by itself when the owner sends the Convert & Flow
+sign-in there. No client types a command: Command Center starts the engine's own
+move, which support can also run by hand on the box:
 
 ```
 python3 -m ufa.campaign.commands.run move --client <the company id Command Center uses>
@@ -96,14 +101,14 @@ the box's engine makes one move file with a digest, Command Center
 (`/api/funnel-studio/move`) signs it and gives it to the door's
 `transfer_campaign` import, and both sides stamp the campaigns moved. From then
 on the box's engine reads them, never writes them and starts no new campaign.
-Nothing on the box is deleted. A box with no campaign needs the command too.
+Nothing on the box is deleted.
 `/admin` shows "Campaigns not moved yet" and refuses to turn the app on until it
 is done. The owner can send the Convert & Flow sign-in from Command Center's
 Settings as soon as the box is paired, before the app is on. Each moved campaign
 gets one chat in the app, which opens it.
-If the command stops half way, run it again. Only campaign records
-move: when the box also holds pages or quizzes the command says so and stops,
-unless `--campaigns-only` is added.
+If the move stops half way, press the button (or run the command) again. Only
+campaign records move: when the box also holds pages or quizzes the card says so
+before the yes, and the command stops unless `--campaigns-only` is added.
 Supabase is then the one authority for that company's campaigns; the box's
 engine hands every command to the app's cloud door (F115). Running the move a
 second time changes nothing; the move can be reversed the same way.
@@ -380,10 +385,10 @@ this section must be settled. If one is not, stop there.
      it, and makes a pairing code. The code works once, for ten minutes.
    - The owner opens Command Center, then Settings, then "Connect Funnel
      Studio", and pastes the code.
-   - The technical person runs the move command of section 2 on the client's
-     box, also when it has no campaign yet. Until it says done, `/admin` does
-     not turn the app on. Running it twice does no harm. (See open point 5
-     below.)
+   - The owner sends the Convert & Flow sign-in and presses "Move my campaigns
+     from this box" on the same card (section 2). Until the card says there is
+     nothing left to move, `/admin` does not turn the app on. Pressing twice
+     does no harm. (See open point 5 below.)
    - The app's engine must be working before the move: on a new database its
      first call makes the tables the campaigns go into.
    - Support switches the app on for that company. Every other company stays
