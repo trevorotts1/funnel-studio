@@ -212,7 +212,7 @@ class PageWriter(unittest.TestCase):
                 return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
             if len(self.reviews()) == 1 and messages in self.reviews():
                 note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}}, "verdict": "pass", "defects": ""})
+                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
 
         self.play = play
         said, _ = self.build()
@@ -232,7 +232,7 @@ class PageWriter(unittest.TestCase):
 
         def play(messages):
             if messages in self.reviews():
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}}, "verdict": "pass", "defects": ""})
+                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
 
         self.play = play
         said, _ = self.build()
@@ -243,6 +243,49 @@ class PageWriter(unittest.TestCase):
         self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
         self.assertEqual(len(self.reviews()), 1, "the new words have a review of their own")
         self.assertIn("promise scored 6", self.wanted_with("What is wrong with the files now")[0])
+
+    def test_a_building_note_and_a_broken_scrap_go_back_to_the_writer_and_the_reviewer_reads_every_short_text(self):
+        """Both lines stood under the buttons of real pages, past the review and past the look."""
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not refuse these lines yet")
+        self.answers()
+        right = page_author.WORDS["1"], page_author.WORDS["2"]
+        self.enterContext(mock.patch.dict(page_author.WORDS, {"1": (*right[0][:3], "No form; opens the checkout page."),
+                                                              "2": (*right[1][:3], "Missed it; recording yours.")}))
+
+        def play(messages):
+            if "What is wrong with the files now" in messages[-1]["content"]:
+                page_author.WORDS["1"], page_author.WORDS["2"] = right
+                return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        repairs = self.wanted_with("What is wrong with the files now")
+        self.assertEqual(len(repairs), 1, "one return, and both lines are named in it")
+        for words in ("'No form; opens the checkout page.' says how the page is built or works", "'Missed it; recording yours.' is two scraps"):
+            self.assertIn(words, repairs[0])
+        self.assertEqual(len(self.reviews()), 1)
+        read = self.reviews()[0][-1]["content"]
+        for words in ("- section 1, line under the button: One evening. One price.", "- section 6, headline: Who this class is for", "criterion named finished_words"):
+            self.assertIn(words, read)
+
+    def test_a_review_that_did_not_score_the_short_texts_is_asked_for_again(self):
+        """Without it nobody sees that the lines under the buttons were not judged."""
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not ask for this criterion yet")
+        self.answers()
+
+        def play(messages):
+            if messages in self.reviews() and len(self.reviews()) == 1:
+                note = "Read against the brief: the promise, the reader and the limits hold in the words on disk."
+                return json.dumps({"criteria": {"clarity": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, wanted = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertEqual((wanted, len(self.reviews())), (FILES, 2), "the reviewer is asked once more, the writer is not")
+        self.assertIn("One of its criteria is named finished_words.", self.reviews()[0][-1]["content"])
 
     def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
         """The copy check asked a real writer for a button to a form, the page's builder refused that one, and the build ended."""

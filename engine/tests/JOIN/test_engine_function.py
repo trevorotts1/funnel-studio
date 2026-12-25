@@ -522,6 +522,33 @@ class OwnPages(unittest.TestCase):
                                                                "rules": {"audience_tag": self.example["approved_tags"][0]}}]})
         self.assertIn("Live in this campaign now: solo version A.", self.bridge.page_state())
 
+    def test_a_new_chat_is_told_what_the_company_has_and_only_its_own(self):
+        """The owner of five campaigns asked a new chat for the pages made so far and read 'there are no pages on record for you'."""
+        from engine.host import compose
+        from ufa.core.contracts import tables
+
+        def told(company="company-1"):
+            bridge = compose.EngineBridge(self.bridge.dispatcher, {"company_id": company, "chat_id": "chat-new", "turn_id": "turn-new"})
+            return bridge.page_state()
+
+        self.assertIn("read just now: it has no campaign and no page yet", told())
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        self.assertIn("- Sign up solo owners: no page yet.", told())
+        self.stored_page()
+        self.assertRegex(told(), r"- Sign up solo owners: solo version A is (not )?ready\.\nAsked what there is or what was made, answer from this list, "
+                                 "and never say that there is nothing")
+        self.assertNotIn("Live in this campaign now: nothing", told())
+        example = tables.examples()["shapes"]["page_revision"]
+        for look, needs, word in (({**(example["look_receipt"] or {}), "status": "passed"}, False, "ready"), (None, True, "not ready")):
+            with mock.patch.object(self.store, "find", lambda company, kind, run_id=None: {
+                    "campaign": [{"run_id": "run-1", "offer_name": "Own Your Week"}],
+                    "page_revision": [{"run_id": "run-1", "record_id": "run-1:main:A", "body": {
+                        "page_key": "main", "version": "A", "look_receipt": look, "needs_look": needs}}]}.get(kind, []) if company == "company-1" else []):
+                self.assertIn(f"- Own Your Week: main version A is {word}.\n", told())
+                nothing = told("company-2")
+                self.assertIn("no campaign and no page yet", nothing)
+                self.assertNotIn("Own Your Week", nothing)
+
     def bridge_on(self, model):
         from engine.host import compose
         return compose.EngineBridge(self.bridge.dispatcher, {

@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from engine.host.approvals import cloud_approvals_module
 from engine.host.conductor import ConductorError
+from engine.host.conductor.conductor import one_line
 from engine.host.crash import log_crash
 from engine.host.models import ModelConnections
 from engine.host.models.records import MemoryStore, new_state
@@ -55,6 +56,7 @@ YES_IS_KEPT = "You said yes, and the agent does this next."
 PAGE_KEY = ("The page's short name only, such as solo. Never the full id run-...:solo:A: the campaign and the version are added to it "
             "by themselves.")
 PAGE_ID = "The page's full id with its campaign and version, such as run-...:solo:A. Never the short name alone."
+MOST_CAMPAIGNS = 30  # shortcut: a new chat is told only the newest by name, a list command when companies have more
 SIGN_IN_OVER = 77  # the job's exit when the sign-in is dead; lib/sandbox.ts reads it (3 is the engine's own "refused")
 # How Skill 6 (its STOP_AUTH, or its AuthBridgeError in words) and Skill 44 say that the stored sign-in stopped them.
 SIGN_IN_REFUSED = re.compile(r"STOP_AUTH|AuthBridgeError|session-expired|refresh token|Firebase token", re.IGNORECASE)
@@ -494,15 +496,40 @@ class EngineBridge:
         return tools
 
     def page_state(self) -> str:
-        """Which pages of this campaign are live, from the records a publish leaves, so the agent does not guess."""
-        live = {(record["body"].get("page_key"), record["body"].get("version"))
-                for record in self.store.find(self.company_id, "skill06_publish", run_id=self.run_id) if record["body"].get("published") is True}
-        live |= {(page["page_key"], version["version"]) for record in self.store.find(self.company_id, "destination", run_id=self.run_id)
-                 for page in record["pages"] if page["state"] == "published" for version in page["versions"] if version["page_id"]}
-        said = ", ".join(f"{key} version {version}" for key, version in sorted(live, key=str))
+        """Which pages of this campaign are live, from the records a publish leaves, so the agent does not guess. With no campaign in
+        hand: what the company has on record, so a new chat is never taken for a company with nothing."""
+        campaigns = {one["run_id"]: one for one in self.store.find(self.company_id, "campaign")}
+        live = self.live()
+        here = ", ".join(f"{key} version {version}" for run_id, key, version in live if run_id == self.run_id)
+        said = f"Live in this campaign now: {here or 'nothing'}." if self.run_id in campaigns else self.on_record(campaigns, live)
         told = f"\nBefore you ask the owner anything about a new page, say this once in this chat: {self.model_words}" if self.model_words else ""
-        return (f"Live in this campaign now: {said or 'nothing'}. Call no other page or version live, and do not write that one stays live, "
+        return (f"{said} Call no other page or version live, and do not write that one stays live, "
                 f"unless a command's result says it was published.{told}")
+
+    def live(self) -> List[Any]:
+        """(campaign, page, version) of every page of this company that a publish left live."""
+        live = {(record["run_id"], record["body"].get("page_key"), record["body"].get("version"))
+                for record in self.store.find(self.company_id, "skill06_publish") if record["body"].get("published") is True}
+        live |= {(record["run_id"], page["page_key"], version["version"]) for record in self.store.find(self.company_id, "destination")
+                 for page in record["pages"] if page["state"] == "published" for version in page["versions"] if version["page_id"]}
+        return sorted(live, key=str)
+
+    def on_record(self, campaigns: Mapping[str, Any], live: Sequence[Any]) -> str:
+        """This company's campaigns and their pages; ready means what the app's own page list means by it (apps/web/src/lib/lists.ts)."""
+        if not campaigns:
+            return "The company's records were read just now: it has no campaign and no page yet."
+        pages: Dict[str, List[str]] = {}
+        for one in sorted(self.store.find(self.company_id, "page_revision"), key=lambda one: one["record_id"]):
+            body = one["body"]
+            passed = (body.get("look_receipt") or {}).get("status") == "passed" and body.get("needs_look") is False
+            word = "live" if (one["run_id"], body["page_key"], body["version"]) in live else "ready" if passed else "not ready"
+            pages.setdefault(one["run_id"], []).append(f"{body['page_key']} version {body['version']} is {word}")
+        told = [f"- {one_line(one.get('offer_name') or one.get('goal') or run_id, 120)}: {', '.join(pages.get(run_id) or ['no page yet'])}."
+                for run_id, one in campaigns.items()]
+        more = f"\n- and {len(told) - MOST_CAMPAIGNS} older campaigns." if len(told) > MOST_CAMPAIGNS else ""
+        return ("This chat has no campaign yet, but the company has these on record, read just now:\n" + "\n".join(told[-MOST_CAMPAIGNS:]) + more
+                + "\nAsked what there is or what was made, answer from this list, and never say that there is nothing. Each is worked on in its "
+                "own chat, not in this one.\n")
 
     def model_first(self, name: str, inputs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Before the owner's yes and before a cloud computer: a model known to fail stops here, an unproven one is named on the yes."""
