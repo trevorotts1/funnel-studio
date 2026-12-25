@@ -11,6 +11,7 @@
 // WALK_CC_DIR (a Command Center checkout with its packages), WALK_PACK (the pinned engine pack's archive),
 // WALK_BUILD_MINUTES (not needed: the minutes the model takes over version A on a made-up clock, clock.cjs, and the walk then ends),
 // UFA_AGENT_BROWSER (the agent-browser program) and UFA_HEADLESS_SHELL (a headless Chromium). The Python also needs what engine/image/Dockerfile installs.
+import { existsSync } from 'node:fs';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, generateKeyPairSync, randomBytes, sign as signWith, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
@@ -458,10 +459,16 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       // The one command a box runs to move its campaigns in, by the box's own engine (here the same pack's Skill 86).
       onBox: async (box: Box, ...words: string[]) => {
         const index = boxes.indexOf(box);
+        // A box holds the whole onboarding set, shared tools included; the app's own copy leaves some of it out.
+        const skills = join(dir, 'box-skills');
+        if (!existsSync(skills)) {
+          mkdirSync(skills);
+          execFileSync('tar', ['-xzf', setting('WALK_PACK'), '-C', skills]);
+        }
         const { stdout } = await promisify(execFile)(
           setting('WALK_PYTHON'), words,
           {
-            cwd: join(WEB, 'api/_engine/pack/86-ultimate-funnel-ai'),
+            cwd: join(skills, '86-ultimate-funnel-ai'),
             env: {
               PATH: process.env.PATH, PYTHONPATH: process.env.PYTHONPATH, PYTHONDONTWRITEBYTECODE: '1', SSL_CERT_FILE: ca,
               HOME: join(dir, `box-${index}`), OPENCLAW_ROOT: join(dir, `box-${index}`, '.openclaw'),
