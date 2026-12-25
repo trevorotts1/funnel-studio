@@ -2,7 +2,8 @@
 
 `EngineHost` is the engine's host in the cloud: its store is the worker connection of one company,
 its files are that company's own run folders, and no message leaves through it.  In the Vercel
-function Skills 6, 44 and 71 are not there, so a command that reaches for one becomes a heavy job;
+function Skills 6 and 71 are not there, and Skill 44 only reads lists of the account there (read_here), so any
+other command that reaches for one becomes a heavy job;
 the sandbox runs that job with this file as its entry:
 
     python3 -m engine.host.compose --client <id> --run <id> --action <name> --inputs-file <json>
@@ -57,6 +58,8 @@ PAGE_KEY = ("The page's short name only, such as solo. Never the full id run-...
             "by themselves.")
 PAGE_ID = "The page's full id with its campaign and version, such as run-...:solo:A. Never the short name alone."
 MOST_CAMPAIGNS = 30  # shortcut: a new chat is told only the newest by name, a list command when companies have more
+ACCOUNT_SETTINGS = ("GOHIGHLEVEL_API_KEY", "GOHIGHLEVEL_LOCATION_ID")  # what Skill 44 needs to read a list; the sign-in is not among them
+READ_SECONDS = 60  # a list that takes longer is read in the sandbox
 SIGN_IN_OVER = 77  # the job's exit when the sign-in is dead; lib/sandbox.ts reads it (3 is the engine's own "refused")
 # How Skill 6 (its STOP_AUTH, or its AuthBridgeError in words) and Skill 44 say that the stored sign-in stopped them.
 SIGN_IN_REFUSED = re.compile(r"STOP_AUTH|AuthBridgeError|session-expired|refresh token|Firebase token", re.IGNORECASE)
@@ -90,6 +93,8 @@ class EngineHost(CloudStoreHost):
             SkillPack(pack_root), workspace if workspace is not None else self._folder.name))
         self.sandbox, self.files, self.composed = sandbox, files, False
         self.sign_in_refused = False  # a skill said in this process that the sign-in stopped it
+        self.account: Dict[str, str] = {}  # the account's id and key, for this one turn
+        self.reading, self.could_not_read = False, False  # a list of the account is being read here, without a sandbox
         self.writes_pages = True  # Skill 71's writing stages get their worker from here (_page_worker)
 
     def store_connection(self) -> Any:
@@ -100,11 +105,28 @@ class EngineHost(CloudStoreHost):
         if self.composed and not self.sandbox:
             raise NeedsSandbox()
 
+    def skill_44(self) -> Optional[str]:
+        """Skill 44 as scripts/prepare-engine.mjs put it beside the engine; its digest was checked there."""
+        folder = Path(importlib.import_module("ufa.adapters.skill44").__file__).parents[4] / "44-convert-and-flow-operator"
+        return str(folder) if folder.is_dir() else None
+
     def skill_folder(self, skill: int) -> Optional[str]:
+        if self.reading and skill == 44:
+            return self.skill_44()
         self._only_in_sandbox()
         return self.base_host.skill_folder(skill) if self.sandbox else None
 
+    def _read_child(self, argv: Sequence[str], **given: Any) -> Dict[str, Any]:
+        given["environment"] = {**(given.get("environment") or {}), "PYTHONPATH": os.pathsep.join(path for path in sys.path if path),
+                                "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.environ.get("PATH", "/usr/bin:/bin")))}
+        answer = ToolboxHost(self.base_host.pack, self.base_host.workspace, settings=self.account).run_child(
+            argv, **{**given, "timeout_seconds": READ_SECONDS})
+        self.could_not_read = answer["timed_out"] or answer["exit_code"] in (126, 127) or "No module named" in answer["error_output"]
+        return answer
+
     def run_child(self, argv: Sequence[str], **given: Any) -> Dict[str, Any]:
+        if self.reading:
+            return self._read_child(argv, **given)
         self._only_in_sandbox()
         if self.sandbox and len(argv) > 1 and Path(str(argv[1])).name == "visual_repair.py":  # Skill 71's look
             stopped = look.stopped()
@@ -271,6 +293,23 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
             host.composed = before
 
     dispatcher._handlers["ads.match_page"] = match_page_here
+    read = dispatcher._handlers["records.read"]
+
+    def read_here(command: Mapping[str, Any]) -> Any:
+        """A list of the account needs its key, but no browser and no sign-in: it is read inside the turn, not in line behind a build.
+        One workflow needs the sign-in, so it stays the sandbox's; so does a read this place cannot do. Reading twice changes nothing."""
+        if host.sandbox or command["inputs"]["what"] == "workflow" or not host.skill_44() or not all(map(host.account.get, ACCOUNT_SETTINGS)):
+            return read(command)
+        host.reading, host.could_not_read = True, False
+        try:
+            result = read(command)
+        finally:
+            host.reading = False
+        if host.could_not_read:
+            raise NeedsSandbox()
+        return result
+
+    dispatcher._handlers["records.read"] = read_here
     act = dispatcher._handlers["approval.act"]
 
     def act_or_leave_it_to_the_agent(command: Mapping[str, Any]) -> Any:
@@ -879,6 +918,8 @@ def build_turn_deps(request: Mapping[str, Any]) -> Dict[str, Any]:
         raise ConductorError("the turn names no company")
     model = model_connections(company_id, request.get("model_connections"), request.get("secrets"), request.get("models"))
     dispatcher = make_dispatcher(company_id=company_id)
+    account = request.get("account") if isinstance(request.get("account"), Mapping) else {}
+    dispatcher.host.account = {name: account[name] for name in ACCOUNT_SETTINGS if isinstance(account.get(name), str)}
     bridge = EngineBridge(dispatcher, request)
     return {"model": model, "engine": bridge, "emit": bridge.emit, "state_store": TurnStates(dispatcher.host, company_id),
             "queue_long_work": bridge.queue_long_work}

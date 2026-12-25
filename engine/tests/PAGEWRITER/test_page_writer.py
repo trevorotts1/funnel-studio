@@ -236,13 +236,36 @@ class PageWriter(unittest.TestCase):
 
         self.play = play
         said, _ = self.build()
-        self.assertTrue(said.startswith("the writing of the page refused"), said)
+        if "review_message" in dir(adapter.skill71):
+            self.assertEqual(said, f"No page was made: its words did not pass our own review. {note} Ask for the page again and the writer starts from these remarks.")
+        else:
+            self.assertTrue(said.startswith("the writing of the page refused"), said)
         self.assertEqual(len(self.reviews()), 2, "one return, as before")
         self.play = lambda messages: None
         said, _ = self.build()
         self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
         self.assertEqual(len(self.reviews()), 1, "the new words have a review of their own")
         self.assertIn("promise scored 6", self.wanted_with("What is wrong with the files now")[0])
+
+    def test_a_step_that_stands_only_in_the_manuscript_goes_back_before_any_review(self):
+        if "told_apart" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not compare the three files yet")
+        self.answers()
+        right = page_author.WRITERS[FILES[0]]
+        extra = lambda brief: right(brief).replace("\n## Section 12", f"\n{len(page_author.STEPS) + 1}. Print the plan.\n\n## Section 12")  # noqa: E731
+        self.enterContext(mock.patch.dict(page_author.WRITERS, {FILES[0]: extra}))
+
+        def play(messages):
+            if "What is wrong with the files now" in messages[-1]["content"]:
+                page_author.WRITERS[FILES[0]] = right
+                return json.dumps({"files": {FILES[0]: right(messages[-1]["content"])}})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        repairs = self.wanted_with("What is wrong with the files now")
+        self.assertEqual((len(repairs), len(self.reviews())), (1, 1), "the desk found it, so the review's one return is still there")
+        self.assertIn("section 11, says 'Print the plan.', and copy/public-copy.md does not", repairs[0])
 
     def test_a_building_note_and_a_broken_scrap_go_back_to_the_writer_and_the_reviewer_reads_every_short_text(self):
         """Both lines stood under the buttons of real pages, past the review and past the look."""

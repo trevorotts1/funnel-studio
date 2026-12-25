@@ -643,7 +643,7 @@ class Engine(unittest.TestCase):
         for part in ("fetch_pack.py", "pin.json"):
             shutil.copy(REPO / "engine" / part, cls.root / "engine" / part)
         subprocess.run(["node", "scripts/prepare-engine.mjs"], cwd=web, check=True, env={**os.environ, "UFA_PACK_SOURCE": ARCHIVE})
-        assert [p.name for p in (web / "api/_engine/pack").iterdir()] == ["86-ultimate-funnel-ai"]
+        assert sorted(p.name for p in (web / "api/_engine/pack").iterdir()) == ["44-convert-and-flow-operator", "86-ultimate-funnel-ai"]
 
         cls.enterClassContext(mock.patch.dict(os.environ, {"UFA_ENGINE_SECRET": SECRET, "UFA_WORKER_DB_URL": DSN}))
         cls.enterClassContext(mock.patch.object(sys, "path", list(sys.path)))
@@ -820,6 +820,50 @@ class Engine(unittest.TestCase):
 
         done, answer = self.sandbox(run_id, jobs[0][5]["command"])  # this pack has no Skill 71, and the engine says so in its own Result
         self.assertEqual((done.returncode, answer["action"], answer["failure_code"]), (4, "page.check", "missing_prerequisite"), done.stderr)
+
+    def test_a_list_of_the_account_is_read_inside_the_turn_and_waits_behind_no_build(self):
+        """The real Skill 44 out of the pack; only the web is a stand-in: Convert & Flow's one answer."""
+        self.start()
+        key = "stand-in-account-key-0123456789"
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "sitecustomize.py").write_text(
+                "try:\n    import requests\nexcept ImportError:\n    requests = None\n"
+                "def send(self, request, **_):\n"
+                "    answer = requests.Response()\n"
+                f"    good = request.headers.get('Authorization') == 'Bearer {key}' and request.method == 'GET' and '/forms/' in request.url\n"
+                "    answer.status_code, answer.url, answer.request = 200 if good else 401, request.url, request\n"
+                "    answer._content = b'{\"forms\": [{\"id\": \"form-64\", \"name\": \"Form 64\"}], \"total\": 1}' if good else b'{\"message\": \"wrong key\"}'\n"
+                "    return answer\n"
+                "if requests:\n    requests.Session.send = send\n", encoding="utf-8")
+            account = {"GOHIGHLEVEL_API_KEY": key, "GOHIGHLEVEL_LOCATION_ID": "location-a"}
+            forms = ("records__read", {"what": "forms", "filter": {}})
+            with mock.patch.object(sys, "path", [folder, *sys.path]):
+                StandInModel.script[:] = [forms, "You have one form, Form 64."]
+                outcome = self.turn("turn-2", "which forms do I have?", account=account)[1]
+                self.assertEqual((outcome["state"], outcome["final_text"], self.heavy_jobs()), ("done", "You have one form, Form 64.", []), outcome)
+                brought = json.loads(StandInModel.asked[-1]["messages"][-1]["content"])
+                self.assertEqual((brought["state"], brought["details"]["rows"]), ("done", [{"id": "form-64", "name": "Form 64"}]), brought)
+                self.assertNotIn(key, json.dumps(StandInModel.asked))
+                self.assertNotIn(key, str(self.sql("SELECT command_text, result_text FROM ufa.commands WHERE client_id = %s", self.company)))
+
+                # A key the account refuses is said at once: a cloud computer would hear the same.
+                StandInModel.script[:] = [forms, "The key is refused."]
+                self.turn("turn-3", "again", account={**account, "GOHIGHLEVEL_API_KEY": "another-stand-in-key-0123456789"})
+                brought = json.loads(StandInModel.asked[-1]["messages"][-1]["content"])
+                self.assertEqual((brought["state"], self.heavy_jobs()), ("failed", []), brought)
+                self.assertIn("401", brought["message"])
+
+                # One workflow needs the sign-in, which no turn is given.
+                StandInModel.script[:] = [("records__read", {"what": "workflow", "filter": {"workflow_id": "w-1"}})]
+                self.assertTrue(self.turn("turn-4", "show me that workflow", account=account)[1]["long_job_id"])
+
+                # Where Skill 44 cannot run, the read is a job of its own as it was.
+                with mock.patch.dict(os.environ, {"PATH": folder}):
+                    StandInModel.script[:] = [forms]
+                    self.assertTrue(self.turn("turn-5", "my forms", account=account)[1]["long_job_id"])
+            StandInModel.script[:] = [forms]
+            self.assertTrue(self.turn("turn-6", "my forms")[1]["long_job_id"])
+        self.assertEqual(len(self.heavy_jobs()), 3)
 
     def test_a_yes_the_owner_gave_is_carried_out_in_the_sandbox(self):
         run_id = self.start()

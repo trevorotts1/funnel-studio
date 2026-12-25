@@ -1,3 +1,6 @@
 # F95: the cloud connection opens Supabase's PostgreSQL through psycopg 3.
 # The host code, fetch_pack and the tests need nothing else beyond the standard library.
 psycopg[binary]>=3.1,<4
+# Skill 44 of the pack reads the account's lists inside a turn (engine/host/compose.py), as its setup.py asks.
+click>=8.0.0
+requests>=2.28.0

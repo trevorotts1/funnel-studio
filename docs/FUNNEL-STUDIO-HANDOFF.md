@@ -233,8 +233,9 @@ Every package in `apps/web/package.json` and its licence, as recorded in
 | autoprefixer | ^10.7.1 | MIT | CSS vendor prefixes for Tailwind |
 
 Python: the engine's host, pack fetch and tests use the Python standard library
-only (plus the pinned pack's own files), with one exception: `psycopg` 3
-(LGPL-3.0), the database driver named in `engine/requirements.txt`. Nothing is
+only (plus the pinned pack's own files), with three exceptions named in
+`engine/requirements.txt`: `psycopg` 3 (LGPL-3.0), the database driver, and
+`click` (BSD-3-Clause) and `requests` (Apache-2.0), which Skill 44 needs. Nothing is
 installed on a client machine. No Docker and no container is used by the build or the tests. The
 fallback if the map or grid library failed the production build is a plain row
 of boxes and move up / move down; neither fallback was needed.
