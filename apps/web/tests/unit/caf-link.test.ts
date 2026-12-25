@@ -1508,7 +1508,8 @@ test('the owner sends the sign-in before support turns the app on; the rest stay
   assert.equal((await call(h.handlers.GET, { token: 'token_off_a' })).res.status, 404);
   assert.equal((await call(h.windowHandlers.POST, { method: 'POST', token: 'token_off_a', body: { action: 'start' } })).res.status, 404);
   // Freezing a company switches it off and unpairs its boxes.
-  (await h.boxes.getPairedBox('box_a'))!.revoked_at = iso(T0);
+  const box = (await h.boxes.getPairedBox('box_a'))!;
+  h.boxes.getPairedBox = async () => ({ ...box, revoked_at: iso(T0) });
   const frozen = await send();
   assert.equal(frozen.res.status, 403, frozen.text);
   assert.equal(frozen.json?.refusal, 'link_box_not_paired');

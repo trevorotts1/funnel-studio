@@ -18,6 +18,14 @@ engine.move.save_campaign(records.new("campaign", client_id="default", workspace
 print("seeded")
 `;
 
+const ASK = `
+from ufa.campaign.composition import compose
+from ufa.adapters.access import host
+host_ = compose().host
+print("header", host.host_header_for("http://127.0.0.1:4000"), host.host_header_for.__module__)
+print(host_.cc_request("GET", "/api/funnel-studio/move?client=default"))
+`;
+
 test('LINKING: one client on the real screens', async (t) => {
   const stack = await startStack(() => ({ text: 'Hello.' }));
   let browser = null as Browser | null;
@@ -149,6 +157,7 @@ test('LINKING: one client on the real screens', async (t) => {
     });
     await step('the campaign of the box moves into the app', async () => {
       assert.match(await stack.onBox(a, '-c', SEED), /seeded/);
+      console.log('ASK', await stack.onBox(a, '-c', ASK));
       const moved = await stack.onBox(a, '-m', 'ufa.campaign.commands.run', 'move', '--client', 'default');
       console.log('SAID move:', moved);
       assert.match(moved, /"state": ?"done"/);
