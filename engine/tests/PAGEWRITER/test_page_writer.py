@@ -212,6 +212,32 @@ class PageWriter(unittest.TestCase):
         self.assertIn("promise scored 6", repairs[1])
         self.assertEqual(len(self.reviews()), 2)
 
+    def test_a_building_note_and_a_broken_scrap_go_back_to_the_writer_and_the_reviewer_reads_every_short_text(self):
+        """Both lines stood under the buttons of real pages, past the review and past the look."""
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not refuse these lines yet")
+        self.answers()
+        right = page_author.WORDS["1"], page_author.WORDS["2"]
+        self.enterContext(mock.patch.dict(page_author.WORDS, {"1": (*right[0][:3], "No form; opens the checkout page."),
+                                                              "2": (*right[1][:3], "Missed it; recording yours.")}))
+
+        def play(messages):
+            if "What is wrong with the files now" in messages[-1]["content"]:
+                page_author.WORDS["1"], page_author.WORDS["2"] = right
+                return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        repairs = self.wanted_with("What is wrong with the files now")
+        self.assertEqual(len(repairs), 1, "one return, and both lines are named in it")
+        for words in ("'No form; opens the checkout page.' says how the page is built or works", "'Missed it; recording yours.' is two scraps"):
+            self.assertIn(words, repairs[0])
+        self.assertEqual(len(self.reviews()), 1)
+        read = self.reviews()[0][-1]["content"]
+        for words in ("- section 1, line under the button: One evening. One price.", "- section 6, headline: Who this class is for", "criterion named finished_words"):
+            self.assertIn(words, read)
+
     def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
         """The copy check asked a real writer for a button to a form, the page's builder refused that one, and the build ended."""
         if "def settle" not in (self.pack / DESK).read_text(encoding="utf-8"):
