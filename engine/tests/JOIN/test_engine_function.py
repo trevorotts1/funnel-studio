@@ -912,10 +912,11 @@ class Engine(unittest.TestCase):
 
     def page_yes(self, run_id, approval_id, status="approved", **changes):
         """One stored approval of this company, as the app keeps it."""
-        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in) "
-                 "VALUES (%s, %s, 'location-a', %s, %s::jsonb, %s, %s::jsonb, CASE WHEN %s THEN now() END, %s)",
+        self.sql("INSERT INTO public.approvals (company_id, approval_id, location_id, run_id, request, status, decided_by, decided_at, decided_in, publish_detail) "
+                 "VALUES (%s, %s, 'location-a', %s, %s::jsonb, %s, %s::jsonb, CASE WHEN %s THEN now() END, %s, %s::jsonb)",
                  self.company, approval_id, run_id, json.dumps(self.page_plan(run_id, **changes)), status,
-                 *((json.dumps({"kind": "owner", "id": "owner-1"}), True, "app") if status != "pending" else (None, False, None)))
+                 *((json.dumps({"kind": "owner", "id": "owner-1"}), True, "app") if status != "pending" else (None, False, None)),
+                 "{}" if changes.get("kind") == "publish" else None)
 
     def owner_says_yes(self, approval_id):
         """What the app writes on a yes: the approval, and decidedTurnState() of apps/web/src/lib/approvals.ts. Gives what is left for the agent."""
