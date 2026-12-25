@@ -101,7 +101,7 @@ export function TestOutcomeLine({ result }: { result: TestOutcome }) {
   if (result.passed) {
     return (
       <p role="status" className="fs-connect-test fs-connect-test-pass">
-        {PASSED_TEST_LINE}
+        {result.reason ? `${PASSED_TEST_LINE} ${result.reason}` : PASSED_TEST_LINE}
       </p>
     );
   }

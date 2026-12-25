@@ -470,6 +470,47 @@ class OwnPages(unittest.TestCase):
                                                                "rules": {"audience_tag": self.example["approved_tags"][0]}}]})
         self.assertIn("Live in this campaign now: solo version A.", self.bridge.page_state())
 
+    def bridge_on(self, model):
+        from engine.host import compose
+        return compose.EngineBridge(self.bridge.dispatcher, {
+            "company_id": "company-1", "chat_id": "chat-1", "turn_id": "turn-1", "run_id": self.bridge.run_id,
+            "model_connections": [{"connection_id": "old", "model": "deepseek-chat", "chosen": False},
+                                  {"connection_id": "new", "model": model, "chosen": True}]})
+
+    def test_a_model_that_cannot_make_a_page_is_named_before_the_yes_and_before_a_cloud_computer(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        origin = {"door": "app", "ref": "studio:chat-1"}
+        ask = {"request": {"kind": "plan_build", "action": "page.build", "plan": "Build the solo page."}}
+        for model, why in (("deepseek-chat", "never passed the page checks"), ("ds/DeepSeek-V4-Pro", "cannot see pictures")):
+            bridge = self.bridge_on(model)
+            with mock.patch.object(bridge.dispatcher, "submit") as submit, mock.patch("engine.host.compose.queue_for_sandbox") as queued:
+                for name, inputs in (("approval.ask", ask), ("page.build", {}), ("page_set.build", {}), ("page.build_version_b", {})):
+                    said = bridge.run_command(name, inputs, origin=origin)
+                    self.assertEqual((said["state"], said["failure_code"]), ("refused", "missing_prerequisite"), (model, name, said))
+                    self.assertIn(why, said["message"])
+                    self.assertIn("Add deepseek-flash in Connections", said["message"])
+                submit.assert_not_called()
+                queued.assert_not_called()
+            self.assertIn(why, bridge.page_state())
+
+    def test_an_unproven_model_is_used_and_the_owner_reads_that_it_is_unproven_on_the_yes(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        for model, words in (("some/other-model", "some/other-model, is not proven for pages yet"), ("deepseek-flash", None), ("ds/deepseek-flash", None), (None, None)):
+            bridge = self.bridge_on(model)
+            for name, inputs in (("page.build", {}), ("approval.ask", {"request": {"action": "page.build", "plan": "Build it."}})):
+                self.assertIsNone(bridge.model_first(name, inputs), model)  # it goes on
+            plan = inputs["request"]["plan"]
+            self.assertTrue(plan.startswith("Build it."))
+            if words:
+                self.assertIn(words, plan)
+                self.assertIn(words, bridge.page_state())
+            else:
+                self.assertEqual(plan, "Build it.")
+                self.assertNotIn("proven", bridge.page_state())
+            other = {"request": {"action": "page.publish", "plan": "Publish it."}}
+            bridge.model_first("approval.ask", other)
+            self.assertEqual(other["request"]["plan"], "Publish it.")
+
     def test_a_company_with_no_page_domain_has_no_page_read(self):
         self.store.put("binding", {**self.account, "domain": None, "revision": self.account["revision"] + 1})
         self.assertFalse(self.engine.recovery._read("https://www.example.com/class")["ok"])
@@ -837,6 +878,21 @@ class Engine(unittest.TestCase):
         done, answer = self.sandbox(run_id, argv)  # this pack has no Skill 71, and the engine says so in its own Result
         self.assertEqual((answer["action"], answer["failure_code"]), ("page.build", "missing_prerequisite"), done.stderr)
 
+    def test_an_owner_whose_model_cannot_make_pages_is_told_and_never_asked_for_a_yes(self):
+        run_id = self.start()
+        self.offer_answered(run_id)
+        connection = {"connection_id": "conn-1", "company_id": self.company, "connection_name": "Mine", "kind": "9router_style",
+                      "address": self.model_address, "key_name": "MODEL_KEY", "chosen": True, "healthy": True, "last_passed_at": None}
+        ask = ("approval__ask", {"request": self.page_plan(run_id)})
+        StandInModel.script[:] = [ask, "Your model cannot make a page."]
+        outcome = self.turn("turn-2", "make me a page", model_connections=[{**connection, "model": "deepseek-chat"}])[1]
+        self.assertEqual((outcome["state"], outcome["waiting_on"]), ("done", None), outcome)
+        self.assertIn("Add deepseek-flash in Connections", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual(self.heavy_jobs(), [])
+        StandInModel.script[:] = [ask]  # the control: the proven model gets to the yes
+        outcome = self.turn("turn-3", "make me a page", model_connections=[{**connection, "model": "deepseek-flash"}])[1]
+        self.assertEqual(outcome["waiting_on"], "approval", outcome)
+
     def test_a_build_whose_job_failed_or_was_stopped_used_no_yes_and_is_built_when_asked_again(self):
         from ufa.core.contracts import tables
         run_id = self.start()
@@ -1132,7 +1188,9 @@ class Engine(unittest.TestCase):
                       "address": self.model_address, "key_name": "MODEL_KEY", "model": "stand-in-model"}
         StandInModel.script[:] = [("check_connection", {"status": "ok"})]
         ask = {"op": "test_model", "company_id": self.company, "connection": connection, "secret": "stand-in"}
-        self.assertTrue(post(self.address, ask)[1]["passed"])
+        proof = post(self.address, ask)[1]
+        self.assertTrue(proof["passed"])
+        self.assertIn("not proven for pages yet", proof["reason"])
         StandInModel.script[:] = ["I would rather not."]
         self.assertFalse(post(self.address, ask)[1]["passed"])
 

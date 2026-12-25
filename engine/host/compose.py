@@ -31,6 +31,7 @@ from engine.host.conductor import ConductorError
 from engine.host.crash import log_crash
 from engine.host.models import ModelConnections
 from engine.host.models.records import MemoryStore, new_state
+from engine.host.page_models import words_for
 from engine.host.pageworker import load_route, look, runner_env
 from engine.host.runner.files import RunnerFilesError, SupabaseStorageFiles
 from engine.host.store_conn import CloudStoreHost, install_cloud_dialect
@@ -45,6 +46,7 @@ NO_MODEL = "No AI model is chosen yet, or it cannot write pages. Choose one in C
 WIRE_FORMATS = {"9router_style": "openai_chat", "provider_style": "anthropic_messages"}
 OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
 PLAN_BUILDS = ("page.build", "pages.plan", "page_set.build")  # these make pages of a plan, so the agent needs the owner's yes to it
+WHOLE_PAGES = ("page.build", "page_set.build", "page.build_version_b")  # the chosen model writes and looks at these
 JOB_LINE = "This takes a while, so it is being worked on now."
 WORK_FOR_THE_AGENT = "Ask the agent to do it with this yes."  # the engine's own words (own_actions.py), known to lib/job-runner.ts too
 YES_IS_KEPT = "You said yes, and the agent does this next."
@@ -456,6 +458,8 @@ class EngineBridge:
         mine = [c["run_id"] for c in self.store.find(self.company_id, "campaign")
                 if (c.get("origin") or {}).get("ref") == origin]
         self.run_id = request.get("run_id") or (mine[-1] if mine else self.new_run)
+        chosen = chosen_connection(request.get("model_connections") or [])
+        self.model_can, self.model_words = words_for(chosen and chosen.get("model"))
 
     def registry(self) -> List[Dict[str, Any]]:
         d = self.dispatcher
@@ -477,8 +481,21 @@ class EngineBridge:
         live |= {(page["page_key"], version["version"]) for record in self.store.find(self.company_id, "destination", run_id=self.run_id)
                  for page in record["pages"] if page["state"] == "published" for version in page["versions"] if version["page_id"]}
         said = ", ".join(f"{key} version {version}" for key, version in sorted(live, key=str))
+        told = f"\nBefore you ask the owner anything about a new page, say this once in this chat: {self.model_words}" if self.model_words else ""
         return (f"Live in this campaign now: {said or 'nothing'}. Call no other page or version live, and do not write that one stays live, "
-                "unless a command's result says it was published.")
+                f"unless a command's result says it was published.{told}")
+
+    def model_first(self, name: str, inputs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Before the owner's yes and before a cloud computer: a model known to fail stops here, an unproven one is named on the yes."""
+        request = inputs.get("request") if name == "approval.ask" and isinstance(inputs.get("request"), Mapping) else {}
+        if not self.model_words or (request.get("action") or name) not in WHOLE_PAGES:
+            return None
+        if not self.model_can:
+            return {"state": "refused", "failure_code": "missing_prerequisite", "details": {}, "message": f"{self.model_words} Nothing was started.",
+                    "recovery_action": "Tell the owner these words now. The answers are kept."}
+        if isinstance(request.get("plan"), str) and len(request["plan"]) + len(self.model_words) < 2500:  # the contract's longest plan
+            inputs["request"] = {**request, "plan": f"{request['plan']} {self.model_words}"}
+        return None
 
     def wrong_page(self, name: str, inputs: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """A page that is not stored is refused here, before a cloud computer starts only to say so."""
@@ -593,7 +610,7 @@ class EngineBridge:
         if earlier and earlier["state"] not in ("refused", "waiting_on_owner"):  # these may have the owner's yes by now
             return earlier
         try:
-            wrong = self.wrong_page(name, inputs)
+            wrong = self.model_first(name, inputs) or self.wrong_page(name, inputs)
             if wrong:
                 return wrong
             # The engine reads every `request` as an ask for a yes; the one of audiences.propose is the owner's words.
@@ -724,6 +741,10 @@ class AgentModel(ModelConnections):
         return answer
 
 
+def chosen_connection(connections: Any) -> Any:
+    return next((row for row in connections if row.get("chosen")), connections[0] if len(connections) == 1 else None)
+
+
 def model_connections(company_id: str, connections: Any, secrets: Any, models: Any = None) -> AgentModel:
     """The company's connections as the app sent them with this one request; nothing of them is kept."""
     if not isinstance(connections, list) or not all(isinstance(row, Mapping) for row in connections):
@@ -731,7 +752,7 @@ def model_connections(company_id: str, connections: Any, secrets: Any, models: A
     state = new_state(company_id)
     for row in connections:
         state["connections"][row.get("connection_id")] = {field: row.get(field) for field in CONNECTION_FIELDS}
-    chosen = next((row for row in connections if row.get("chosen")), connections[0] if len(connections) == 1 else None)
+    chosen = chosen_connection(connections)
     if chosen is not None:
         state["chosen_connection_id"] = chosen.get("connection_id")
         if chosen.get("model"):

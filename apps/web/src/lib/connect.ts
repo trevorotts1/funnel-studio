@@ -311,7 +311,8 @@ export type ConnectRecordStore = {
   saveConvertAndFlow(companyId: string, state: ConvertAndFlowReport): Promise<void>;
 };
 
-export type ConnectionTestOutcome = { ok: true } | { ok: false; reason: string };
+// note: what a model that answers is still not proven to do (engine/host/page_models.py).
+export type ConnectionTestOutcome = { ok: true; note?: string | null } | { ok: false; reason: string };
 
 // F99's test question (one tool call) goes behind this port. The key is read
 // through readSecret at test time only, and is never kept by the service.
@@ -517,7 +518,7 @@ export function createConnectService(options: ConnectServiceOptions): ConnectSer
         record.connection_id === id ? { ...record, healthy: true, last_passed_at: passedAt } : record,
       );
       await records.saveModelConnections(companyId, next);
-      return { passed: true, reason: null, report: reportAt(next, caf) };
+      return { passed: true, reason: plainReason(outcome.note, '') || null, report: reportAt(next, caf) };
     },
 
     async removeModelConnection(companyId, connectionId) {
@@ -738,11 +739,8 @@ export async function testModelConnection(connectionId: string): Promise<ModelTe
   }
   const report = connectionReportSchema.parse(data.report);
   const passed = data.passed === true;
-  const reason = passed
-    ? null
-    : typeof data.reason === 'string' && data.reason.length > 0
-      ? data.reason
-      : FAILED_TEST_FALLBACK;
+  const said = typeof data.reason === 'string' && data.reason.length > 0 ? data.reason : null;
+  const reason = said ?? (passed ? null : FAILED_TEST_FALLBACK);
   return { passed, reason, report };
 }
 
