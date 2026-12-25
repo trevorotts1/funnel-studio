@@ -106,9 +106,9 @@ jobs:
           a = "    await step('the owner says yes in the app and the agent goes on'"
           assert s.count(a) == 1
           s = s.replace(a, """    const seen = async (when: string) => console.log('SEEN', when, JSON.stringify(stack.rows(`select approval_id, run_id, status, request->>'action' as action, request->'object' as object from public.approvals where company_id = '${a.company}'`)),
-      await a.frame.locator('[data-approval-status]').count(), await a.frame.locator('.fs-steps-headline').allInnerTexts(), a.frame.url());
-    await seen('at once'); await new Promise((done) => setTimeout(done, 3000)); await seen('later');
-""" + a)
+                await a.frame.locator('[data-approval-status]').count(), await a.frame.locator('.fs-steps-headline').allInnerTexts(), a.frame.url());
+              await seen('at once'); await new Promise((done) => setTimeout(done, 3000)); await seen('later');
+          """ + a)
           open(p, "w").write(s)
           PY
 
