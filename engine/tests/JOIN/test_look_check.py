@@ -119,7 +119,8 @@ class Look(unittest.TestCase):
             pack.extractall(self.root / "pack", filter="data")
         skill = next((self.root / "pack").rglob("visual_check.py")).parents[1]
         letters = json.loads((skill / "assets/visual-standards/sight-test/letters.json").read_text(encoding="utf-8"))
-        shown, sizes, words, self.misread = [], [], [], ()
+        shown, sizes, words, told, self.misread = [], [], [], [], ()
+        self.extra = self.missing = self.garbled = ()
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -133,13 +134,21 @@ class Look(unittest.TestCase):
                 return "QQQQQQQ" if len(words) in self.misread else words[-1]
             if content[-1].get("text", "").startswith("You gave these scores: "):
                 return json.dumps({line: NOTE for line in json.loads(content[-1]["text"].split("\n\n")[1].split("refused: ", 1)[1])})
+            if content[-1].get("text", "").startswith("You answered: "):
+                self.assertIn("missing: none; not asked for: ad_match.", content[-1]["text"])
+                told.append(content[-1]["text"])
             shown.append(len(pictures))
             roles = [part["text"][8:-1] for part in content if part["type"] == "text" and part["text"].startswith("Picture ")]
             sizes.append({role: Image.open(io.BytesIO(base64.b64decode(one))).size for role, one in zip(roles, pictures, strict=True)})
             brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
             scores = {line: {"score": self.score, "note": NOTE} for line in brief["lines_to_score"]}
             scores[brief["lines_to_score"][0]]["note"] = "The heading and the button line up and every word is easy to read."  # it names no place
-            return json.dumps({"scores": scores, "automatic_failures": []})
+            if len(shown) in self.extra:
+                scores["ad_match"] = {"score": 10, "note": NOTE}
+            if len(shown) in self.missing:
+                scores.pop("one_action")
+            seen = ["garbled_word"] if len(shown) in self.garbled else []
+            return json.dumps({"scores": scores, "automatic_failures": seen, "automatic_notes": dict.fromkeys(seen, "Section 2 says 'loaff'.")})
 
         self.model.see, self.score = see, 9
         self.enterContext(mock.patch.object(sight, "make_code_word", return_value="METAL"))
@@ -179,6 +188,32 @@ class Look(unittest.TestCase):
                 self.assertEqual((looked["exit_code"], json.loads(result.read_text(encoding="utf-8"))["status"]), ended, looked)
                 self.assertEqual((len(words), len(set(words))), (2, 2))
             self.misread = ()
+
+        # One line too many is said to the same reviewer once; a missing line stays a refusal, and what was seen once was seen.
+        def looked():
+            shown.clear(), told.clear()
+            packet = host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+            self.assertEqual(packet["exit_code"], 0, packet)
+            state = host.start_skill71_worker("company-a", "run-a", "reviewer", f"Score the page.\nlook_dir={self.look}")
+            host.run_child([sys.executable, script, "verify", str(self.look), "--look-only"])
+            return state["state"], json.loads(result.read_text(encoding="utf-8")), len(shown), len(told)
+
+        self.extra = (2,)
+        state, ended, asked, again = looked()
+        self.assertEqual((state, ended["status"], ended["averages"], asked, again), ("started", "passed", {"1": 9, "2": 9}, 3, 1), ended)
+        self.garbled = (2,)
+        state, ended, asked, again = looked()
+        self.assertEqual((ended["status"], ended["automatic_fails"], asked), ("failed", [{"look": 2, "fail": "garbled_word"}], 3), ended)
+        self.extra, self.garbled = (2, 3), ()
+        state, ended, asked, again = looked()
+        self.assertEqual((ended["status"], asked, again), ("refused", 3, 1), "asked once more, never twice")
+        self.extra, self.missing = (2,), (3,)
+        self.assertEqual((looked()[0], looked()[1]["status"]), ("unavailable", "refused"), "the second answer is taken as it is, and no score from the first")
+        for self.extra in ((), (2,)):
+            self.missing = (2,)
+            state, ended, asked, again = looked()
+            self.assertEqual((state, ended["status"], asked, again), ("unavailable", "refused", 2, 0), "a missing line is not asked for again")
+        self.extra = self.missing = ()
 
         # The average is Skill 71's to judge, over the whole page: the reviewer refuses no page for it, and Skill 71 still does.
         self.score = 8
