@@ -45,14 +45,17 @@ def _turn(company_id, body):
 def _test_model(company_id, body):
     from engine.host.compose import model_connections
     from engine.host.models.records import InvalidInput
+    from engine.host.page_models import words_for
 
     connection = body.get("connection")
     if not isinstance(connection, dict):
         raise BadRequest("the request names no connection")
     connection = {**connection, "company_id": company_id}
     try:
-        return model_connections(company_id, [connection], {connection.get("key_name"): body.get("secret")}).test_connection(
-            company_id, connection.get("connection_id"), model=body.get("model") or connection.get("model"))
+        model = body.get("model") or connection.get("model")
+        proof = model_connections(company_id, [connection], {connection.get("key_name"): body.get("secret")}).test_connection(
+            company_id, connection.get("connection_id"), model=model)
+        return {**proof, "reason": words_for(model)[1]} if proof["passed"] else proof  # it answers, which says nothing about pages
     except InvalidInput as why:
         raise BadRequest(str(why)) from None
 

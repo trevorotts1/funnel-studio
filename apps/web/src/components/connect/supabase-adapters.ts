@@ -362,7 +362,7 @@ export function createEngineConnectionTester(engine: typeof callEngine = callEng
       if (!proof) {
         return { ok: false, reason: 'The engine gave no test result. Nothing was changed.' };
       }
-      if (proof.passed) return { ok: true };
+      if (proof.passed) return proof.reason ? { ok: true, note: proof.reason } : { ok: true };
       return { ok: false, reason: proof.reason ?? '' };
     },
   };
