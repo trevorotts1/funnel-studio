@@ -1440,7 +1440,7 @@ async function handleTransferCampaign(ctx: CallContext, call: TransferCampaignCa
     if (typeof runId !== 'string' || !idSchema.safeParse(runId).success) {
       return refuse('door_move_file_malformed', 'A campaign in the move file has no valid run_id.', 400);
     }
-    if (record.client_id !== undefined && record.client_id !== companyId) {
+    if (record.client_id !== companyId) {
       return refuse('door_move_file_company', 'A campaign in the move file names another company.', 403);
     }
     const revision = record.revision;
