@@ -1186,6 +1186,35 @@ class Engine(unittest.TestCase):
                 done.append(self.turn(f"turn-after-{state}-{name}", "check the page")[1]["long_job_id"])
                 self.assertEqual([one[0] for one in self.heavy_jobs()], done)
 
+    def test_a_check_after_a_newer_yes_built_the_page_starts_the_check(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.save_page(run_id)
+        actions = tables.actions()
+        check = ("page__check", actions["page.check"]["example"]["inputs"])
+        inputs = {**actions["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        self.page_yes(run_id, "apr_old")
+        self.sql("UPDATE public.approvals SET created_at = now() - interval '2 minutes', decided_at = now() - interval '1 minute' "
+                 "WHERE company_id = %s AND approval_id = 'apr_old'", self.company)
+        self.page_yes(run_id, "apr_new")  # the newer yes
+        StandInModel.script[:] = [("page__build", inputs)]
+        built = self.turn("turn-build", "you have my yes")[1]
+        self.assertTrue(built["long_job_id"], built)
+        (job,) = self.heavy_jobs()
+        argv = job[1]["command"]
+        self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.build", "apr_new"))
+        self.sql("UPDATE public.jobs SET state = 'done' WHERE company_id = %s AND id = %s", self.company, job[0])
+
+        # The newer yes built the page; the older yes from before that build is not pointed at for the check.
+        StandInModel.script[:] = [check, "I looked at the page."]
+        checked = self.turn("turn-check", "check the page")[1]
+        self.assertTrue(checked["long_job_id"], checked)
+        jobs = self.heavy_jobs()
+        self.assertEqual([one[0] for one in jobs], [job[0], checked["long_job_id"]])
+        argv = jobs[-1][1]["command"]
+        self.assertEqual(argv[argv.index("--action") + 1], "page.check")
+
     def test_a_page_whose_file_never_came_home_is_built_again_and_not_checked(self):
         from ufa.core.contracts import tables
         run_id = self.start()

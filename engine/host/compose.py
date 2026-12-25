@@ -805,7 +805,8 @@ class EngineBridge:
         """The answer to page.check while the owner's yes to building that page stands unused: agents measured the page in
         place of building it, and the turn ended with nothing built. This starts nothing itself.
 
-        A yes that ever started a build is not pointed at: the owner is asked first."""
+        A yes that ever started a build, or that is older than a build of that page that was not refused, is not pointed at:
+        the owner is asked first."""
         key = str(page).removeprefix(f"{self.run_id}:").split(":")[0]
         for action, version in (("page.build", "A"), ("page.build_version_b", "B")):
             build = {**self.scope(self.run_id), "action": action, "inputs": None, "approval_refs": [],
@@ -813,9 +814,12 @@ class EngineBridge:
             for approval_id in self.with_yes(build)["approval_refs"]:
                 approval = self.dispatcher.modules["approvals"].read(self.company_id, approval_id)
                 if approval["request"]["kind"] != "plan_build" or rows(
-                        self.dispatcher.host, "SELECT 1 FROM commands WHERE client_id = %s AND run_id = %s "
-                        "AND command_text::jsonb -> 'approval_refs' @> to_jsonb(%s::text) AND result_state IS DISTINCT FROM 'refused'",
-                        (self.company_id, self.run_id, approval_id)):
+                        self.dispatcher.host,
+                        "SELECT 1 FROM commands c WHERE c.client_id = %s AND c.run_id = %s AND c.result_state IS DISTINCT FROM 'refused' AND ("
+                        "c.command_text::jsonb -> 'approval_refs' @> to_jsonb(%s::text) OR ("
+                        "c.command_text::jsonb ->> 'action' = %s AND c.command_text::jsonb -> 'target' ->> 'kind' = 'page' "
+                        "AND c.command_text::jsonb -> 'target' ->> 'id' = %s AND c.result_text::jsonb ->> 'observed_at' >= %s))",
+                        (self.company_id, self.run_id, approval_id, action, build["target"]["id"], approval["decided_at"])):
                     continue
                 return {"state": "refused", "failure_code": "missing_prerequisite", "details": {},
                         "message": f"Nothing was checked. The owner's yes to {action} is there and unused, and that build is not started yet.",
