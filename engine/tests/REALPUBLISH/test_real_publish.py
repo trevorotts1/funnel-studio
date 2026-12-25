@@ -478,7 +478,7 @@ class RealPublish(join.Engine):
         first = act(self.yes(run_id, "publish", "page.publish", page, "ask-publish"))
         self.assertEqual((first["state"], first["failure_code"]), ("refused", "unavailable"), first)
         join.StandInModel.script[:] = [("page__publish", inputs), "Sent."]
-        self.turn("turn-1", "I published it.")
+        self.turn("turn-looked", "I published it.")
         job_id, login, done = self.carry_out(run_id)
         self.finish(job_id, login)
         told = self.answered("page.publish", done)
