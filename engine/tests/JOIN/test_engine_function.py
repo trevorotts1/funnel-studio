@@ -905,7 +905,9 @@ class Engine(unittest.TestCase):
 
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return {"kind": "plan_build", "action": "page.build", "object": {"kind": "campaign", "id": run_id}, "plan": "One page for solo owners.",
+        version = {"page.build_version_b": "B"}.get(changes.get("action"), "A")
+        thing = {"kind": "campaign", "id": run_id} if changes.get("action") == "pages.plan" else {"kind": "page", "id": f"{run_id}:solo:{version}"}
+        return {"kind": "plan_build", "action": "page.build", "object": thing, "plan": "One page for solo owners.",
                 "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "Nothing is live yet.", **changes}
 
     def page_yes(self, run_id, approval_id, status="approved", **changes):
@@ -1018,14 +1020,14 @@ class Engine(unittest.TestCase):
         outcome = self.turn("turn-3", "make me a page", model_connections=[{**connection, "model": "deepseek-flash"}])[1]
         self.assertEqual(outcome["waiting_on"], "approval", outcome)
 
-    def test_a_build_whose_job_failed_or_was_stopped_used_no_yes_and_is_built_when_asked_again(self):
+    def test_a_build_whose_job_failed_used_no_yes_and_is_built_when_asked_again_and_a_stopped_one_is_not(self):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
         inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
         self.page_yes(run_id, "apr_yes")
         made = []
-        for number, ended in enumerate(("failed", "stopped", None)):
+        for number, ended in enumerate(("failed", "failed", None)):
             StandInModel.script[:] = [("page__build", inputs)]
             made.append(self.turn(f"turn-again-{number}", "build it")[1]["long_job_id"])
             self.assertEqual([job[0] for job in self.heavy_jobs()], made)
@@ -1038,6 +1040,74 @@ class Engine(unittest.TestCase):
         StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again."]
         self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+
+        # A failed build may be tried again for the page on the card, never for another one.
+        self.sql("UPDATE public.jobs SET state = 'failed' WHERE company_id = %s AND id = %s", self.company, made[-1])
+        StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again."]
+        self.assertEqual(self.turn("turn-other-2", "try again")[1]["final_text"], "I need your yes again.")
+        self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, made[-1])
+        StandInModel.script[:] = [("page__build", inputs), "I need your yes again."]
+        self.assertEqual(self.turn("turn-stopped", "try again")[1]["final_text"], "I need your yes again.")
+        self.assertIn("there is no unused yes", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+
+    def test_after_the_owners_stop_every_action_needs_a_new_yes(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        page = self.approved_page(run_id)
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        live = ("page__publish", {"page_key": "solo", "version": "A", "revision": 1, "page_id": "page-1"})
+        count = itertools.count()
+
+        def agent_sends(*command):
+            StandInModel.script[:] = [command, "I need your yes."]
+            self.turn(f"turn-{next(count)}", "go on")
+            return len(self.heavy_jobs())
+
+        def yes(name, **changes):
+            self.page_yes(run_id, name, **changes)
+            self.sql("UPDATE public.approvals SET decided_at = now() - interval '1 minute' WHERE company_id = %s AND approval_id = %s", self.company, name)
+
+        publish = {"kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": page, "revision": 1}}
+        yes("apr_build")
+        yes("apr_live", **publish)
+        StandInModel.script[:] = [("campaign__stop", {"run_id": run_id}), "Stopped."]
+        self.turn("turn-stop", "stop it")
+        self.assertEqual(agent_sends("page__build", inputs), 0)
+        self.assertIn("no longer after a Stop", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual(agent_sends(*live), 0)
+        for name in ("apr_build", "apr_live"):  # the app's own job for that yes carries it out no more either
+            act = self.engine_command(run_id, "approval.act", {"approval_id": name}, run_id, f"act-{name}", kind="campaign")
+            self.assertNotEqual(self.ask(act)["state"], "running")
+        self.assertEqual(self.heavy_jobs(), [])
+
+        # The control: the same two commands with a yes from after the stop.
+        self.sql("UPDATE public.approvals SET decided_at = now() + interval '1 minute' WHERE company_id = %s", self.company)
+        self.assertEqual(agent_sends("page__build", inputs), 1)
+        self.assertEqual(agent_sends(*live), 2)
+
+    def test_the_apps_stop_counts_from_its_press_before_the_engine_has_carried_it_out(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.page_yes(run_id, "apr_build")
+        self.sql("INSERT INTO public.jobs (company_id, kind, request_key, chat_id, run_id, created_at) VALUES (%s, 'light', 'stop_job-1', %s, %s, "
+                 "now() + interval '2 seconds')", self.company, self.chat, run_id)
+        StandInModel.script[:] = [("page__build", {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}), "I need your yes."]
+        self.assertEqual(self.turn("turn-again", "go on")[1]["final_text"], "I need your yes.")
+        self.assertEqual(self.heavy_jobs(), [])
+
+    def test_a_card_for_one_page_names_it_or_is_not_shown(self):
+        run_id = self.start()
+        self.offer_answered(run_id)
+        named = self.page_plan(run_id)
+        for wrong in ({"kind": "campaign", "id": run_id}, {"kind": "page", "id": "solo"}, {"kind": "page", "id": f"{run_id}:solo:B"}):
+            StandInModel.script[:] = [("approval__ask", {"request": {**named, "object": wrong}}), "Not asked."]
+            self.assertEqual(self.turn(f"turn-{wrong['kind']}-{wrong['id'][-1]}")[1]["final_text"], "Not asked.", wrong)
+            self.assertIn(f"kind page and id {run_id}:<page_key>:A", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        StandInModel.script[:] = [("approval__ask", {"request": named})]
+        self.assertEqual(self.turn("turn-named")[1]["waiting_on"], "approval")
 
     def test_a_check_asked_in_place_of_the_build_the_owner_said_yes_to_is_answered_with_the_build(self):
         from ufa.core.contracts import tables
@@ -1164,7 +1234,7 @@ class Engine(unittest.TestCase):
         self.assertEqual(agent_sends(idea="B4")[0]["final_text"], "I need your yes.")
         self.assertEqual([one[0] for one in self.heavy_jobs()], [built], "the yes is used")
 
-    def test_a_stopped_version_b_used_no_yes_and_is_built_when_asked_again(self):
+    def test_a_failed_version_b_used_no_yes_and_is_built_when_asked_again(self):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.save_page(run_id)
@@ -1176,7 +1246,7 @@ class Engine(unittest.TestCase):
             StandInModel.script[:] = [("page__build_version_b", inputs)]
             made.append(self.turn(f"turn-b-{number}", "build version B")[1]["long_job_id"])
             self.assertEqual([one[0] for one in self.heavy_jobs()], made)
-            self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, made[-1])
+            self.sql("UPDATE public.jobs SET state = 'failed' WHERE company_id = %s AND id = %s", self.company, made[-1])
 
     def test_a_publish_that_did_not_carry_out_its_yes_is_queued_again_when_the_agent_sends_it_again(self):
         run_id = self.start()
@@ -1199,12 +1269,15 @@ class Engine(unittest.TestCase):
         for state in ("queued", "running"):  # still at work: the same job
             job_is(state)
             self.assertEqual(len(agent_sends()), 1, state)
-        for made, over in enumerate(("done", "failed", "stopped"), 2):  # over, and the page was not live yet
+        for made, over in enumerate(("done", "failed"), 2):  # over, and the page was not live yet
             job_is(over)
             jobs = agent_sends()
             self.assertEqual(len(jobs), made, over)
             argv = jobs[-1][1]["command"]
             self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.publish", approval_id))
+
+        job_is("stopped")  # the owner stopped it: this yes starts it no more
+        self.assertEqual(len(agent_sends()), len(jobs))
 
         # The sandbox's own command carried the yes out: it is used, whatever the agent sends.
         job_is("done")

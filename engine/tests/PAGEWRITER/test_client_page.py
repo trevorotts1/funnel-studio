@@ -102,7 +102,7 @@ class ClientPage(real.RealPublish):
     def test_a_page_goes_from_the_owners_answers_to_two_drafts(self):
         run_id = self.start()
         soon = (real.datetime.now(real.timezone.utc) + real.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        plan = {"request": {"kind": "plan_build", "action": "page.build", "object": {"kind": "campaign", "id": run_id},
+        plan = {"request": {"kind": "plan_build", "action": "page.build", "object": {"kind": "page", "id": f"{run_id}:solo:A"},
                             "plan": "One sales page for the evening bread class.", "audience": "Busy parents", "amount": None, "expires_at": soon,
                             "undo": "Nothing is live yet."}}
         # Before any yes: what the page still needs is asked.
@@ -152,7 +152,7 @@ class ClientPage(real.RealPublish):
         b = {"page_key": "solo", "from_revision": 1, "idea": "B0", "reason": "The other line speaks to time, not money.",
              "number_to_move": "registration", "picture_approval_id": None}
         self.agent_sends("turn-plan-b", run_id, "approval__ask", {"request": {
-            **plan["request"], "action": "page.build_version_b", "plan": "Version B changes only the angle of the offer, in the words of the opening, "
+            **plan["request"], "action": "page.build_version_b", "object": {"kind": "page", "id": f"{run_id}:solo:B"}, "plan": "Version B changes only the angle of the offer, in the words of the opening, "
             "one statement and the form headline. The writer chooses the words."}})
         self.owner_says_yes()
         self.work("turn-b", run_id, "page__build_version_b", b)
