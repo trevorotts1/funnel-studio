@@ -128,6 +128,11 @@ export function ConversationScreen({
         await refresh();
         return result;
       },
+      async tryAgain(id) {
+        const result = await baseTransport.tryAgain(id);
+        await refresh();
+        return result;
+      },
       previewUndo: (id, turnId) => baseTransport.previewUndo(id, turnId),
       async confirmUndo(id, turnId) {
         const result = await baseTransport.confirmUndo(id, turnId);

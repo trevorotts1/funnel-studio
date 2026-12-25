@@ -247,6 +247,7 @@ class WebPages(unittest.TestCase):
             offered = {tool["name"] for tool in self.compose.EngineBridge(self.dispatcher, {"company_id": "company-1", "turn_id": "turn-1"}).registry()}
         self.assertLessEqual({"offer.scan_page", "ads.match_page"}, offered)
         self.assertNotIn("approval.act", offered)
+        self.assertNotIn("campaign.open_workspace", offered, "asked to build version A the agent opened the app, twice")
 
     def test_the_agent_is_told_every_name_the_page_writer_reads_an_answer_under(self):
         from ufa.adapters.skill71 import writing
@@ -444,6 +445,21 @@ class OwnPages(unittest.TestCase):
         for request in ("yes", None):
             answer = self.bridge.run_command("approval.ask", {"request": request}, origin={"door": "app", "ref": "studio:chat-1"})
             self.assertEqual((answer["state"], answer["failure_code"]), ("refused", "invalid_input"), answer)
+
+    def test_a_command_refused_before_the_owners_yes_is_asked_anew_when_the_turn_goes_on(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id = self.bridge.run_id
+
+        def propose():  # each time as a turn that goes on: a new bridge, so its counter begins at 1
+            bridge = type(self.bridge)(self.bridge.dispatcher, {"company_id": "company-1", "chat_id": "chat-1", "turn_id": "turn-1", "run_id": run_id})
+            return bridge.run_command("audiences.propose", {}, origin={"door": "app", "ref": "studio:chat-1"})
+        self.assertIn("no confirmed offer", propose()["message"])
+        for name, value in {"offer_name": "The free class", "primary_action": "Register", "quality_outcome": "Attended", "terms": "none",
+                            "start_date": "none", "audience_profile": "Solo owners; Creators"}.items():
+            self.engine.intake.answer("company-1", run_id, name, value)
+        done = propose()
+        self.assertEqual(done["state"], "done", done["message"])
+        self.assertEqual(propose(), done, "a turn cut off after the command gets the kept answer, and nothing runs twice")
 
     def test_a_crash_inside_a_command_leaves_its_kind_and_place_in_the_server_log(self):
         self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
@@ -998,7 +1014,8 @@ class Engine(unittest.TestCase):
             return bridge.run_command("records.write", inputs, origin={"door": "app", "ref": "studio:chat-1"})
         refused = send()
         self.assertEqual((refused["state"], refused["failure_code"]), ("refused", "not_authorized"), refused)
-        self.assertEqual(send(), refused)  # no yes yet: the kept answer, not a second try
+        again = send()  # no yes yet: nothing is done, and the answer is the same
+        self.assertEqual({**again, **{key: refused[key] for key in ("command_id", "request_key", "observed_at")}}, refused)
         self.page_yes(run_id, "apr_records", kind="automation_write", action="records.write", object=target_of("records.write", run_id, inputs))
         self.assertNotEqual(send()["failure_code"], "not_authorized")
 

@@ -175,6 +175,7 @@ export type ThreadTransport = {
   load(chatId: string | null, afterEventId?: string | null): Promise<ThreadView>;
   send(input: SendInput): Promise<SendResult>;
   stop(chatId: string): Promise<StopResult>;
+  tryAgain(chatId: string): Promise<{ queued: boolean }>;
   previewUndo(chatId: string, turnId: string): Promise<UndoPreviewResult>;
   confirmUndo(chatId: string, turnId: string): Promise<UndoConfirmResult>;
   newChatFromHere(chatId: string, turnId: string): Promise<NewChatResult>;
@@ -501,6 +502,10 @@ export function buildFetchTransport(options: {
         already: Boolean(data.already),
         job: (data.job as StopResult['job']) ?? null,
       };
+    },
+    async tryAgain(chatId) {
+      const data = await call('', { action: 'try_again', chat_id: chatId });
+      return { queued: Boolean(data.queued) };
     },
     async previewUndo(chatId, turnId) {
       const data = await call('', { action: 'undo_after_preview', chat_id: chatId, turn_id: turnId });

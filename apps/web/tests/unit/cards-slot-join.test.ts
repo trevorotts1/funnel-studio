@@ -186,6 +186,7 @@ function stubTransport(sent: SendInput[]): ThreadTransport {
       return { kind: 'turn', chat: view.chat!, turn: view.turns[0], queued: null, job: null, created: true };
     },
     stop: async () => ({ stopped: false, already: false, job: null }),
+    tryAgain: async () => ({ queued: false }),
     previewUndo: async () => ({ revisions: [] }),
     confirmUndo: async () => ({ revisions: [], queued: [] }),
     newChatFromHere: async () => ({ chat: view.chat!, copied_turns: 0, created: false }),

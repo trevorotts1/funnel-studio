@@ -206,7 +206,7 @@ class ModelConnections:
         }
 
     def turn(
-        self, company_id: str, role: str, messages: Any, tools: Any = (), *, max_tokens: int = 4096
+        self, company_id: str, role: str, messages: Any, tools: Any = (), *, max_tokens: int = 65536
     ) -> Dict[str, Any]:
         """Run one turn on the chosen connection, or wait with a plain reason."""
         company_id = check_id(company_id, "company_id")

@@ -393,6 +393,7 @@ test('F75-A2: a chat of another company is refused on every handler, and no sess
     await get(h.route, TOKEN_OWNER_B, { chat_id: chatId }),
     await sendViaRoute(h.route, TOKEN_OWNER_B, { chat_id: chatId, text: 'Cross-company write', request_key: 'req_wall_b_1' }),
     await post(h.route, TOKEN_OWNER_B, { action: 'stop', chat_id: chatId }),
+    await post(h.route, TOKEN_OWNER_B, { action: 'try_again', chat_id: chatId }),
     await post(h.route, TOKEN_OWNER_B, { action: 'undo_after_preview', chat_id: chatId, turn_id: turnId }),
     await post(h.route, TOKEN_OWNER_B, { action: 'undo_after_confirm', chat_id: chatId, turn_id: turnId, confirmed: true }),
     await post(h.route, TOKEN_OWNER_B, { action: 'new_chat_from_here', chat_id: chatId, turn_id: turnId }),
@@ -423,6 +424,7 @@ test('F75-A2: a chat of another company is refused on every handler, and no sess
   assert.equal(supportWrite.json.refusal, 'read_only');
   const supportStop = await post(h.route, TOKEN_SUPPORT_A, { action: 'stop', chat_id: chatId });
   assert.equal(supportStop.status, 403);
+  assert.equal((await post(h.route, TOKEN_SUPPORT_A, { action: 'try_again', chat_id: chatId })).status, 403);
 
   // Company B sees none of company A's chats in its own list.
   const listB = await get(h.route, TOKEN_OWNER_B);
@@ -535,6 +537,34 @@ test('F75-A3: a message sent while the agent works sits in the queue across a re
   assert.equal(allJobs.length, 3, 'one job per turn, never two for one queued message');
   assert.equal(h.store.turns.length, 3);
   assert.equal(h.store.queued.filter((row) => row.consumed_at !== null && row.turn_id !== null).length, 2);
+});
+
+test('CHATREPAIR: a turn whose model did not answer has a Try again button that puts the same turn back in line', async () => {
+  const h = makeHarness();
+  const sent = await sendViaRoute(h.route, TOKEN_OWNER_A, { text: 'Save my whole offer.', request_key: 'req_try_1' });
+  const chatId = sent.json.chat.chat_id as string;
+  const jobId = sent.json.job.job_id as string;
+  const viewNow = async () => (await get(h.route, TOKEN_OWNER_A, { chat_id: chatId })).json.view as ThreadView;
+  const tryAgain = () => post(h.route, TOKEN_OWNER_A, { action: 'try_again', chat_id: chatId });
+  const waitOn = async (on: 'model' | 'approval', attempt: number) => {
+    await makeRunning(h.jobs, await jobOrThrow(h.jobs, jobId), h.now());
+    await finishJob(h.jobs, jobId, COMPANY_A, attempt, { state: 'waiting', waiting_on: on, reason: 'The model answer was cut off after 3 tries.' }, { now: h.now });
+  };
+
+  assert.ok(!renderPanel(await viewNow()).includes('Try again'), 'a turn in line has nothing to try again');
+  assert.equal((await tryAgain()).json.queued, false);
+
+  await waitOn('model', 1);
+  assert.match(renderPanel(await viewNow()), /cut off after 3 tries[\s\S]*Try again<\/button>/);
+  assert.deepEqual((await tryAgain()).json, { ok: true, queued: true });
+  const job = await jobOrThrow(h.jobs, jobId);
+  assert.deepEqual([job.state, job.waiting_on, job.attempts], ['queued', null, 1], 'the same turn, not a new one');
+  assert.equal((await h.jobs.listJobs({ company_id: COMPANY_A, kind: 'turn' })).length, 1);
+
+  await waitOn('approval', 2);
+  assert.ok(!renderPanel(await viewNow()).includes('Try again'), "the owner's yes is not gone around");
+  assert.equal((await tryAgain()).json.queued, false);
+  assert.equal((await jobOrThrow(h.jobs, jobId)).state, 'waiting');
 });
 
 test('F75-A3: stop asks the job to stop once and the screen shows the stored stopped card in full', async () => {
