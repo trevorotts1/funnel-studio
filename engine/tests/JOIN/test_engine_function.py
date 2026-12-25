@@ -873,10 +873,10 @@ class Engine(unittest.TestCase):
             StandInModel.script[:] = [check, "I looked at the page."]  # an agent that never sends the build: nothing is started for it
             self.assertEqual(self.turn(f"turn-look-{name}", "yes")[1]["final_text"], "I looked at the page.")
             self.assertEqual([one[0] for one in self.heavy_jobs()], done)
-            StandInModel.script[:] = [check, check, (name.replace(".", "__"), {**actions[name]["example"]["inputs"], **idea})]
+            StandInModel.script[:] = [check, (name.replace(".", "__"), {**actions[name]["example"]["inputs"], **idea})]
             built = self.turn(f"turn-{name}", "you have my yes")[1]
             self.assertIn(f"Send {name} now", json.dumps(StandInModel.asked[-1]["messages"]))
-            self.assertTrue(built["long_job_id"], (built, StandInModel.asked[-1]["messages"][-2:]))
+            self.assertTrue(built["long_job_id"], built)
             done.append(built["long_job_id"])
             jobs = self.heavy_jobs()
             self.assertEqual([one[0] for one in jobs], done)
