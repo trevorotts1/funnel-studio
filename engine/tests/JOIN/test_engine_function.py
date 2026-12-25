@@ -858,6 +858,60 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
 
+    def test_a_check_asked_in_place_of_the_build_the_owner_said_yes_to_is_answered_with_the_build(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.save_page(run_id)
+        actions = tables.actions()
+        check = ("page__check", actions["page.check"]["example"]["inputs"])
+        plan_b = {"action": "page.build_version_b",
+                  "plan": "Version B changes only the opening claim, the big headline at the top. The writer chooses the words."}
+        done = []
+        for name, idea, plan in (("page.build", {}, {}), ("page.build_version_b", {"idea": "B3"}, plan_b)):
+            self.page_yes(run_id, f"apr_{name}", **plan)
+            StandInModel.script[:] = [check, "I looked at the page."]  # an agent that never sends the build: nothing is started for it
+            self.assertEqual(self.turn(f"turn-look-{name}", "yes")[1]["final_text"], "I looked at the page.")
+            self.assertEqual([one[0] for one in self.heavy_jobs()], done)
+            StandInModel.script[:] = [check, (name.replace(".", "__"), {**actions[name]["example"]["inputs"], **idea})]
+            built = self.turn(f"turn-{name}", "you have my yes")[1]
+            self.assertIn(f"Send {name} now", json.dumps(StandInModel.asked[-1]["messages"]))
+            self.assertTrue(built["long_job_id"], built)
+            done.append(built["long_job_id"])
+            jobs = self.heavy_jobs()
+            self.assertEqual([one[0] for one in jobs], done)
+            argv = jobs[-1][1]["command"]
+            self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), (name, f"apr_{name}"))
+
+            for state in ("running", "stopped"):  # the yes is used, so the page is checked, also when the owner stopped that build
+                self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", state, self.company, built["long_job_id"])
+                StandInModel.script[:] = [check]
+                done.append(self.turn(f"turn-after-{state}-{name}", "check the page")[1]["long_job_id"])
+                self.assertEqual([one[0] for one in self.heavy_jobs()], done)
+
+    def test_a_page_is_checked_as_asked_when_no_yes_to_building_it_stands(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.save_page(run_id)
+        check = ("page__check", tables.actions()["page.check"]["example"]["inputs"])
+        self.page_yes("run-other", "apr_run", object={"kind": "campaign", "id": "run-other"})
+        self.page_yes(run_id, "apr_other_page", object={"kind": "page", "id": f"{run_id}:other:A"})
+        self.page_yes(run_id, "apr_action", action="page.publish")
+        self.page_yes(run_id, "apr_kind", kind="automation_write")
+        self.page_yes(run_id, "apr_old", expires_at="2026-01-01T00:00:00Z")
+        self.page_yes(run_id, "apr_no", status="changes_requested")
+        StandInModel.script[:] = [check]
+        first = self.turn("turn-check", "check the page")[1]["long_job_id"]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [first])
+
+        self.page_yes(run_id, "apr_yes")  # a yes, and then the owner's stop: the yes is not pointed at any more
+        StandInModel.script[:] = [("campaign__stop", {"run_id": run_id}), "Stopped."]
+        self.assertEqual(self.turn("turn-stop", "stop it")[1]["final_text"], "Stopped.")
+        StandInModel.script[:] = [check]
+        self.turn("turn-check-2", "check the page")
+        self.assertEqual({job[1]["command"][job[1]["command"].index("--action") + 1] for job in self.heavy_jobs()}, {"page.check"})
+        self.assertEqual(len(self.heavy_jobs()), 2)
+
     def test_the_owners_written_stop_stops_the_builds_of_this_chat_and_no_others(self):
         run_id, other = self.start(), str(uuid.uuid4())
         self.sql("INSERT INTO public.companies (company_id, company_name) VALUES (%s, 'Another Company')", other)
