@@ -1526,20 +1526,34 @@ async function chatJobs(deps: ThreadDeps, companyId: string, chatId: string): Pr
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 }
 
-// The chat's heavy jobs (a page build, a picture, an install) that are not over.
-async function chatBuilds(jobs: JobStore, companyId: string, chatId: string): Promise<JobRow[]> {
-  const rows = await jobs.listJobs({ company_id: companyId, kind: 'heavy', states: [...ACTIVE_JOB_STATES] });
+// The chat's heavy jobs (a page build, a picture, an install), over or not, oldest first.
+async function chatLongJobs(jobs: JobStore, companyId: string, chatId: string): Promise<JobRow[]> {
+  const rows = await jobs.listJobs({ company_id: companyId, kind: 'heavy' });
   return rows.filter((job) => job.chat_id === chatId);
 }
 
+const notOver = (job: JobRow) => ACTIVE_JOB_STATES.includes(job.state);
+
 export async function stopChatBuilds(jobs: JobStore, companyId: string, chatId: string, now: Date): Promise<JobRow[]> {
-  const builds = await chatBuilds(jobs, companyId, chatId);
+  const builds = (await chatLongJobs(jobs, companyId, chatId)).filter(notOver);
   await Promise.all(builds.filter((job) => !job.stop_requested).map((job) => requestJobStop(jobs, job.job_id, companyId, now)));
   return builds;
 }
 
+// What the owner reads of the chat's newest long job: most ends and waits outside the engine leave no other word in the chat.
+function buildNotice(job: JobRow | undefined): string | null {
+  const reason = (job?.reason ?? '').replace(/^needs you /, 'Convert & Flow needs you ');
+  if (job?.state === 'failed') {
+    const computer = job.payload.computer; // lib/sandbox.ts writes the command on it once the work has begun
+    const began = isRecord(computer) && Boolean(computer.command_id);
+    return `${began ? 'The longer job did not finish.' : 'The longer job could not be started, so nothing was done.'} ${reason}`.trim();
+  }
+  if (job?.state === 'waiting' || (job?.state === 'queued' && reason === DAILY_LIMIT_LINE)) return `The longer job is waiting. ${reason}`.trim();
+  return null;
+}
+
 function activeTurnJob(rows: readonly JobRow[]): JobRow | null {
-  const active = rows.filter((job) => ACTIVE_JOB_STATES.includes(job.state));
+  const active = rows.filter(notOver);
   if (active.length === 0) return null;
   return active.find((job) => job.state === 'running' || job.state === 'waiting') ?? active[0];
 }
@@ -2048,7 +2062,8 @@ export async function loadThreadView(
   const turns = (await deps.store.listTurns(id, companyId)).map(toTurnContract);
   const jobs = await chatJobs(deps, companyId, id);
   const active = activeTurnJob(jobs);
-  const builds = await chatBuilds(deps.jobs, companyId, id);
+  const longJobs = await chatLongJobs(deps.jobs, companyId, id);
+  const builds = longJobs.filter(notOver);
   const latest = jobs.length > 0 ? jobs[jobs.length - 1] : null;
   const queued = (await deps.store.listQueued(id, companyId))
     .filter((row) => row.consumed_at === null)
@@ -2115,6 +2130,7 @@ export async function loadThreadView(
     working_mode: workingMode,
     working: Boolean(active),
     notice,
+    build_notice: buildNotice(longJobs.at(-1)),
     question_id: questionId,
     now_ms: nowMs,
   };

@@ -23,6 +23,7 @@ const WENT_ON = 'You said yes, so I am building the page now.';
 // The rest of the page's way. Each message starts one piece of real work; the model's line about it is never the proof.
 const B_ASK = 'Build version B with the other closing line.';
 const PUT_A_ASK = 'Put version A into my account as a draft.';
+const B_PLAN = 'Version B changes only the angle of the offer, in the words of the opening, one statement and the form headline. The writer chooses the words.';
 const PUT_B_ASK = 'Put version B in too.';
 const PUBLISH_ASK = 'Please publish version A.';
 const STARTED = 'I have started that.';
@@ -55,10 +56,12 @@ const install = (version: 'A' | 'B') => ({
 });
 const WORK: Record<string, () => { name: string; arguments: Record<string, unknown> }> = {
   [B_ASK]: () => ({
-    name: 'page.build_version_b',
+    name: 'approval.ask',
     arguments: {
-      page_key: 'solo', from_revision: 1, idea: 'B0', reason: 'The other line speaks to time, not money.', number_to_move: 'registration',
-      picture_approval_id: null,
+      request: {
+        kind: 'plan_build', action: 'page.build_version_b', object: { kind: 'campaign', id: campaign.run }, plan: B_PLAN,
+        audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'Version A stays as it is.',
+      },
     },
   }),
   [PUT_A_ASK]: () => install('A'),
@@ -73,6 +76,13 @@ const WORK: Record<string, () => { name: string; arguments: Record<string, unkno
     },
   }),
 };
+const BUILD_B = {
+  name: 'page.build_version_b',
+  arguments: {
+    page_key: 'solo', from_revision: 1, idea: 'B0', reason: 'The other line speaks to time, not money.', number_to_move: 'registration',
+    picture_approval_id: null,
+  },
+};
 function replyAsModel({ messages, tools }: ModelCall): ModelReply {
   const lastOwner = messages.map((message) => message.role).lastIndexOf('user');
   const asked = JSON.stringify(messages[lastOwner]?.content ?? '');
@@ -82,6 +92,7 @@ function replyAsModel({ messages, tools }: ModelCall): ModelReply {
   const tool = (name: string) => tools.find((known) => known.replace(/[^a-z]+/g, '.') === name) ?? name;
   const results = messages.slice(lastOwner + 1).filter((message) => message.role === 'tool');
   if (work) {
+    if (String(results.at(-1)?.content).includes(`Send ${BUILD_B.name} now`)) return { tool: { ...BUILD_B, name: tool(BUILD_B.name) } };
     const one = WORK[work]();
     return results.length === 0 ? { tool: { ...one, name: tool(one.name) } } : { text: STARTED };
   }
@@ -508,7 +519,19 @@ test('WALK: one client from start to finish', async (t) => {
     });
 
     await step('version B is built', null, async () => {
-      await work(a, B_ASK);
+      await openChat(a);
+      await say(a, B_ASK);
+      const asks = await runTurns(a);
+      assert.equal(`${asks.state} ${asks.waiting_on}`, 'waiting approval', JSON.stringify(asks));
+      assert.equal(heavyJobs(a).length, 1, 'no version B is built before the yes');
+      const card = a.frame.locator('[data-approval-status="pending"]', { hasText: B_PLAN }).first();
+      await card.waitFor({ timeout: 30_000 });
+      await card.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 10_000 });
+      await until('the stored yes', 30_000, async () =>
+        stack.rows(`select 1 from public.approvals where company_id = '${a.company}' and status = 'pending'`).length === 0);
+      const turn = await runTurns(a);
+      assert.equal(turn.state, 'done', JSON.stringify(turn));
+      assert.equal(heavyJobs(a).length, 2, 'the yes started version B');
       const job = await runPageWork(a);
       assert.deepEqual([job.state, job.reason], ['done', null]);
       assert.equal(kept(a, 'page_revision', `${campaign.run}:solo:B`)?.look_receipt?.status, 'passed');

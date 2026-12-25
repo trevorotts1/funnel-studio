@@ -121,6 +121,7 @@ class Look(unittest.TestCase):
         letters = json.loads((skill / "assets/visual-standards/sight-test/letters.json").read_text(encoding="utf-8"))
         shown, sizes, words, told, self.misread = [], [], [], [], ()
         self.extra = self.missing = self.garbled = ()
+        self.said = "{}"
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -131,7 +132,7 @@ class Look(unittest.TestCase):
                 rows = [["".join("1" if grey.getpixel(((2 + 6 * i + x) * 18 + 9, (2 + y) * 18 + 9)) < 128 else "0" for x in range(5))
                          for y in range(7)] for i in range((grey.width // 18 - 3) // 6)]
                 words.append("".join(next(letter for letter, shape in letters.items() if shape == row) for row in rows))
-                return "QQQQQQQ" if len(words) in self.misread else words[-1]
+                return self.said.format("QQQQQQQ" if len(words) in self.misread else words[-1])
             if content[-1].get("text", "").startswith("You gave these scores: "):
                 return json.dumps({line: NOTE for line in json.loads(content[-1]["text"].split("\n\n")[1].split("refused: ", 1)[1])})
             if content[-1].get("text", "").startswith("You answered: "):
@@ -188,6 +189,18 @@ class Look(unittest.TestCase):
                 self.assertEqual((looked["exit_code"], json.loads(result.read_text(encoding="utf-8"))["status"]), ended, looked)
                 self.assertEqual((len(words), len(set(words))), (2, 2))
             self.misread = ()
+
+        # What the app's own gate reads as the word is the word for Skill 71 too; another letter still is not.
+        def sight_word(wrong=()):
+            words.clear()
+            self.misread = wrong
+            packet = host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+            self.assertEqual(packet["exit_code"], 0, packet)
+            return host.start_skill71_worker("company-a", "run-a", "reviewer", f"Score the page.\nlook_dir={self.look}")["state"]
+
+        for self.said in ("{}.", '"{}"', "**{}**", "`{}`.\n"):
+            self.assertEqual((sight_word(), sight_word(wrong=(1,))), ("started", "unavailable"), self.said)
+        self.said, self.misread = "{}", ()
 
         # One line too many is said to the same reviewer once; a missing line stays a refusal, and what was seen once was seen.
         def looked():

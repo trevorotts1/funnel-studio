@@ -47,7 +47,7 @@ WIRE_FORMATS = {"9router_style": "openai_chat", "provider_style": "anthropic_mes
 # Never offered to the agent: it decides no approval, and an owner who writes here is in the app already, where opening the
 # campaign only starts a cloud computer to say that the app is not turned on.
 NOT_OFFERED = ("approval.act", "campaign.open_workspace")
-PLAN_BUILDS = ("page.build", "pages.plan", "page_set.build")  # these make pages of a plan, so the agent needs the owner's yes to it
+PLAN_BUILDS = ("page.build", "pages.plan", "page_set.build", "page.build_version_b")  # these make pages of a plan, so the agent needs the owner's yes to it
 WHOLE_PAGES = ("page.build", "page_set.build", "page.build_version_b")  # the chosen model writes and looks at these
 JOB_LINE = "This takes a while, so it is being worked on now."
 WORK_FOR_THE_AGENT = "Ask the agent to do it with this yes."  # the engine's own words (own_actions.py), known to lib/job-runner.ts too
@@ -602,7 +602,7 @@ class EngineBridge:
         text, state = kept[0]
         action = json.loads(text)["action"]
         # The sandbox answers under a key of its own, so work whose job is over still reads `running` here.
-        if state == "running" and action in (*PLAN_BUILDS, "page.build_version_b", "page.publish"):
+        if state == "running" and action in (*PLAN_BUILDS, "page.publish"):
             job_id = (self.store.result_of(self.company_id, request_key)["details"] or {}).get("job_id")
             job = job_id and rows(self.dispatcher.host, "SELECT state FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid",
                                   (self.company_id, job_id))

@@ -151,6 +151,10 @@ class ClientPage(real.RealPublish):
 
         b = {"page_key": "solo", "from_revision": 1, "idea": "B0", "reason": "The other line speaks to time, not money.",
              "number_to_move": "registration", "picture_approval_id": None}
+        self.agent_sends("turn-plan-b", run_id, "approval__ask", {"request": {
+            **plan["request"], "action": "page.build_version_b", "plan": "Version B changes only the angle of the offer, in the words of the opening, "
+            "one statement and the form headline. The writer chooses the words."}})
+        self.owner_says_yes()
         self.work("turn-b", run_id, "page__build_version_b", b)
         self.assertEqual(self.page(run_id, "B")["body"]["look_receipt"]["status"], "passed")
 

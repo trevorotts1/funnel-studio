@@ -89,6 +89,8 @@ export type ThreadView = {
   working_mode: WorkingMode;
   working: boolean;
   notice: string | null;
+  // Why this chat's newest long job stands still or ended; apart from `notice`, which speaks of the turn.
+  build_notice: string | null;
   question_id: string | null;
   now_ms?: number;
 };
@@ -210,6 +212,7 @@ export function emptyThreadView(chats: ChatSummary[] = []): ThreadView {
     working_mode: 'do_it_for_me',
     working: false,
     notice: null,
+    build_notice: null,
     question_id: null,
   };
 }

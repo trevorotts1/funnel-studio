@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
-from engine.host.models import LOOK_ROLE, InvalidInput, LookCheckStopped, ModelConnections, ModelRequestError, wire
+from engine.host.models import LOOK_ROLE, InvalidInput, LookCheckStopped, ModelConnections, ModelRequestError, sight, wire
 from engine.host.models.service import SIGHT_QUESTION
 
 from .worker import ItemFailed, _json_answer
@@ -126,7 +126,7 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
     rules = importlib.import_module("visual_check")  # Skill 71's own rule for a note
 
     word = _ask(connection, model, [{"type": "text", "text": SIGHT_QUESTION}, _picture(run_dir / packet["sight_test"]["path"])])
-    skill71("visual_check.py", "sight-test", str(run_dir), *flags, f"--word={word.strip()}")
+    skill71("visual_check.py", "sight-test", str(run_dir), *flags, f"--word={sight.normalize_answer(word)}")  # as the app's own gate reads it
 
     content = [{"type": "text", "text": f"{ASK}\n\n{json.dumps(briefing(packet), ensure_ascii=False)}"}]
     for shown in packet["pictures"]:

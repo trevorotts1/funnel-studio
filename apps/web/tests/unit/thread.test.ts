@@ -19,6 +19,7 @@ import {
   createInMemoryJobStore,
   createJob,
   finishJob,
+  requestJobStop,
   toJobState,
   type JobRow,
   type JobStore,
@@ -676,6 +677,54 @@ test('F75-A3: stop also stops the long jobs of this chat, with a turn at work an
   assert.deepEqual(await now(later), ['stopped', true]);
   assert.equal(await stopsQueued(), before + 1, 'the campaign itself stops too, and leaves its card');
   assert.equal((await stop()).json.stopped, false, 'nothing is left to stop');
+});
+
+test('a long job that ends or waits outside the engine says why in its own chat, the newest one only', async () => {
+  const h = makeHarness();
+  const chatOf = async (key: string) => {
+    const sent = (await sendViaRoute(h.route, TOKEN_OWNER_A, { text: 'Build the page.', request_key: key })).json;
+    const [turn] = (await h.jobs.listJobs({ company_id: COMPANY_A, kind: 'turn' })).filter((job) => job.chat_id === sent.chat.chat_id);
+    await makeRunning(h.jobs, turn, h.now());
+    await finishRunning(h.jobs, turn.job_id, COMPANY_A, 1, h.now());
+    return sent.chat.chat_id as string;
+  };
+  const [mine, other] = [await chatOf('req_mine'), await chatOf('req_other')];
+  const build = async (company_id: string, key: string, outcome: Parameters<typeof finishJob>[4] | null, payload = {}) => {
+    const { job } = await createJob(h.jobs, { company_id, kind: 'heavy', request_key: key, chat_id: mine, run_id: 'run_demo_1', payload }, h.now());
+    if (outcome) {
+      await makeRunning(h.jobs, job, h.now());
+      await finishJob(h.jobs, job.job_id, company_id, 1, outcome, { now: h.now });
+    }
+    return job;
+  };
+  const read = async (chat_id: string) => (await get(h.route, TOKEN_OWNER_A, { chat_id })).json.view as ThreadView;
+  const setting = 'Pages cannot be built yet: the setting UFA_WORKER_DB_URL is missing or not right.';
+  const model = 'No AI model is chosen yet. Choose one in Connections.';
+  const cases: Array<[Parameters<typeof finishJob>[4], string | null, string | null]> = [
+    [{ state: 'failed', reason: setting }, `The longer job could not be started, so nothing was done. ${setting}`, null],
+    [{ state: 'failed', reason: 'The sandbox job exited with code 137.' }, 'The longer job did not finish. The sandbox job exited with code 137.', null],
+    [{ state: 'waiting', waiting_on: 'model', reason: model }, `The longer job is waiting. ${model}`, 'working'],
+    [{ state: 'waiting', waiting_on: 'sign-in', reason: 'needs you to sign in again' }, 'The longer job is waiting. Convert & Flow needs you to sign in again', 'working'],
+    [{ state: 'done' }, null, null],
+  ];
+  for (const [index, [outcome, line, state]] of cases.entries()) {
+    const job = await build(COMPANY_A, `heavy:${index}`, outcome, line?.includes('did not finish') ? { computer: { command_id: 'cmd_1' } } : {});
+    const view = await read(mine);
+    assert.deepEqual([view.build_notice, view.build, view.notice], [line, state, null]);
+    const html = renderPanel(view);
+    if (line) assert.ok(html.includes(line.replaceAll('&', '&amp;')), 'the owner reads it in the chat');
+    assert.ok(!line || !html.includes('is being worked on'), 'nothing says that it goes on');
+    assert.equal((await read(other)).build_notice, null, 'another chat hears nothing of it');
+    if (outcome.state === 'waiting') await requestJobStop(h.jobs, job.job_id, COMPANY_A, h.now());
+  }
+
+  const held = await build(COMPANY_A, 'heavy:held', null);
+  assert.equal((await read(mine)).build_notice, null, 'a job in its place in the line needs no word');
+  await h.jobs.transition(held.job_id, { company_id: COMPANY_A, state: 'queued' }, { reason: DAILY_LIMIT_LINE, updated_at: '2026-12-23T08:00:02Z' });
+  await build(COMPANY_B, 'heavy:foreign', { state: 'failed', reason: 'Another company.' });
+  assert.equal((await read(mine)).build_notice, `The longer job is waiting. ${DAILY_LIMIT_LINE}`);
+  await makeRunning(h.jobs, held, h.now());
+  assert.equal((await read(mine)).build_notice, null, 'the older failure is not told again while a newer job works');
 });
 
 // ---------------------------------------------------------------------------

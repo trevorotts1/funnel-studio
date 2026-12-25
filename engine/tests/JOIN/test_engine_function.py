@@ -986,6 +986,34 @@ class Engine(unittest.TestCase):
         built = self.turn("turn-b-2", "build it")[1]
         self.assertEqual([one[0] for one in self.heavy_jobs()], [built["long_job_id"]])
 
+    def test_version_b_needs_a_yes_of_its_own_and_one_yes_builds_one(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.save_page(run_id)
+        action, inputs = "page.build_version_b", {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B3"}
+        count = itertools.count()
+
+        def agent_sends(**changes):
+            StandInModel.script[:] = [("page__build_version_b", {**inputs, **changes}), "I need your yes."]
+            outcome = self.turn(f"turn-b-{next(count)}", "make a version B")[1]
+            return outcome, json.dumps(StandInModel.asked[-1]["messages"][-1])
+
+        self.page_yes(run_id, "apr_page")  # a yes to another page
+        self.page_yes(run_id, "apr_pay", kind="paid_asset_budget", action=action, amount={"amount_minor": 100, "currency": "USD"})  # and one to a picture's price
+        outcome, told = agent_sends()
+        self.assertEqual((outcome["final_text"], self.heavy_jobs()), ("I need your yes.", []))
+        self.assertIn("there is no unused yes from the owner to this page plan for page.build_version_b", told)
+        self.assertIn("approval.ask", told)
+
+        self.page_yes(run_id, "apr_b", action=action,
+                      plan="Version B changes only the opening claim, the big headline at the top. The writer chooses the words.")
+        built = agent_sends()[0]["long_job_id"]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [built])
+        argv = self.heavy_jobs()[0][1]["command"]
+        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--approval"], ["apr_b"])
+        self.assertEqual(agent_sends(idea="B4")[0]["final_text"], "I need your yes.")
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [built], "the yes is used")
+
     def test_a_stopped_version_b_used_no_yes_and_is_built_when_asked_again(self):
         from ufa.core.contracts import tables
         run_id = self.start()

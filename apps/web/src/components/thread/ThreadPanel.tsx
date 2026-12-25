@@ -684,6 +684,11 @@ export function ThreadPanel({
             {view.notice}
           </p>
         ) : null}
+        {view.build_notice ? (
+          <p className="fs-thread-notice" role="status">
+            {view.build_notice}
+          </p>
+        ) : null}
       </div>
 
       <div className="fs-thread-composer">
@@ -692,7 +697,9 @@ export function ThreadPanel({
             <span>
               {view.working
                 ? 'The agent is working. Messages you send are added to the queue.'
-                : 'A longer job is being worked on. You can go on writing.'}
+                : view.build_notice
+                  ? 'You can go on writing.'
+                  : 'A longer job is being worked on. You can go on writing.'}
             </span>
             {view.active_job?.waiting_on === 'model' ? (
               <button type="button" className="fs-btn" onClick={() => void tryAgain()}>
