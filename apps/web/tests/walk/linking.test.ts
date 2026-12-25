@@ -187,10 +187,18 @@ test('LINKING: one client on the real screens', async (t) => {
       await shot(page, 'app-home');
       await page.waitForTimeout(3000);
       console.log('SAID home:', (await frame.locator('body').innerText()).slice(0, 1500).replace(/\s*\n\s*/g, ' | '));
-      await frame.locator('nav[aria-label="Main menu"] a[href="/embed/settings"]').click();
-      await page.waitForTimeout(3000);
-      await shot(page, 'app-settings');
-      console.log('SAID settings:', (await frame.locator('body').innerText()).slice(0, 2500).replace(/\s*\n\s*/g, ' | '));
+      assert.equal(await frame.getByText('Start your first campaign here.').count(), 0, 'the moved campaign counts');
+      const places = ['/embed/c', '/embed/overview', '/embed/pages', '/embed/results', '/embed/settings'];
+      const links = await frame.locator('nav[aria-label="Main menu"] a').evaluateAll((all) => all.map((one) => one.getAttribute('href')));
+      console.log('MENU', links.join(' '), places.length);
+      for (const href of links.filter((one) => one?.startsWith('/embed'))) {
+        await frame.locator(`nav[aria-label="Main menu"] a[href="${href}"]`).first().click();
+        await page.waitForTimeout(2500);
+        const words = (await frame.locator('body').innerText()).replace(/\s*\n\s*/g, ' | ');
+        const at = words.search(/spring|run-spring/i);
+        console.log('SAID place', href, at < 0 ? 'no campaign named' : words.slice(Math.max(0, at - 80), at + 80), '::', words.slice(260, 760));
+        await shot(page, `place-${href?.replace(/\W+/g, '-')}`);
+      }
       const board = await stack.rows("select kind, record_id, client_id, text::jsonb->'body'->>'goal' as goal, text::jsonb->>'goal' as goal2 from ufa.records where kind in ('campaign','binding')");
       console.log('ROWS', JSON.stringify(board));
     });

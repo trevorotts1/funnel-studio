@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: trevorotts1/blackceo-command-center
-          ref: main
+          ref: OPUS-LINKING
           path: command-center
 
       - uses: actions/setup-node@v4
@@ -87,14 +87,25 @@ jobs:
       - name: The repair's own test, red without it and green with it
         working-directory: apps/web
         run: |
-          node --import tsx --test tests/unit/caf-link.test.ts > "$RUNNER_TEMP/with.log" 2>&1; W=$?
-          tail -9 "$RUNNER_TEMP/with.log"; grep -E "^not ok" -A12 "$RUNNER_TEMP/with.log" || true
-          cp src/lib/auth/http.ts "$RUNNER_TEMP/keep.ts"
-          sed -i 's/!options.whileOff \&\& //' src/lib/auth/http.ts
-          node --import tsx --test tests/unit/caf-link.test.ts > "$RUNNER_TEMP/without.log" 2>&1; O=$?
+          T="tests/unit/caf-link.test.ts tests/unit/doors.test.ts"
+          node --import tsx --test $T > "$RUNNER_TEMP/with.log" 2>&1; W=$?
+          grep -E "^not ok|^# (pass|fail)" -A12 "$RUNNER_TEMP/with.log" | head -60
+          git fetch -q --depth 1 origin OPUS-REAL-RUN-FIX
+          F="src/lib/auth/http.ts src/app/api/caf-link/route-factory.ts src/lib/doors.ts"
+          git checkout -q FETCH_HEAD -- $F
+          node --import tsx --test $T > "$RUNNER_TEMP/without.log" 2>&1; O=$?
           echo "WITHOUT THE REPAIR:"; grep -E "^not ok|expected:|actual:|^# (pass|fail)" "$RUNNER_TEMP/without.log"
-          cp "$RUNNER_TEMP/keep.ts" src/lib/auth/http.ts
-          echo "with=$W without=$O"; npx tsc --noEmit -p . | tail -5
+          git checkout -q HEAD -- $F
+          echo "app with=$W without=$O"; npx tsc --noEmit -p . | tail -5
+          npm run test:unit > "$RUNNER_TEMP/all.log" 2>&1; echo "app whole unit set rc=$?"; grep -E "^not ok|^# (pass|fail)" "$RUNNER_TEMP/all.log"
+          cd ../../command-center
+          C="vitest run --config vitest.component.config.ts tests/component/walkthrough-own-pages.test.tsx"
+          L="--import tsx --import ./tests/setup/no-real-launchctl.ts --import ./tests/setup/no-owner-telegram.ts --import ./tests/setup/tmp-sandbox.ts --test tests/unit/funnel-studio-caf-link.test.ts"
+          npx $C 2>&1 | tail -12; node $L 2>&1 | grep -E "^not ok|^# (pass|fail)"
+          git fetch -q --depth 1 origin main; git checkout -q FETCH_HEAD -- src/lib/funnel-studio-caf-link.ts src/components/walkthrough/AppWalkthrough.tsx
+          echo "COMMAND CENTER WITHOUT THE REPAIR:"; npx $C 2>&1 | grep -E "FAIL|Error:|Tests" | head; node $L 2>&1 | grep -E "^not ok|^# (pass|fail)"
+          git checkout -q HEAD -- src; npx tsc --noEmit -p . | tail -5; npx eslint src/components/walkthrough src/lib/funnel-studio-caf-link.ts 2>&1 | tail -5
+          true
         shell: bash {0}
       - name: Link one client on the real screens
         working-directory: apps/web

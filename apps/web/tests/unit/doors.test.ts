@@ -1590,6 +1590,12 @@ test('transfer_campaign exports and imports a company move file with its digest,
   assert.deepEqual(replay.json?.imported_run_ids, ['run_move_1', 'run_move_2']);
   r = await callA(h, { ...importCall, request_key: 'req_import_2' });
   assert.equal(r.res.status, 200);
+  // Each moved campaign has one chat that opens it, also after the same file came twice.
+  for (const runId of ['run_move_1', 'run_move_2']) {
+    const chatId = chatIdForRequest(COMPANY_A, `move:${runId}`);
+    assert.equal((await h.store.getChat(COMPANY_A, chatId))?.state, 'idle', runId);
+    assert.deepEqual(await h.store.listChatRunIds(COMPANY_A, chatId), [runId]);
+  }
   assert.deepEqual((await h.store.exportCampaigns(COMPANY_A)).map((c) => c.run_id), ['run_demo_a', 'run_move_1', 'run_move_2']);
 
   // A move file naming another company, a changed digest, a wrong direction and a
