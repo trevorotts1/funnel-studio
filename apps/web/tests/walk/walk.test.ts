@@ -28,7 +28,7 @@ const PUT_B_ASK = 'Put version B in too.';
 const PUBLISH_ASK = 'Please publish version A.';
 const STARTED = 'I have started that.';
 const PUBLISH_PLAN = 'Publish version A of the evening bread class page.';
-const DRAFT_LINE = 'now waits as a draft in Convert & Flow until you press Publish there';
+const WAITS_LINE = /waits (as a draft )?in Convert & Flow [^.]*press (of )?Publish[^.]*\./; // the pinned engine's words, or the newer ones
 const PAGE_WORDS = 'Bake a good loaf at home every week'; // the headline the page worker had from the model (page_author.py)
 const B_WORDS = 'The smell of your own bread tonight';
 // Joins no job owns yet, found by this walk (see reports/OPUS-WALK.md in the build's records).
@@ -41,12 +41,12 @@ const RUN_B = 'run-walk-b';
 const inOneDay = () => new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 // The model's words. It asks for the owner's yes once, and sends the build itself when the engine tells it to after the yes.
-let campaign = { run: '', funnel: null as string | null }; // what the agent knows of its campaign from the work so far
+let campaign = { run: '' }; // what the agent knows of its campaign from the work so far
 let ownersAnswers: Array<Record<string, string>> = []; // what the owner tells it for the page: the words, then the pictures
 const install = (version: 'A' | 'B') => ({
   name: 'page.install',
   arguments: {
-    page_key: 'solo', version, revision: 1, funnel_id: campaign.funnel, funnel_name: campaign.funnel ? null : 'Bread class', page_id: null,
+    page_key: 'solo', version, revision: 1, funnel_id: null, funnel_name: `Bread class ${version}`, page_id: null,
     page_name: `Bread class ${version}`, path: `/bread-class-${version.toLowerCase()}`, chooser_file: null,
     seo: {
       title: 'The evening bread class', description: 'Bake your own bread in one evening.', keywords: ['evening bread class', 'starter jar', 'recipe card'],
@@ -71,7 +71,7 @@ const WORK: Record<string, () => { name: string; arguments: Record<string, unkno
     arguments: {
       request: {
         kind: 'publish', action: 'page.publish', object: { kind: 'page', id: `${campaign.run}:solo:A`, revision: 1 }, plan: PUBLISH_PLAN,
-        audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'The page goes back to a draft.',
+        audience: 'People near the bakery', amount: null, expires_at: inOneDay(), undo: 'Empty the Domain field of the funnel, and the page has no public address.',
       },
     },
   }),
@@ -550,14 +550,13 @@ test('WALK: one client from start to finish', async (t) => {
       }
     });
 
-    await step('version A is put into Convert & Flow as a draft', null, async () => {
+    await step('version A is put into Convert & Flow, not published', null, async () => {
       await work(a, PUT_A_ASK);
       const job = await runPageWork(a);
       assert.deepEqual([job.state, job.reason], ['done', null]);
       const [page, ...others] = await stack.cafPages();
       assert.deepEqual([page?.name, others.length], ['Bread class A', 0]);
       holdsTheOwnersAnswers(page.html, PAGE_WORDS);
-      campaign.funnel = kept(a, 'skill06_install', `${campaign.run}:solo:A:r1`).funnel_id;
     });
 
     await step("the lists and results show the company's own rows", `JOINS1, ${TILES}`, async () => {
@@ -595,7 +594,7 @@ test('WALK: one client from start to finish', async (t) => {
       holdsTheOwnersAnswers(pages[1].html, B_WORDS);
     });
 
-    await step('the owner says yes to publish, the yes reaches the publish step, and the app says the page waits as a draft', null, async () => {
+    await step('the owner says yes to publish, the yes reaches the publish step, and the app says the page waits for the owner', null, async () => {
       await openChat(a);
       await say(a, PUBLISH_ASK);
       const asked = await runTurns(a);
@@ -607,10 +606,10 @@ test('WALK: one client from start to finish', async (t) => {
       await card.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 10_000 });
       await until('the publish job', 60_000, async () => (await stack.runKeeper(), heavyJobs(a).length > jobs));
       const job = await runPageWork(a);
-      assert.ok(job.reason?.includes(DRAFT_LINE), `the publish step ended otherwise: ${JSON.stringify(job)}`);
-      await shows(a, `Version A of solo ${DRAFT_LINE}`);
+      assert.ok(WAITS_LINE.test(job.reason ?? ''), `the publish step ended otherwise: ${JSON.stringify(job)}`);
+      await shows(a, WAITS_LINE.exec(job.reason ?? '')![0]);
       assert.doesNotMatch(await visibleText(a), /Failed: Your yes/);
-      assert.equal(kept(a, 'skill06_publish', `${campaign.run}:solo:A:r1`), undefined, 'nothing says the page is live');
+      assert.equal(kept(a, 'skill06_publish', `${campaign.run}:solo:A:r1`)?.published ?? false, false, 'nothing says the page is live');
     });
 
     await step('a second company opens the app and sees none of it', null, async () => {

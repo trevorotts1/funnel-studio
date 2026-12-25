@@ -114,6 +114,10 @@ class Played(BaseHTTPRequestHandler):
         if host == LIVE:  # a visitor gets a page here once the owner has clicked Publish
             page = next((p for p in test.state["pages"].values() if p["id"] in test.clicked and p["seo"].get("canonical") == f"https://{LIVE}{path}"), None)
             return self.preview(page) if page else self.say("<p>Not here.</p>", "text/html", 404)
+        if host == SERVICES and path == "/funnels/funnel/list":  # a new funnel has no domain
+            rows = [{"_id": one["id"], "name": one["name"], "domainId": "", "steps": [{"pages": [page]} for page in one["pages"]]}
+                    for one in test.state["funnels"].values()]
+            return self.say({"funnels": rows, "count": len(rows)})
         if host == SERVICES:  # the one thing Skill 44 writes here: a tag on a contact
             if self.command == "POST":
                 test.tags += json.loads(body)["tags"]
@@ -409,7 +413,7 @@ class RealPublish(join.Engine):
 
     def install(self, run_id, version, funnel_id=None, wanted="done"):
         page = self.save_version(run_id, version)
-        inputs = {"page_key": "solo", "version": version, "revision": 1, "funnel_id": funnel_id, "funnel_name": None if funnel_id else "Solo owners",
+        inputs = {"page_key": "solo", "version": version, "revision": 1, "funnel_id": funnel_id, "funnel_name": None if funnel_id else f"Solo owners {version}",
                   "page_id": None, "page_name": f"Solo {version}", "path": f"/solo-{version.lower()}", "chooser_file": None, "seo": {
                       "title": f"Planning morning {version}", "description": "A quiet planning morning for solo owners.", "author": "Example Owner",
                       "keywords": ["planning morning", "solo owners", "calendar"], "canonical": f"https://www.example.com/solo-{version.lower()}"}}
@@ -437,7 +441,8 @@ class RealPublish(join.Engine):
             version["page_id"] = None  # no install writes it: the yes must find the page by what Skill 6 made
         self.store.put("destination", destination)
         a = self.install(run_id, "A")
-        b = self.install(run_id, "B", funnel_id=a["funnel_id"])
+        b = self.install(run_id, "B")  # in a funnel of its own: the domain of A's opens every page there
+        self.assertNotEqual(a["funnel_id"], b["funnel_id"])
         self.assertEqual([p["name"] for p in self.state["pages"].values()], ["Solo A", "Solo B"])
         for version, made in (("A", a), ("B", b)):
             self.assertIn(f"Start today, version {version}", self.state["pages"][made["page_id"]]["blocks"][0]["html"])
@@ -463,9 +468,9 @@ class RealPublish(join.Engine):
     def test_a_preview_link_convert_and_flow_does_not_serve_stays_shut_and_the_job_says_so(self):
         self.state["preview_host"], self.aliases = AGENCY_LINKS, {}
         answer = self.install(self.start(), "A", wanted="failed")
-        why = ("Block solo-b01 failed: The page is saved as a draft in Convert & Flow but was not checked, because its Preview link points to "
-               f"{AGENCY_LINKS}, which could not be confirmed as Convert & Flow's own.")
-        self.assertEqual((answer["message"], self.job_said), (why, why))
+        self.assertEqual(answer["message"], self.job_said)
+        self.assertRegex(answer["message"], "^Block solo-b01 failed: The page is saved (as a draft in Convert & Flow|in Convert & Flow, not published,) but was not checked, "
+                         f"because its Preview link points to {re.escape(AGENCY_LINKS)}, which could not be confirmed as Convert & Flow's own\\.$")
         self.assertEqual(answer["details"]["page_id"], "page-1")
         self.assertNotIn("preview_host", self.store.find(self.company, "binding")[0])
         self.assertFalse([host for _, host, _ in self.asked if host == AGENCY_LINKS])

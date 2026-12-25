@@ -9,6 +9,7 @@ import { approvalRequestSchema } from './contract/cloud';
 import { mapSchema, quizStepsSchema } from './contract/cards';
 import { TIME_PATTERN } from './contract/common';
 import type { Block, BlockMap } from './contract/blocks';
+import { DOMAIN_WORDS, FIRST_UNDO } from './preview';
 import { charCount, charIndexes } from './select';
 import type { z } from 'zod';
 
@@ -793,11 +794,11 @@ export function publishRequestFor(
     kind: 'publish',
     action: 'quiz.publish',
     object: { kind: 'quiz', id: steps.quiz_id, revision },
-    plan: `Publish the quiz ${steps.quiz_id} at revision ${revision}.`,
+    plan: `Publish the quiz ${steps.quiz_id} at revision ${revision}. ${DOMAIN_WORDS}`,
     audience: `Everyone who takes the quiz ${steps.quiz_id}.`,
     amount: null,
     expires_at: timeText(nowMs + ASK_WINDOW_MS),
-    undo: 'The quiz goes back to a draft and nothing is published.',
+    undo: `The version that was live before can be put back. ${FIRST_UNDO}`,
   };
 }
 

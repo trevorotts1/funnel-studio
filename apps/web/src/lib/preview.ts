@@ -610,6 +610,11 @@ export function buildAskToPublishRequest(input: {
   return parsed.data;
 }
 
+// Convert & Flow shows a page to everyone as soon as its funnel has a domain, so that choice is part of this yes.
+export const DOMAIN_WORDS =
+  'If its funnel in Convert & Flow has no domain yet, you choose one in the same step. From then on anyone can open every page of that funnel.';
+export const FIRST_UNDO = 'The first time, empty the Domain field of the funnel instead, and it has no public address.';
+
 const PUBLISH_ASK_DAYS = 7; // as long as the engine lets a yes stand
 
 // No publish plan is stored for a page, so the app writes its words, as F84 does for a quiz.
@@ -625,11 +630,11 @@ export function publishRequestForPage(input: {
     kind: 'publish',
     action: 'page.publish',
     object: { kind: 'page', id: input.page_ref, revision: input.revision },
-    plan: `Publish the page ${name} at revision ${input.revision}.`,
+    plan: `Publish the page ${name} at revision ${input.revision}. ${DOMAIN_WORDS}`,
     audience: `Everyone who visits the page ${name}.`,
     amount: null,
     expires_at: new Date(expires).toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    undo: 'The version that was live before can be put back.',
+    undo: `The version that was live before can be put back. ${FIRST_UNDO}`,
   };
 }
 
