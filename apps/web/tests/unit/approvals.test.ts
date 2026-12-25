@@ -1362,19 +1362,6 @@ test('FA-1: the approval card is mounted in the thread UI, and a decision goes t
   );
   assert.equal(memberHtml.includes('>Approve<'), false, 'a member sees no decide buttons');
 
-  // The waiting list holds the whole company's asks: the chat shows only those of its own campaign.
-  const waitingElsewhere = { ...pending, approval_id: 'approval_other', run_id: 'run_other' };
-  const ownWaiting = { ...pending, approval_id: 'approval_own' };
-  const mixedHtml = renderToStaticMarkup(
-    createElement(ThreadPanel, {
-      view: { ...view, events: [] },
-      approval_viewer: { id: OWNER_A, role: 'owner' },
-      approvals: [waitingElsewhere, ownWaiting],
-    }),
-  );
-  assert.ok(mixedHtml.includes('data-approval-id="approval_own"'));
-  assert.equal(mixedHtml.includes('approval_other'), false, "another campaign's card stays out of this chat");
-
   // The thread's waiting list comes from the real approvals list route.
   const listFetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input), APP);

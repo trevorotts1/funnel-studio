@@ -12,6 +12,8 @@ import { blockMapSchema, type BlockMap } from '../../lib/contract';
 import { pageVersionParts } from '../../lib/editor-records';
 
 export const EDITOR_COMMAND_ROUTE = '/api/command';
+// Tells the conversation beside the page to read the waiting asks again.
+export const APPROVAL_ASKED_EVENT = 'fs:approval-asked';
 
 export type EditorCommandRunner = (command: unknown) => Promise<unknown>;
 
@@ -71,6 +73,9 @@ export function makeEditorCommandRunner(
       answer = await response.json();
     } catch {
       answer = null;
+    }
+    if (wire.action === 'approval.ask' && typeof window !== 'undefined') {
+      window.dispatchEvent?.(new Event(APPROVAL_ASKED_EVENT));
     }
     if (isRecord(answer)) {
       if (!response.ok && answer.ok === undefined) return { ...answer, ok: false };
