@@ -876,6 +876,7 @@ class Engine(unittest.TestCase):
             StandInModel.script[:] = [check, check, (name.replace(".", "__"), {**actions[name]["example"]["inputs"], **idea})]
             built = self.turn(f"turn-{name}", "you have my yes")[1]
             self.assertIn(f"Send {name} now", json.dumps(StandInModel.asked[-1]["messages"]))
+            self.assertTrue(built["long_job_id"], (built, StandInModel.asked[-1]["messages"][-2:]))
             done.append(built["long_job_id"])
             jobs = self.heavy_jobs()
             self.assertEqual([one[0] for one in jobs], done)

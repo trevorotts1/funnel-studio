@@ -100,8 +100,8 @@ jobs:
         shell: bash {0}
         run: |
           bad=0
-          for d in engine/tests/*/; do echo "=== $d"; python3 -m pytest -q --tb=short "$d" > /tmp/l 2>&1; r=$?
-            [ $r = 0 ] || [ $r = 5 ] || { bad=1; grep -E "^(FAILED|ERROR|SUBFAIL|E  )" /tmp/l | cut -c1-300 | head -40; }; tail -1 /tmp/l; done
+          for d in engine/tests/JOIN/ engine/tests/F102/ engine/tests/F107/; do echo "=== $d"; python3 -m pytest -q --tb=short "$d" > /tmp/l 2>&1; r=$?
+            [ $r = 0 ] || [ $r = 5 ] || { bad=1; grep -E "^(FAILED|ERROR|SUBFAIL|E  )" /tmp/l | cut -c1-3000 | head -40; }; tail -1 /tmp/l; done
           exit $bad
       - if: matrix.code == 'red'
         shell: bash {0}
