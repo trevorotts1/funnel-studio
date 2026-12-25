@@ -807,8 +807,8 @@ class Engine(unittest.TestCase):
         from ufa.core.contracts import records
         names = ("business_name offer_name offer_description audience offer_transformation pains deliverables funnel_shape logo_colors design_style price "
                  "checkout_url checkout_price page_pictures").split()
-        told = {"deliverables": "a jar; a card; a class; a recording; a plan",  # an engine since 1.0.6 asks for five things and ten pictures at least
-                "page_pictures": "\n".join(f"https://www.example.com/{number}.jpg A picture" for number in range(10))}
+        told = {"deliverables": "a jar; a card; a class; a recording; a plan",  # an engine since 1.0.6 asks for five things and as many pictures as the page can show
+                "page_pictures": "\n".join(f"https://www.example.com/{number}.jpg A picture" for number in range(15))}
         self.store.put("offer", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",
             record_id=run_id, revision=1, body={
@@ -881,7 +881,7 @@ class Engine(unittest.TestCase):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
-        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
 
         # No yes: the build is refused, the agent asks, and the ask says what is left for the agent.
         StandInModel.script[:] = [("page__build", inputs), ("approval__ask", {"request": self.page_plan(run_id)})]
@@ -934,7 +934,7 @@ class Engine(unittest.TestCase):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
-        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
         self.page_yes(run_id, "apr_yes")
         made = []
         for number, ended in enumerate(("failed", "stopped", None)):
@@ -1112,7 +1112,7 @@ class Engine(unittest.TestCase):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
-        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
         self.page_yes("run-other", "apr_run", object={"kind": "campaign", "id": "run-other"})
         self.page_yes(run_id, "apr_page", object={"kind": "page", "id": f"{run_id}:other:A"})
         self.page_yes(run_id, "apr_action", action="page.publish")
