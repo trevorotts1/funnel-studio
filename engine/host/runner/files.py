@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -29,6 +30,10 @@ MAX_FILE_BYTES = 64 * 1024 * 1024
 
 class RunnerFilesError(Exception):
     """A file could not be read, or would leave the company's own folder."""
+
+
+class FileNotThere(RunnerFilesError):
+    """The company's files answered, and this file is not among them."""
 
 
 @dataclass(frozen=True)
@@ -193,6 +198,11 @@ class SupabaseStorageFiles:
         try:
             with urllib.request.build_opener(_SameAddress).open(request, timeout=self.timeout) as answer:
                 return answer.read()
+        except urllib.error.HTTPError as error:
+            # Supabase says 400 for a file that is not there, and names it in the body.
+            if method == "GET" and (error.code == 404 or b"not_found" in error.read(2000)):
+                raise FileNotThere("that file is not in the company's files") from None
+            raise RunnerFilesError(f"company files request failed: {type(error).__name__}") from None
         except Exception as error:  # never put the token or URL query in the message
             raise RunnerFilesError(f"company files request failed: {type(error).__name__}") from None
 

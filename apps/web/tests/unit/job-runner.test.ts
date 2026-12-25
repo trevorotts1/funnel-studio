@@ -368,7 +368,7 @@ test('the next turn is told what the finished long jobs of this chat brought bac
   const over = async (key: string, action: string, startedAt: string, endedAt: string, state: 'done' | 'failed', reason: string | null, more: Row = {}) => {
     const job = await queue(h.jobs, 'heavy', key, {
       command: ['python3', '-m', 'engine.host.compose', '--action', action],
-      computer: { name: key, started_at: startedAt },
+      computer: { name: key, started_at: startedAt, command_id: 'cmd_1' },
     }, { chat_id: CHAT, run_id: RUN, ...more });
     await h.jobs.transition(job.job_id, {}, { state, reason, updated_at: endedAt });
   };
@@ -387,7 +387,7 @@ test('the next turn is told what the finished long jobs of this chat brought bac
   assert.ok(told.slice(2).every((line) => !line.text.includes('\n')), 'one line each');
   assert.match(told[3].text, /Read 900 row.*\(cut off here\)$/);
   assert.ok(told[3].text.length < 4_500);
-  assert.match(told[4].text, /page\.build of this chat is over \(failed\).* The words did not pass\. Remarks: \["Two benefits say the same\."\]$/);
+  assert.match(told[4].text, /page\.build of this chat is over \(failed\).*send page\.build once more with the same inputs.*\] The words did not pass\. What was finished is kept\. .* Remarks: \["Two benefits say the same\."\]$/);
   assert.ok(!JSON.stringify(told).includes('other'), 'nothing of another chat or company');
 });
 
@@ -1359,11 +1359,27 @@ test('a page build of 25 minutes ends in the one computer it was started in, wat
   assert.equal(h.db.rpcs.at(-1)?.fn, 'app_close_job_logins', 'and its login ends with it');
 });
 
+test('a whole page has 90 minutes in one computer, with a login and passes that last as long, and every other job has 30', async () => {
+  for (const [action, minutes] of [['page.build', 90], ['page.build_version_b', 90], ['page_set.build', 90], ['page.check', 30], ['page.change_by_asking', 30]] as const) {
+    const h = harness(() => ({}));
+    h.worksFor((minutes - 1) * 60_000);
+    const { job_id } = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand(action), { run_id: RUN });
+    for (let keepers = 0; keepers <= minutes; keepers += 1, h.later(60_000)) await h.keep(false);
+    assert.equal((await h.jobs.getJob(job_id))?.state, 'done', action);
+    assert.deepEqual([h.sandboxes.length, h.sandboxes[0].timeout], [1, minutes * 60_000], action);
+    const opened = h.db.rpcs.find((call) => call.fn === 'app_open_job_login');
+    assert.equal(opened?.args.p_seconds, minutes * 60, action);
+    const [, claims] = String(h.sandboxes[0].env?.UFA_JOB_FILES_TOKEN).split('.');
+    const { iat, exp } = JSON.parse(Buffer.from(claims, 'base64url').toString());
+    assert.equal(exp - iat, minutes * 60, action);
+  }
+});
+
 test('a job that reaches its limit again and again is held by the minutes of the day, and goes on the next day', async () => {
   const h = harness(() => ({}));
   h.worksFor(30 * 60_000);
   h.sandboxEndsWith(143);
-  const { job_id } = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand('page.build'), { run_id: RUN });
+  const { job_id } = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand('page.check'), { run_id: RUN });
   const dailyCaps = async (company: string) => toDailyCaps(await companyDailyLimits(h.jobs, company)); // as the keeper route does; the console set none
   const day = easternDay(h.now());
   while (easternDay(h.now()) === day) {

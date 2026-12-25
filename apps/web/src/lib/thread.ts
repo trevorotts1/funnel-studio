@@ -31,6 +31,8 @@ import {
   DAILY_LIMIT_LINE,
   createJob,
   createSupabaseJobStore,
+  failedJobWords,
+  hasBegun,
   requestJobStop,
   resumeWaitingJob,
   toJobState,
@@ -1544,9 +1546,7 @@ export async function stopChatBuilds(jobs: JobStore, companyId: string, chatId: 
 function buildNotice(job: JobRow | undefined): string | null {
   const reason = (job?.reason ?? '').replace(/^needs you /, 'Convert & Flow needs you ');
   if (job?.state === 'failed') {
-    const computer = job.payload.computer; // lib/sandbox.ts writes the command on it once the work has begun
-    const began = isRecord(computer) && Boolean(computer.command_id);
-    return `${began ? 'The longer job did not finish.' : 'The longer job could not be started, so nothing was done.'} ${reason}`.trim();
+    return `${hasBegun(job) ? 'The longer job did not finish.' : 'The longer job could not be started, so nothing was done.'} ${failedJobWords(job, reason)}`;
   }
   if (job?.state === 'waiting' || (job?.state === 'queued' && reason === DAILY_LIMIT_LINE)) return `The longer job is waiting. ${reason}`.trim();
   return null;

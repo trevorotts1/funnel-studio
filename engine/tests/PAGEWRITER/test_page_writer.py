@@ -129,7 +129,10 @@ class PageWriter(unittest.TestCase):
     def build(self):
         """page.build up to the page checks: the message of whatever stopped it, and the files asked for on the way."""
         self.asked.clear()
-        return self.adapter.handle(self.command)["message"], sum(self.wanted(), [])
+        answer = self.adapter.handle(self.command)
+        # Which step stopped it: from engine 1.0.9 on it stands in the details, and the owner's message begins with the reason.
+        self.stopped_by = (answer["details"] or {}).get("full_text") or answer["message"]
+        return answer["message"], sum(self.wanted(), [])
 
     def wanted_with(self, words):
         return [m[-1]["content"].rsplit(words, 1)[1] for m in self.asked if words in m[-1]["content"]]
@@ -148,7 +151,7 @@ class PageWriter(unittest.TestCase):
     def test_the_words_are_written_reviewed_apart_and_kept(self):
         self.answers()
         said, wanted = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         self.assertEqual(wanted, FILES)
         self.assertEqual(len(self.reviews()), 1, "Skill 71 has the words reviewed; the fonts have a check only")
         state = json.loads((self.folder / "private/state.json").read_text())
@@ -175,7 +178,7 @@ class PageWriter(unittest.TestCase):
         # These readers get the Bold Stage direction, whose usual layout, Spotlight, shows ten.
         self.answers(audience="Ambitious speakers and performers who sell on stage at a conference, a summit or a workshop", page_pictures=nine)
         said, _ = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         record = json.loads((self.folder / "responsive-html/design-record.json").read_text())
         self.assertEqual((record["direction"], record["layout"]), ("bold-stage", "cover-story"), "Skill 71's own builder takes the layout with room")
 
@@ -197,7 +200,7 @@ class PageWriter(unittest.TestCase):
         self.answers()
         self.play = lambda messages: "gone" if len(self.wanted()) > 1 else None
         said, wanted = self.build()
-        self.assertEqual((set(wanted), said.startswith("the writing of the page refused")), (set(FILES[:2]), True), said)
+        self.assertEqual((set(wanted), self.stopped_by.startswith("the writing of the page refused")), (set(FILES[:2]), True), said)
         self.play = lambda messages: None
         self.assertEqual(self.build()[1], FILES[1:])
 
@@ -216,7 +219,7 @@ class PageWriter(unittest.TestCase):
 
         self.play = play
         said, _ = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         repairs = self.wanted_with("What is wrong with the files now")
         self.assertEqual(len(repairs), 2)
         self.assertIn("Section 1", repairs[0])
@@ -239,11 +242,11 @@ class PageWriter(unittest.TestCase):
         if "review_message" in dir(adapter.skill71):
             self.assertEqual(said, f"No page was made: its words did not pass our own review. {note} Ask for the page again and the writer starts from these remarks.")
         else:
-            self.assertTrue(said.startswith("the writing of the page refused"), said)
+            self.assertTrue(self.stopped_by.startswith("the writing of the page refused"), said)
         self.assertEqual(len(self.reviews()), 2, "one return, as before")
         self.play = lambda messages: None
         said, _ = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         self.assertEqual(len(self.reviews()), 1, "the new words have a review of their own")
         self.assertIn("promise scored 6", self.wanted_with("What is wrong with the files now")[0])
 
@@ -262,7 +265,7 @@ class PageWriter(unittest.TestCase):
 
         self.play = play
         said, _ = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         repairs = self.wanted_with("What is wrong with the files now")
         self.assertEqual((len(repairs), len(self.reviews())), (1, 1), "the desk found it, so the review's one return is still there")
         self.assertIn("section 11, says 'Print the plan.', and copy/public-copy.md does not", repairs[0])
@@ -283,7 +286,7 @@ class PageWriter(unittest.TestCase):
 
         self.play = play
         said, _ = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         repairs = self.wanted_with("What is wrong with the files now")
         self.assertEqual(len(repairs), 1, "one return, and both lines are named in it")
         for words in ("'No form; opens the checkout page.' says how the page is built or works", "'Missed it; recording yours.' is two scraps"):
@@ -306,7 +309,7 @@ class PageWriter(unittest.TestCase):
 
         self.play = play
         said, wanted = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         self.assertEqual((wanted, len(self.reviews())), (FILES, 2), "the reviewer is asked once more, the writer is not")
         self.assertRegex(self.reviews()[0][-1]["content"], r"(One of its criteria is|Its criteria are) named .*finished_words\.$")
 
@@ -323,7 +326,7 @@ class PageWriter(unittest.TestCase):
 
         self.play = play
         said, _ = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         self.assertIn("These criteria have no score yet: felt_recognition, ", self.reviews()[1][-1]["content"])
         self.assertIn("opening_promise scored 6", self.wanted_with("What is wrong with the files now")[0], "the second answer gave it a 9")
         self.assertEqual(len(self.reviews()), 3, "the one return, and the review of the new words")
@@ -342,7 +345,7 @@ class PageWriter(unittest.TestCase):
 
         self.play = play
         said, _ = self.build()
-        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"), said)
         self.assertEqual(len(self.reviews()), 1, "the review counts, so it is not asked for again")
 
     def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
@@ -385,7 +388,8 @@ class PageWriter(unittest.TestCase):
 
     def test_the_brands_colours_come_before_the_logos(self):
         self.answers(brand_colors="primary #7A1F3D, background #F5F0E8, text #1B2A4A")
-        self.assertTrue(self.build()[0].startswith("Skill 71's page checks refused"))
+        self.build()
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"))
         page = (self.folder / "responsive-html/index.html").read_text()
         for one in ("accent: #7A1F3D", "ground-dark: #1B2A4A", "ground-light: #F5F0E8"):
             self.assertIn(f"--sl-color-{one};", page)
@@ -407,7 +411,8 @@ class PageWriter(unittest.TestCase):
         self.play = lambda messages: json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]).replace("Source Sans 3", "Nobodys Face")
                                                            .replace("Source+Sans+3", "Nobodys+Face")
                                                            for name in FILES[3:4]}}) if len(self.wanted()) == 4 else None
-        self.assertTrue(self.build()[0].startswith("Skill 71's page checks refused"))
+        self.build()
+        self.assertTrue(self.stopped_by.startswith("Skill 71's page checks refused"))
         self.assertIn("css2_request brings no typeface from Google Fonts", self.wanted_with("What is wrong with the files now")[0])
         body = json.loads((self.folder / "font-action-plan/font-map.json").read_text())["families"]["body"]
         self.assertEqual((body["family"], 0.35 < body["average_em"] < body["zero_em"] < 0.55), ("Source Sans 3", True), body)

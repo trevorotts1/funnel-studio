@@ -130,6 +130,10 @@ export const REASON_FREE_BUILDER = 'waiting for a free builder';
 export const REASON_PICKED_UP = 'picked up after a restart';
 export const REASON_DATABASE_BUSY = 'waiting for the database, which is busy';
 export const DAILY_LIMIT_LINE = "You have reached today's limit. It resets at midnight Eastern.";
+// A job that comes back picked up on three Eastern days is stopped on the third, and the owner told.
+const PICKED_UP_DAYS_KEY = 'picked_up_days';
+const PICKED_UP_DAY_LIMIT = 3;
+const PICKED_UP_TOO_LONG_LINE = 'This job ran out of its time three days in a row, so it has been stopped.';
 export const TIMED_ENGINE_PREFIX = 'engine_tick:';
 // The engine's own table (its scheduler's schedule.json) has a check every 15 minutes; its
 // morning import and weekly report are local times, which fall on the same quarter hours.
@@ -485,11 +489,40 @@ function safeFailureReason(error: unknown): string {
   return cleaned || 'The job failed.';
 }
 
+// Which engine command a heavy job carries out.
+export function jobAction(job: Pick<JobRow, 'payload'>): string | null {
+  const command = job.payload.command;
+  return Array.isArray(command) ? String(command[command.indexOf('--action') + 1]) : null;
+}
+
+// These write whole pages and look at them (WHOLE_PAGES in engine/host/compose.py).
+export const PAGE_BUILDS = new Set(['page.build', 'page.build_version_b', 'page_set.build']);
+
+// Words of a program and not of a person: an exit code, an error's own name, or a folder path.
+const PROGRAM_WORDS =
+  /exited with code|[Ee]xit code|\b[\w-]+\.py\b|[Tt]raceback|\b[A-Z]\w+(?:Error|Exception)\b|request failed|(?:^|[\s("'`])(?!\d+\/\d+\/\d+\b)\/?(?:[\w.+:-]+\/){2,}|(?:^|[\s("'`])\/?[\w.+:-]+\/[\w.+-]+\.(?:html|json|md|png|py|txt|log)\b/;
+
+// lib/sandbox.ts writes the command on the job's computer once the work has begun.
+export function hasBegun(job: Pick<JobRow, 'payload'>): boolean {
+  return Boolean((job.payload.computer as { command_id?: string | null } | undefined)?.command_id);
+}
+
+// What the owner reads of a longer job that failed: its own plain sentence, never a program's, and what to do now.
+export function failedJobWords(job: JobRow, words: string | null = job.reason): string {
+  const said = (words ?? '').replace(/\s+/g, ' ').trim();
+  const why = said && !PROGRAM_WORDS.test(said) ? said : 'Something went wrong on our side while it was at work.';
+  const next = !hasBegun(job)
+    ? 'When that is put right, write "please try again" here.'
+    : opensConvertAndFlow(job) // it may have changed something there, so nobody may just send it again
+    ? 'Ask here how far it came before you have it done again.'
+    : 'What was finished is kept. Write "please try again" here to go on from there.';
+  return `${/[.!?]$/.test(why) ? why : `${why}.`} ${next}`;
+}
+
 // The engine makes a picture only through this command, and one job of it is one picture. The owner's
 // yes to one comes back as this command too: the yes does not say the size, so the agent sends it.
 export function makesPicture(job: JobRow): boolean {
-  const command = job.payload.command;
-  return job.kind === 'heavy' && Array.isArray(command) && command[command.indexOf('--action') + 1] === 'picture.make';
+  return job.kind === 'heavy' && jobAction(job) === 'picture.make';
 }
 
 // These write and look at pages or pictures, so they are given no sign-in and never fail for one; every other
@@ -500,8 +533,7 @@ export const WORKS_WITHOUT_SIGN_IN = new Set([
 ]);
 
 export function opensConvertAndFlow(job: Pick<JobRow, 'payload'>): boolean {
-  const command = job.payload.command;
-  return !(Array.isArray(command) && WORKS_WITHOUT_SIGN_IN.has(String(command[command.indexOf('--action') + 1])));
+  return !WORKS_WITHOUT_SIGN_IN.has(jobAction(job) ?? '');
 }
 
 // The keeper. Check the kill switch first, then queue due timed engine work,
@@ -648,6 +680,37 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     return false;
   };
 
+  const pickedUpTooLong = async (job: JobRow): Promise<boolean> => {
+    if (job.reason !== REASON_PICKED_UP) return false;
+    const nowDate = clock();
+    const today = easternDay(nowDate);
+    const raw = job.payload[PICKED_UP_DAYS_KEY];
+    const days = Array.isArray(raw) ? raw.filter((day): day is string => typeof day === 'string') : [];
+    const seenToday = days.includes(today);
+    const next = seenToday ? days : [...days, today];
+    const guard: JobGuard = { company_id: job.company_id, state: 'queued', attempts: job.attempts };
+    const at = utcSeconds(nowDate);
+    if (next.length >= PICKED_UP_DAY_LIMIT) {
+      await store.transition(job.job_id, guard, {
+        state: 'failed',
+        waiting_on: null,
+        reason: PICKED_UP_TOO_LONG_LINE,
+        lease_expires_at: null,
+        updated_at: at,
+        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: next.slice(-PICKED_UP_DAY_LIMIT) },
+      });
+      return true; // this copy is not started, whether this keeper or another ended it
+    }
+    if (!seenToday) {
+      const kept = await store.transition(job.job_id, guard, {
+        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: next },
+        updated_at: at,
+      });
+      if (!kept) return true; // another keeper moved the job on; its copy decides
+    }
+    return false;
+  };
+
   for (const job of queued) {
     if (job.stop_requested) {
       const stopped = await store.transition(
@@ -664,6 +727,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       if (stopped) result.stopped.push(job.job_id);
       continue;
     }
+    if (await pickedUpTooLong(job)) continue;
 
     // The app's own timed work uses up none of the owner's daily jobs and does not stop at their limit.
     const timed = isTimedEngineJob(job);

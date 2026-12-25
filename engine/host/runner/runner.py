@@ -17,6 +17,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +28,7 @@ from .files import (
     BUCKET_RE,
     URL_RE,
     CompanyFiles,
+    FileFingerprint,
     RunnerFilesError,
     changed_files,
     check_id,
@@ -44,6 +47,9 @@ MAX_REASON = 300
 DEFAULT_WORK_DIR = "/vercel/sandbox/ufa/run"
 DEFAULT_HEARTBEAT_PATH = "/vercel/sandbox/ufa/heartbeat.json"
 DEFAULT_HEARTBEAT_INTERVAL = 20.0
+HOME_ASK = "UFA_FILES_HOME_ASK"  # the job writes this file to have its files sent home now, and reads the answer beside it
+HOME_LOOK_SECONDS = 0.25
+SEND_TRIES, SEND_PAUSE = 3, 2.0  # one answer that does not come throws no finished work away
 
 SPEC_REQUIRED = ("job_id", "company_id", "run_id", "attempt", "command", "files")
 SPEC_OPTIONAL = ("work_dir", "heartbeat_path", "heartbeat_interval_seconds", "secret_env_names")
@@ -255,18 +261,54 @@ def run_job(
         raise RunnerError(str(error), EXIT_FILES_ERROR) from None
     before = scan_folder(run_dir)
     sent, last_seen = dict(before), dict(before)
+    sending = threading.Lock()  # a beat and the job's own ask never carry the same file at once
+
+    def send(names: List[str], now: Dict[str, FileFingerprint]) -> None:
+        for name in names:
+            data = (run_dir / name).read_bytes()
+            if len(data) > MAX_FILE_BYTES:
+                raise RunnerFilesError("a job file is too big to send back")
+            for tried in range(1, SEND_TRIES + 1):
+                try:
+                    company_files.send_run_changes(company_id, run_id, [(name, data)])
+                    break
+                except RunnerFilesError:
+                    if tried == SEND_TRIES:
+                        raise
+                    time.sleep(SEND_PAUSE)
+            sent[name] = now[name]
 
     def send_so_far(_beat: Dict[str, object]) -> None:
         """The job's time limit takes the whole sandbox with it, so finished files go home while the job works on."""
-        now = scan_folder(run_dir)
-        # A file still changing between two beats may be half written: it goes with the next one.
-        ready = [name for name in changed_files(sent, now) if last_seen.get(name) == now[name] and now[name].size <= MAX_FILE_BYTES]
-        last_seen.clear()
-        last_seen.update(now)
-        for name in ready:
-            data = (run_dir / name).read_bytes()
-            company_files.send_run_changes(company_id, run_id, [(name, data)])
-            sent[name] = now[name]
+        with sending:
+            now = scan_folder(run_dir)
+            # A file still changing between two beats may be half written: it goes with the next one.
+            ready = [name for name in changed_files(sent, now) if last_seen.get(name) == now[name] and now[name].size <= MAX_FILE_BYTES]
+            last_seen.clear()
+            last_seen.update(now)
+            send(ready, now)
+
+    ask = beat_path.parent / "files-home"
+    over = threading.Event()
+
+    def send_when_asked() -> None:
+        """The job waits for this before it records a page as built: a record is never home before its files."""
+        while not over.wait(HOME_LOOK_SECONDS):
+            try:
+                token = ask.read_text(encoding="utf-8")
+                ask.unlink()
+            except OSError:
+                continue
+            try:
+                with sending:
+                    now = scan_folder(run_dir)
+                    send(changed_files(sent, now), now)
+                said = "home"
+            except (OSError, RunnerFilesError):
+                said = "not home"
+            half = ask.with_name(f"{ask.name}.half")
+            half.write_text(f"{token} {said}", encoding="utf-8")
+            half.replace(ask.with_name(f"{ask.name}.answer"))
 
     def each_beat(beat: Dict[str, object]) -> None:
         try:
@@ -290,7 +332,9 @@ def run_job(
     )
     heartbeat.start()
     command = list(spec["command"])
-    child_env = child_environment(env, list(spec.get("secret_env_names", [])))
+    child_env = {**child_environment(env, list(spec.get("secret_env_names", []))), HOME_ASK: str(ask)}
+    listener = threading.Thread(target=send_when_asked, name="files-home", daemon=True)
+    listener.start()
     job_exit = 1
     reason: Optional[str] = None
     try:
@@ -308,31 +352,26 @@ def run_job(
         if job_exit != 0:
             reason = sanitize_reason(raw_reason or f"The job exited with code {job_exit}.", env) or "The job failed."
     finally:
+        over.set()
+        listener.join()
         heartbeat.stop()
 
-    after = scan_folder(run_dir)
-    # A file that went home changed and was put back since has to go home again, or the company keeps the passing state of it.
-    changed = sorted({*changed_files(before, after), *changed_files(sent, after)})
-    changes: List[Tuple[str, bytes]] = []
-    for relative in changed:
-        path = run_dir / relative
-        if path.is_symlink() or not path.is_file():
-            continue
-        data = path.read_bytes()
-        if len(data) > MAX_FILE_BYTES:
-            raise RunnerError("a job file is too big to send back", EXIT_FILES_ERROR)
-        changes.append((relative, data))
-    try:
-        company_files.send_run_changes(company_id, run_id, changes)
-    except RunnerFilesError as error:
-        raise RunnerError(str(error), EXIT_FILES_ERROR) from None
+    with sending:
+        after = scan_folder(run_dir)
+        # What is home already does not go again: 25 MB sent twice was cut off by the time limit. A file that went home changed
+        # and was put back since does go again, or the company keeps the passing state of it.
+        changed = sorted({*changed_files(before, after), *changed_files(sent, after)})
+        try:
+            send(changed_files(sent, after), after)
+        except (OSError, RunnerFilesError) as error:
+            raise RunnerError(str(error), EXIT_FILES_ERROR) from None
 
     exit_code = EXIT_OK if job_exit == 0 else job_exit
     return RunResult(
         exit_code=exit_code,
         job_exit_code=job_exit,
         reason=reason,
-        changed_files=[relative for relative, _ in changes],
+        changed_files=changed,
         beats=heartbeat.beats,
         loaded_files=sorted(before),
     )

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import os
 import stat
@@ -10,7 +11,9 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -20,6 +23,7 @@ from engine.host.runner import (  # noqa: E402
     EXIT_BAD_SPEC,
     EXIT_FILES_ERROR,
     EXIT_OK,
+    FileNotThere,
     HeartbeatWriter,
     MemoryCompanyFiles,
     RunnerError,
@@ -291,6 +295,64 @@ class RunnerFlowTests(unittest.TestCase):
         run_job(make_spec(str(self.run_dir), str(self.heartbeat_path), ["true"]), files=files, environ={}, run_command=job)
         self.assertEqual(files.objects[key], b"version A")
 
+    def asks_for_home(self, files, said):
+        """A job that makes one file and waits until the runner says it is home, as engine/host/compose.py does before it records a page."""
+        def job(command, work_dir, env):
+            (work_dir / "page.html").write_text("the page")
+            ask = Path(env["UFA_FILES_HOME_ASK"])
+            ask.write_text("token-1")
+            limit = time.monotonic() + 10
+            while not ask.with_name("files-home.answer").exists() and time.monotonic() < limit:
+                time.sleep(0.02)
+            said.append((ask.with_name("files-home.answer").read_text(), [key.rsplit("/", 1)[1] for key in files.sent]))
+            return 0, ""
+        with mock.patch("engine.host.runner.runner.SEND_PAUSE", 0):
+            return run_job(make_spec(str(self.run_dir), str(self.heartbeat_path), ["true"], heartbeat_interval_seconds=60),
+                           files=files, environ={}, run_command=job)
+
+    def test_files_are_home_when_the_job_is_told_so_and_do_not_go_twice(self):
+        files, said = MemoryCompanyFiles(), []
+        result = self.asks_for_home(files, said)
+        self.assertEqual(said, [("token-1 home", ["page.html"])])
+        self.assertEqual(result.changed_files, ["page.html"])
+        self.assertEqual(files.sent, [f"{run_folder_prefix(A, RUN)}/page.html"], "a file that is home is not sent again at the end")
+        self.assertEqual([one.name for one in threading.enumerate() if one.name == "files-home"], [])
+
+    def test_a_send_is_tried_again_and_a_job_is_never_told_its_files_are_home_when_they_are_not(self):
+        class Slips(MemoryCompanyFiles):
+            slips = 0
+
+            def send_run_changes(self, *given):
+                if self.slips:
+                    self.slips -= 1
+                    raise RunnerFilesError("company files request failed: TimeoutError")
+                return super().send_run_changes(*given)
+
+        for slips, answer, sent in ((2, "token-1 home", ["page.html"]), (3, "token-1 not home", [])):
+            with self.subTest(slips=slips):
+                files, said = Slips(), []
+                files.slips = slips
+                for old in (self.heartbeat_path.parent / "files-home.answer", self.run_dir / "page.html"):
+                    old.unlink(missing_ok=True)
+                self.asks_for_home(files, said)
+                self.assertEqual(said, [(answer, sent)])
+                self.assertEqual(len(files.sent), 1, "the end of the job sends what is not home yet")
+
+    def test_a_file_that_is_not_there_is_told_apart_from_files_that_do_not_answer(self):
+        codes = {"/gone": (400, b'{"statusCode":"404","error":"not_found","message":"Object not found"}'), "/none": (404, b"{}"),
+                 "/down": (500, b"{}"), "/shut": (400, b'{"statusCode":"403","error":"Unauthorized"}')}
+
+        def answer(_opener, request, timeout):
+            code, body = codes["/" + request.full_url.rsplit("/", 1)[1]]
+            raise urllib.error.HTTPError(request.full_url, code, "no", {}, io.BytesIO(body))
+
+        files = SupabaseStorageFiles("https://files.example.test", "company-files", "stand-in-token")
+        with mock.patch("urllib.request.OpenerDirector.open", answer):
+            for name, kind in (("gone", FileNotThere), ("none", FileNotThere), ("down", RunnerFilesError), ("shut", RunnerFilesError)):
+                with self.subTest(name), self.assertRaises(RunnerFilesError) as caught:
+                    files.fetch_file(A, RUN, name)
+                self.assertIs(type(caught.exception), kind)
+
     def test_deleted_files_are_not_sent_back(self):
         files = MemoryCompanyFiles()
         files.put(A, RUN, "gone.txt", b"x")
@@ -325,8 +387,8 @@ class RunnerFlowTests(unittest.TestCase):
         with self.assertRaises(RunnerError) as fetch_error:
             run_job(spec, files=FailingFiles(fail_fetch=True), environ={}, run_command=lambda c, w, e: (0, ""))
         self.assertEqual(fetch_error.exception.code, EXIT_FILES_ERROR)
-        with self.assertRaises(RunnerError) as send_error:
-            run_job(spec, files=FailingFiles(fail_send=True), environ={}, run_command=lambda c, w, e: (0, ""))
+        with self.assertRaises(RunnerError) as send_error, mock.patch("engine.host.runner.runner.SEND_PAUSE", 0):
+            run_job(spec, files=FailingFiles(fail_send=True), environ={}, run_command=lambda c, w, e: ((w / "late.txt").write_text("x"), 0, "")[1:])
         self.assertEqual(send_error.exception.code, EXIT_FILES_ERROR)
 
         # A job that exits nonzero keeps its code and reason, and its changed files still come back.

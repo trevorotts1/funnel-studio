@@ -25,12 +25,14 @@ import { markReportRead } from '../../lib/setup';
 
 // S4 — the remaining result cards, each built only from its stored payload.
 
+const NOTHING_AT_WORK = 'Nothing was at work any more.';
+
 export function StoppedBody({ payload }: { payload: StoppedPayload }) {
   const groups: Array<{ title: string; items: string[] }> = [
     { title: 'Stopped', items: payload.stopped },
     { title: 'Already finished', items: payload.finished },
     { title: 'Could not be stopped', items: payload.could_not_stop },
-  ];
+  ].filter((group) => group.items.length > 0); // an empty group says that a stop which worked did not
   return (
     <div className="flex flex-col gap-1.5" data-stopped-card="true">
       {groups.map((group) => (
@@ -38,17 +40,14 @@ export function StoppedBody({ payload }: { payload: StoppedPayload }) {
           <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.08em] text-[color:var(--fs-ink-muted)]">
             {group.title}
           </p>
-          {group.items.length === 0 ? (
-            <p className="m-0 text-[13px] text-[color:var(--fs-ink-muted)]">None</p>
-          ) : (
-            <ul className="m-0 list-disc pl-4 text-[13px] text-[color:var(--fs-ink)]">
-              {group.items.map((item, index) => (
-                <li key={index}>{item}</li>
-              ))}
-            </ul>
-          )}
+          <ul className="m-0 list-disc pl-4 text-[13px] text-[color:var(--fs-ink)]">
+            {group.items.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ul>
         </div>
       ))}
+      {groups.length === 0 ? <p className="m-0 text-[13px] text-[color:var(--fs-ink)]">{NOTHING_AT_WORK}</p> : null}
     </div>
   );
 }

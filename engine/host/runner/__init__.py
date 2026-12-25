@@ -2,6 +2,7 @@
 from .files import (
     CompanyFiles,
     FileFingerprint,
+    FileNotThere,
     MemoryCompanyFiles,
     RunnerFilesError,
     SupabaseStorageFiles,
@@ -35,6 +36,7 @@ __all__ = [
     "EXIT_JOB_FAILED",
     "EXIT_OK",
     "FileFingerprint",
+    "FileNotThere",
     "HeartbeatWriter",
     "MemoryCompanyFiles",
     "RunResult",

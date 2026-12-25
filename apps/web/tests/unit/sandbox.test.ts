@@ -610,7 +610,7 @@ test('F101-A4: a sandbox over its time limit is destroyed and the keeper takes t
 });
 
 test('F101-A4: a job Vercel ended at its limit goes on in a new computer, one killed before it fails, and a stopped one stays stopped', async () => {
-  for (const exitCode of [143, 137]) {
+  for (const exitCode of [143, 137, 65]) {
     for (const [endsAt, stop, state, computers] of [[30 * 60, false, 'done', 2], [20 * 60, false, 'failed', 1], [30 * 60, true, 'stopped', 1]] as const) {
       const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
       const job = await seedHeavy(store, 'req_f101_limit', 'run_f101_limit');

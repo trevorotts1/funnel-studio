@@ -20,6 +20,7 @@ READ_BY_VARIABLE = {
     "apps/web/next.config.mjs: whole": [],  # handed to supabase/config/environments.mjs, scanned below
     "supabase/config/environments.mjs: whole": ["UFA_ENVIRONMENT", "VERCEL_ENV"],
     "engine/host/store_conn/cloud.py: self.dsn_env": ["UFA_WORKER_DB_URL"],
+    "engine/host/compose.py: HOME_ASK": ["UFA_FILES_HOME_ASK"],
     "engine/host/pageworker/worker.py: name": [],
     "engine/host/pageworker/worker.py: env_name": [
         "UFA_PAGE_WORKER_WRITER_ROUTE",

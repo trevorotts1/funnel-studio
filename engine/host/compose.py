@@ -21,7 +21,9 @@ import re
 import shlex
 import sys
 import tempfile
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +37,8 @@ from engine.host.models import ModelConnections
 from engine.host.models.records import MemoryStore, new_state
 from engine.host.page_models import words_for
 from engine.host.pageworker import load_route, look, runner_env
-from engine.host.runner.files import RunnerFilesError, SupabaseStorageFiles
+from engine.host.runner.files import FileNotThere, RunnerFilesError, SupabaseStorageFiles
+from engine.host.runner.runner import HOME_ASK
 from engine.host.store_conn import CloudStoreHost, install_cloud_dialect
 from engine.host.toolbox import SkillPack, ToolboxHost
 from engine.host.webpage import own_page_reader, page_reader
@@ -60,6 +63,7 @@ PAGE_KEY = ("The page's short name only, such as solo. Never the full id run-...
 PAGE_ID = "The page's full id with its campaign and version, such as run-...:solo:A. Never the short name alone."
 MOST_CAMPAIGNS = 30  # shortcut: a new chat is told only the newest by name, a list command when companies have more
 ACCOUNT_SETTINGS = ("GOHIGHLEVEL_API_KEY", "GOHIGHLEVEL_LOCATION_ID")  # what Skill 44 needs to read a list; the sign-in is not among them
+HOME_SECONDS = 300  # how long finished files may take on their way home: 25 MB took under half a minute
 READ_SECONDS = 60  # a list that takes longer is read in the sandbox
 SIGN_IN_OVER = 77  # the job's exit when the sign-in is dead; lib/sandbox.ts reads it (3 is the engine's own "refused")
 # How Skill 6 (its STOP_AUTH, or its AuthBridgeError in words) and Skill 44 say that the stored sign-in stopped them.
@@ -96,6 +100,7 @@ class EngineHost(CloudStoreHost):
         self.sign_in_refused = False  # a skill said in this process that the sign-in stopped it
         self.account: Dict[str, str] = {}  # the account's id and key, for this one turn
         self.reading, self.could_not_read = False, False  # a list of the account is being read here, without a sandbox
+        self.unsent = False  # the engine kept a file here that only the runner can send home
         self.writes_pages = True  # Skill 71's writing stages get their worker from here (_page_worker)
 
     def store_connection(self) -> Any:
@@ -228,6 +233,7 @@ class EngineHost(CloudStoreHost):
 
     def keep_file(self, client_id: str, run_id: str, path: str, content: bytes) -> str:
         kept = self.base_host.keep_file(client_id, run_id, path, content)
+        self.unsent |= self.files is None
         if self.files is not None:
             try:
                 self.files.send_run_changes(client_id, run_id, [(kept.split("/", 3)[3], bytes(content))])
@@ -243,6 +249,23 @@ class EngineHost(CloudStoreHost):
             except RunnerFilesError as why:
                 raise self.base_host._unavailable(str(why)) from None
         return self.base_host.fetch_file(client_id, run_id, path)
+
+    def files_home(self) -> None:
+        """Have the runner send every finished file of this run to the company's files now, and wait until they are there."""
+        ask = os.environ.get(HOME_ASK)
+        if not ask or not self.unsent:
+            return
+        token, half, answer = uuid.uuid4().hex, Path(f"{ask}.asking"), Path(f"{ask}.answer")
+        half.write_text(token, encoding="utf-8")
+        half.replace(ask)
+        until, said = time.monotonic() + HOME_SECONDS, ""
+        while not said.startswith(token) and time.monotonic() < until:
+            time.sleep(0.1)
+            said = answer.read_text(encoding="utf-8") if answer.is_file() else ""
+        if said != f"{token} home":
+            raise self.base_host._unavailable("The work is done, but its files could not be put with your company's files, so nothing was "
+                                              "recorded. Ask for it again in a few minutes: it goes on from what is done.")
+        self.unsent = False
 
 
 def owner_words(host: Any, site: str) -> List[str]:
@@ -283,6 +306,8 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
     box._read = lambda client_id, approval_id: cloud_yes(bridge, client_id, approval_id)
     dispatcher.engine = engine  # it holds the scheduler, which the timed work asks
     host.begun = note_begun(engine.store)
+    files_before_the_record(host, engine.store)
+    only_work_that_is_not_over(host, engine.store)
     host.composed = True  # from here on a call for a skill comes from a command
     match_page = dispatcher._handlers["ads.match_page"]
 
@@ -405,6 +430,45 @@ def yes_is_used(host: Any, approval: Mapping[str, Any]) -> bool:
                 (approval["client_id"], approval["run_id"]))
     return any(command["action"] == approval["request"]["action"] and approval["approval_id"] in command["approval_refs"]
                for command in (json.loads(text) for (text,) in done))
+
+
+def files_before_the_record(host: Any, store: Any) -> None:
+    """A page is recorded only when its files are home. The engine saved "built, look passed" while they were still on a computer whose time
+    ran out, so the owner had a page nobody could open. They go before the write opens, because the write holds the company's one lock."""
+    transaction, put = store.transaction, store.put
+
+    @contextmanager
+    def files_first(client_id: str, **more: Any) -> Any:
+        try:
+            host.files_home()
+        except Exception as why:  # work that records no page goes on; put() below asks once more and refuses
+            if getattr(why, "code", None) != "unavailable":
+                raise
+        with transaction(client_id, **more) as opened:
+            yield opened
+
+    def put_a_page_last(kind: str, record: Mapping[str, Any]) -> Any:
+        if kind == "page_revision":
+            host.files_home()
+        return put(kind, record)
+
+    store.transaction, store.put = files_first, put_a_page_last
+
+
+def only_work_that_is_not_over(host: Any, store: Any) -> None:
+    """The sandbox answers under a key of its own, so a command whose job is over still reads `running`, and the owner's Stop card named
+    pages that were finished long before."""
+    if host.sandbox:  # a job's own login does not read the list of jobs
+        return
+    open_commands = store.open_commands
+
+    def not_over(client_id: str, run_id: str) -> List[Any]:
+        over = {key for (key,) in rows(host, "SELECT c.request_key FROM commands c JOIN public.jobs j ON j.company_id::text = c.client_id "
+                                             "AND j.id::text = c.result_text::jsonb -> 'details' ->> 'job_id' WHERE c.client_id = %s "
+                                             "AND c.run_id = %s AND c.result_state = 'running' AND j.state IN ('done', 'failed')", (client_id, run_id))}
+        return [command for command in open_commands(client_id, run_id) if command["request_key"] not in over]
+
+    store.open_commands = not_over
 
 
 def note_begun(store: Any) -> List[Any]:
@@ -628,9 +692,11 @@ class EngineBridge:
             return None
         version = inputs.get("version", "A")
         full_id = ":" in key
-        if not full_id and (type(revision) is not int or self.store.get(
-                self.company_id, "page_revision", f"{self.run_id}:{key}:{version}", revision=revision)):
+        if not full_id and type(revision) is not int:
             return None
+        page = None if full_id else self.store.get(self.company_id, "page_revision", f"{self.run_id}:{key}:{version}", revision=revision)
+        if page:
+            return self.never_came_home(page)
         stored = sorted(f"{one['body']['page_key']} (version {one['body']['version']}, revision {one['revision']})"
                         for one in self.store.find(self.company_id, "page_revision", run_id=self.run_id))
         what = (f"page_key {key} is a full id, and {name} takes the short name." if full_id
@@ -639,6 +705,29 @@ class EngineBridge:
                 "message": f"{what} Nothing was started.",
                 "recovery_action": f"The pages of this campaign are: {', '.join(stored)}. Send the short name, the version and the revision."
                 if stored else "No page of this campaign is stored yet: build one first, under a short name such as solo."}
+
+    def never_came_home(self, page: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """A page on record whose file is nowhere counts as not built: nothing can be done with it, and it is built again."""
+        files, body = self.dispatcher.host.files, page["body"]
+        if files is None:
+            return None
+        inside = body["html_file"].split("/", 3)[3]
+        try:
+            files.fetch_file(self.company_id, self.run_id, inside)
+            return None
+        except FileNotThere:
+            pass
+        except RunnerFilesError:  # the files do not answer: the command itself says so
+            return None
+        action = "page_set.build" if inside.startswith("page-set/") else "page.build" if body["version"] == "A" else "page.build_version_b"
+        target = {"kind": "page", "id": page["record_id"]} if action in PAGE_BUILDS else {"kind": "campaign", "id": self.run_id}
+        yes = self.with_yes({**self.scope(self.run_id), "action": action, "inputs": None, "approval_refs": [], "target": target})["approval_refs"]
+        return {"state": "refused", "failure_code": "missing_prerequisite", "details": {},
+                "message": "This page is not there yet: the work on it was cut off before its files were kept, so it counts as not built. "
+                           "Its words are kept.",
+                "recovery_action": (f"The owner's yes to it still stands: send {action} now, with all its inputs as that yes says them, and tell the "
+                                    "owner that the page is being made again from what is done." if yes else
+                                    f"Ask the owner with approval.ask for a yes to {action}, then send it. Check or change nothing before.")}
 
     def _page_words(self, action: str) -> str:
         return f"kind page and id {self.run_id}:<page_key>:{PAGE_BUILDS[action]}, with the page_key you will send to {action}"
