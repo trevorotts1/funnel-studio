@@ -898,6 +898,15 @@ class EngineBridge:
                                            f"{self._page_words(name) if name in PAGE_BUILDS else 'this campaign'}, and the plan in plain "
                                            "words. After the owner's yes, send this command again."}
             result = self.store.result_of(self.company_id, command["request_key"]) or self.dispatcher.submit(command)
+            if name in PLAN_BUILDS and result["state"] == "running":
+                job_id = (result.get("details") or {}).get("job_id")
+                job = job_id and rows(self.dispatcher.host, "SELECT state FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid",
+                                      (self.company_id, job_id))
+                if job and job[0][0] == "done":
+                    return {"state": "refused", "failure_code": "not_authorized", "details": {},
+                            "message": f"Nothing was started: {name} was already built with this yes. A yes works once, "
+                                       "and building it again needs a new yes from the owner.",
+                            "recovery_action": f"Tell the owner what is built. To send {name} again, ask with approval.ask for a new yes."}
             if result["failure_code"] != "not_authorized" or command is plain or name in PLAN_BUILDS:
                 return result
             # The yes was for other words, so it does not count here: the same command without it is a new question.

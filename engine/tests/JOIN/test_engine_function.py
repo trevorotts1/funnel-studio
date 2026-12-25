@@ -1097,6 +1097,48 @@ class Engine(unittest.TestCase):
         self.assertIn("there is no unused yes", json.dumps(StandInModel.asked[-1]["messages"][-1]))
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
 
+    def test_the_same_yes_after_a_finished_build_does_not_answer_running_again(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        self.page_yes(run_id, "apr_yes")
+        StandInModel.script[:] = [("page__build", inputs)]
+        built = self.turn("turn-build", "build it")[1]
+        self.assertTrue(built["long_job_id"], built)
+        job = built["long_job_id"]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [job])
+
+        for state in ("queued", "running"):
+            self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", state, self.company, job)
+            StandInModel.script[:] = [("page__build", inputs)]
+            again = self.turn(f"turn-same-{state}", "build it")[1]
+            self.assertEqual(again["long_job_id"], job, state)
+            self.assertEqual(len(self.heavy_jobs()), 1, state)
+
+        self.sql("UPDATE public.jobs SET state = 'done' WHERE company_id = %s AND id = %s", self.company, job)
+        StandInModel.script[:] = [("page__build", inputs), "It is already built."]
+        done = self.turn("turn-same-done", "build it")[1]
+        self.assertEqual(done["final_text"], "It is already built.")
+        told = json.dumps(StandInModel.asked[-1]["messages"][-1])
+        self.assertIn("page.build was already built with this yes", told)
+        self.assertIn("needs a new yes", told)
+        self.assertIsNone(done["long_job_id"])
+        self.assertEqual(len(self.heavy_jobs()), 1)
+
+        self.sql("UPDATE public.jobs SET state = 'failed' WHERE company_id = %s AND id = %s", self.company, job)
+        StandInModel.script[:] = [("page__build", inputs)]
+        again = self.turn("turn-same-failed", "build it")[1]
+        self.assertNotEqual(again["long_job_id"], job)
+        self.assertEqual(len(self.heavy_jobs()), 2)
+
+        self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, job)
+        StandInModel.script[:] = [("page__build", inputs), "I need your yes again."]
+        stopped = self.turn("turn-same-stopped", "build it")[1]
+        self.assertEqual(stopped["final_text"], "I need your yes again.")
+        self.assertIn("there is no unused yes", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual(len(self.heavy_jobs()), 2)
+
     def test_after_the_owners_stop_every_action_needs_a_new_yes(self):
         from ufa.core.contracts import tables
         run_id = self.start()
