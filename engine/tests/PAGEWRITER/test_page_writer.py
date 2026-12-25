@@ -212,6 +212,34 @@ class PageWriter(unittest.TestCase):
         self.assertIn("promise scored 6", repairs[1])
         self.assertEqual(len(self.reviews()), 2)
 
+    def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
+        """The copy check asked a real writer for a button to a form, the page's builder refused that one, and the build ended."""
+        if "def settle" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not set the intake's own fields again yet")
+        self.answers()
+        self.build()
+        place = self.folder / "copy/copy-manifest.json"
+        before = json.loads(place.read_text(encoding="utf-8"))
+        link, asked = before["cta_destination"], []
+
+        def play(messages):
+            if "What is wrong with the files now" in messages[-1]["content"]:
+                asked.append(messages[-1]["content"])
+                drafted = {**json.loads(place.read_text(encoding="utf-8")), "cta_destination": "#sign-up", "offer_name": "Another Class"}
+                drafted["ctas"] = [{**one, "handoff_type": "form_pop"} for one in drafted["ctas"]]
+                public = (self.folder / FILES[1]).read_text(encoding="utf-8").replace(f"]({link})", "](#sign-up)")
+                return json.dumps({"files": {FILES[1]: public, FILES[2]: json.dumps(drafted)}})
+
+        self.play = play
+        self.adapter._send_back(self.company, self.run_id, "The finished page was looked at and sent back.\n- The same photo stands twice.")
+        self.adapter._write_words(self.host.skill_folder(71), self.company, self.run_id, self.folder)
+        self.assertEqual(len(asked), 1, "one rewrite, for what the look named")
+        self.assertIn("The same photo stands twice.", asked[0])
+        after = json.loads(place.read_text(encoding="utf-8"))
+        for name in ("cta_destination", "offer_name", "ctas"):
+            self.assertEqual(after[name], before[name])
+        self.assertNotIn("#sign-up", (self.folder / FILES[1]).read_text(encoding="utf-8"))
+
     def test_a_logo_without_a_colour_stops_the_page_with_the_question(self):
         self.answers(logo_colors="the usual ones")
         self.assertIn("I need the colors of your logo before this page can be made", self.build()[0])
