@@ -1103,7 +1103,10 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.heavy_jobs(), [])
 
         self.page_yes(run_id, "apr_all", action="pages.plan", plan=f"A page for everybody. {words}")
-        self.assertEqual([agent("turn-all", ("pages__plan", {"promise_id": "promise-1"}))[0]["long_job_id"]], [job[0] for job in self.heavy_jobs()])
+        told = agent("turn-all", ("pages__plan", {"promise_id": "promise-1"}))[1]
+        self.assertNotIn("The owner's yes was not", told)  # the yes holds; this campaign has no playbook, so the plan stops at its own next step
+        self.assertNotIn("there is no unused yes", told)
+        self.assertIn("refused", told)
 
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables
