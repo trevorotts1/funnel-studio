@@ -616,11 +616,11 @@ class EngineBridge:
         from ufa.campaign.commands.dispatcher import present_revision, target_of  # type: ignore
         from ufa.core.contracts import records  # type: ignore
 
+        if name == "pages.plan":  # page.build takes null for what a page does not have, and the agent sends the same here
+            inputs = {key: value for key, value in inputs.items() if value not in (None, "")}
         if name == "campaign.start" and self.store.get(self.company_id, "campaign", self.run_id):
             self.run_id = self.new_run
         inputs = dict(inputs)
-        if name == "pages.plan":  # page.build takes null for what a page does not have, and the agent sends the same here
-            inputs = {key: value for key, value in inputs.items() if value not in (None, "")}
         asked = digest(self.run_id, name, inputs)
         earlier = {"state": "refused"}
         while earlier and earlier["state"] == "refused":  # a turn that goes on counts from 1 again, and a refused command did nothing
