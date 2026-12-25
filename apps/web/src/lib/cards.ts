@@ -707,8 +707,9 @@ export const APPROVAL_KIND_WORDS: Record<ApprovalKind, string> = {
 const APPROVAL_ACTION_WORDS: Record<string, string> = {
   'page.build': 'Build one landing page',
   'page.build_version_b': 'Build version B of a page as one named idea',
-  'page.install': 'Put a page into Convert & Flow as a draft',
+  'page.install': 'Put a page into Convert & Flow without publishing it',
   'page.publish': 'Make a page live',
+  'page.put_back': "Put an earlier version's code back on the page, block by block",
   'page.restore': 'Put the last good page back live, and prove it',
   'page_set.build': 'Build a funnel of several steps',
   'full_funnel.start': 'Start a whole funnel as one order of work',

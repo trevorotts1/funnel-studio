@@ -4,7 +4,7 @@
 // accepted or discarded: the agent's changes in this chat (new and changed page
 // drafts, quiz drafts, experiments set up, pictures made) and the owner's own
 // changes made in the editor on those pages. It lists them grouped by item in
-// two parts: "Drafts, nothing live" and "Needs your yes, goes live".
+// two parts: "Drafts, not published" and "Needs your yes, goes live".
 //
 // Accept keeps the drafts as the working versions. Anything that goes live is
 // decided only on the confirmation sheet, with the approval's own words, one
@@ -35,7 +35,7 @@ export type ApprovalRecord = z.infer<typeof approvalSchema>;
 export const CHANGES_ROUTE = '/api/changes';
 
 export const PART_HEADINGS = {
-  drafts: 'Drafts, nothing live',
+  drafts: 'Drafts, not published',
   goes_live: 'Needs your yes, goes live',
 } as const;
 
