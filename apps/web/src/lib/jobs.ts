@@ -130,6 +130,10 @@ export const REASON_FREE_BUILDER = 'waiting for a free builder';
 export const REASON_PICKED_UP = 'picked up after a restart';
 export const REASON_DATABASE_BUSY = 'waiting for the database, which is busy';
 export const DAILY_LIMIT_LINE = "You have reached today's limit. It resets at midnight Eastern.";
+// A job that comes back picked up on three Eastern days is stopped on the third, and the owner told.
+const PICKED_UP_DAYS_KEY = 'picked_up_days';
+const PICKED_UP_DAY_LIMIT = 3;
+const PICKED_UP_TOO_LONG_LINE = 'This job ran out of its time three days in a row, so it has been stopped.';
 export const TIMED_ENGINE_PREFIX = 'engine_tick:';
 // The engine's own table (its scheduler's schedule.json) has a check every 15 minutes; its
 // morning import and weekly report are local times, which fall on the same quarter hours.
@@ -676,6 +680,37 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     return false;
   };
 
+  const pickedUpTooLong = async (job: JobRow): Promise<boolean> => {
+    if (job.reason !== REASON_PICKED_UP) return false;
+    const nowDate = clock();
+    const today = easternDay(nowDate);
+    const raw = job.payload[PICKED_UP_DAYS_KEY];
+    const days = Array.isArray(raw) ? raw.filter((day): day is string => typeof day === 'string') : [];
+    const seenToday = days.includes(today);
+    const next = seenToday ? days : [...days, today];
+    const guard: JobGuard = { company_id: job.company_id, state: 'queued', attempts: job.attempts };
+    const at = utcSeconds(nowDate);
+    if (next.length >= PICKED_UP_DAY_LIMIT) {
+      await store.transition(job.job_id, guard, {
+        state: 'failed',
+        waiting_on: null,
+        reason: PICKED_UP_TOO_LONG_LINE,
+        lease_expires_at: null,
+        updated_at: at,
+        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: next.slice(-PICKED_UP_DAY_LIMIT) },
+      });
+      return true; // this copy is not started, whether this keeper or another ended it
+    }
+    if (!seenToday) {
+      const kept = await store.transition(job.job_id, guard, {
+        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: next },
+        updated_at: at,
+      });
+      if (!kept) return true; // another keeper moved the job on; its copy decides
+    }
+    return false;
+  };
+
   for (const job of queued) {
     if (job.stop_requested) {
       const stopped = await store.transition(
@@ -692,6 +727,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       if (stopped) result.stopped.push(job.job_id);
       continue;
     }
+    if (await pickedUpTooLong(job)) continue;
 
     // The app's own timed work uses up none of the owner's daily jobs and does not stop at their limit.
     const timed = isTimedEngineJob(job);
