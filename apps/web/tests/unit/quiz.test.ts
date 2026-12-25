@@ -1446,7 +1446,7 @@ test('ICC-4: readStoredQuiz reads the latest quiz record and its events for the 
   const own = await opened('company-a');
   assert.deepEqual(
     [own?.convert_and_flow_url, own?.quiz_installed],
-    ['https://app.convertandflow.com/v2/location/loc%201/page-builder/pg_1', true],
+    ['https://app.convertandflow.com/location/loc%201/page-builder/pg_1', true],
   );
   const other = await opened('company-b');
   assert.deepEqual([other?.convert_and_flow_url, other?.quiz_installed], [null, false], 'another company\'s page is never named');
