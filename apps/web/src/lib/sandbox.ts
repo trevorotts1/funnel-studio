@@ -34,6 +34,7 @@ export const PREVIEW_ASK_PATH = '/vercel/sandbox/ufa/preview-link';
 // have the job taken back.
 export const JOB_LEASE_SECONDS = 5 * 60;
 const CALL_LIMIT_MS = 20 * 1000;
+const END_WAIT_MS = 10 * 1000;
 // Past its time limit by this much, a sandbox Vercel still calls running is destroyed here.
 const OVERDUE_MS = 60 * 1000;
 
@@ -287,6 +288,7 @@ export type SandboxRunCommandParams = {
 export type SandboxCommand = {
   readonly cmdId: string;
   readonly exitCode: number | null;
+  wait(opts?: { signal?: AbortSignal }): Promise<SandboxCommand>;
   stdout(opts?: { signal?: AbortSignal }): Promise<string>;
   stderr(opts?: { signal?: AbortSignal }): Promise<string>;
 };
@@ -723,9 +725,10 @@ async function outputText(result: SandboxCommand): Promise<string> {
 }
 
 // Vercel's client sends a start again when its answer is lost, so the same start can arrive twice. The second
-// starts nothing: it waits for the first and ends as the first did.
+// starts nothing: it waits for the first and ends as the first did. The shell makes the mark itself (set -C):
+// the mkdir of some systems (Ubuntu 26.04) looks first and makes after, and then both starts win.
 export const RUN_ONCE = `
-if mkdir "$0.once" 2>/dev/null; then "$@" 2>"$0.said"; echo $? >"$0.code"; fi
+if (set -C; : >"$0.once") 2>/dev/null; then "$@" 2>"$0.said"; echo $? >"$0.code"; fi
 until [ -s "$0.code" ]; do sleep 1; done
 cat "$0.said" >&2
 exit "$(cat "$0.code")"`;
@@ -875,12 +878,21 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
     }
     const sandbox = await working(computer);
     if (!sandbox) return { state: 'queued', reason: REASON_PICKED_UP }; // it carries on from its stored steps
-    const command = await sandbox.getCommand(computer.command_id as string, soon());
+    const asked = await sandbox.getCommand(computer.command_id as string, soon());
+    // Vercel tells the exit code of a finished command only to a question that waits for its end.
+    const command = asked.exitCode === null
+      ? await asked.wait({ signal: AbortSignal.timeout(END_WAIT_MS) }).catch(() => asked)
+      : asked;
     if (command.exitCode === null) {
       if (options.confirmPreview) {
         await answerPreviewAsk(sandbox, () => readNetwork(job), (link) => options.confirmPreview!(job, link));
       }
       return { state: 'running' };
+    }
+    // At its limit Vercel ends the command (143, or 137 when it did not go) a little before the computer itself.
+    if ([143, 137].includes(command.exitCode) && ctx.now().getTime() >= Date.parse(computer.started_at) + limitMs) {
+      await end(computer).catch(() => undefined);
+      return { state: 'queued', reason: REASON_PICKED_UP };
     }
     const failed = ![0, SIGN_IN_OVER_EXIT_CODE].includes(command.exitCode);
     const reason = failed ? await whyItFailed(job, command) : '';

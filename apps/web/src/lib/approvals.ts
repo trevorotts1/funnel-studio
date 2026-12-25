@@ -588,11 +588,27 @@ export function decidedTurnState(state: Record<string, unknown>, approval: Appro
       ? `The owner said yes to ${action}. Nothing is started yet: this is your work. Send ${action} now with all its inputs (the yes does not say ${left.join(', ')}). Your command carries this yes, and the yes works once.`
       : `The owner said yes to ${action}. The engine is carrying it out now.`;
   };
+  // A command that stopped for the yes: the engine's own next step still says to get it.
+  const decided = {
+    state: approval.status === 'approved' ? 'ready' : approval.status, // conductor.py _match_stored: a ready one is sent again
+    recovery_action:
+      approval.status === 'approved'
+        ? 'The owner has decided: do not ask for this yes again. Only other words need a new yes.'
+        : 'Tell the owner nothing was done. Ask for a new yes only when the owner says what should change or still wants it.',
+  };
   const steps = (Array.isArray(state.steps) ? state.steps : []).map((step: unknown) => {
     const result = isObject(step) && isObject(step.result) ? step.result : null;
     const details = result && isObject(result.details) ? result.details : null;
     if (!isObject(step) || details?.approval_id !== approval.approval_id) return step;
-    return { ...step, result: { ...result, message: answer(details.left), details: { ...details, status: approval.status } } };
+    return {
+      ...step,
+      result: {
+        ...result,
+        ...(result?.state === 'waiting_on_owner' ? decided : {}),
+        message: answer(details.left),
+        details: { ...details, status: approval.status },
+      },
+    };
   });
   return { ...state, steps, done: false, outcome: null };
 }

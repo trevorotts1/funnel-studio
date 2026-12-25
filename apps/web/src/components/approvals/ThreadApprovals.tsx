@@ -2,9 +2,12 @@
 
 import * as React from 'react';
 import { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { ApprovalCardView } from '../cards/ApprovalCard';
 import type { ThreadEvent } from '../thread/view';
 import { apiFetch } from '../../lib/auth/client';
+import { fetchChats } from '../../lib/chats';
+import { APPROVAL_ASKED_EVENT } from '../editor/command-client';
 import { frameSessionAnswerSchema } from '../../lib/auth/session-answer';
 import { approvalSchema } from '../../lib/contract/cloud';
 import type { ApprovalDecider, ApprovalRecord, ApprovalViewer } from '../../lib/cards';
@@ -103,18 +106,47 @@ export async function decideApprovalThroughRoute(
   return parsed.data;
 }
 
+// The waiting list holds the whole company's asks. An ask is left out only when
+// another chat shows it; one whose campaign has no chat, or whose page or quiz is
+// open on the screen, stays, so the owner always has a place to say yes.
+export function belongsHere(
+  record: ApprovalRecord,
+  runIds: readonly string[],
+  chatRuns: readonly string[],
+  pathname: string | null,
+): boolean {
+  if (runIds.includes(record.run_id) || !chatRuns.includes(record.run_id)) return true;
+  const open = /^\/(?:embed\/)?([pq])\/([^/]+)/.exec(pathname ?? '');
+  if (!open) return false;
+  const { object } = record.request;
+  const id = decodeURIComponent(open[2]);
+  return open[1] === 'p' ? record.run_id === id : object.kind === 'quiz' && object.id === id;
+}
+
 export type ThreadApprovalsProps = {
   events?: readonly ThreadEvent[];
+  // The campaigns of this chat: another chat's asks are left to that chat.
+  runIds?: readonly string[];
   approvals?: readonly ApprovalRecord[];
   viewer?: ApprovalViewer | null;
   decide?: ApprovalDecider;
 };
 
-export function ThreadApprovals({ events = [], approvals, viewer, decide }: ThreadApprovalsProps) {
+export function ThreadApprovals({ events = [], runIds = [], approvals, viewer, decide }: ThreadApprovalsProps) {
   const fromEvents = React.useMemo(() => approvalRecordsFromEvents(events), [events]);
-  const [loaded, setLoaded] = useState<ApprovalRecord[] | null>(null);
+  const pathname = usePathname();
+  const [loaded, setLoaded] = useState<ApprovalRecord[]>([]);
+  const [chatRuns, setChatRuns] = useState<readonly string[]>([]);
+  const [asked, setAsked] = useState(0);
   const [sessionViewer, setSessionViewer] = useState<ApprovalViewer | null>(null);
   const [decided, setDecided] = useState<Record<string, ApprovalRecord>>({});
+
+  // An ask made on this screen shows its card at once.
+  useEffect(() => {
+    const again = () => setAsked((count) => count + 1);
+    window.addEventListener(APPROVAL_ASKED_EVENT, again);
+    return () => window.removeEventListener(APPROVAL_ASKED_EVENT, again);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -127,22 +159,29 @@ export function ThreadApprovals({ events = [], approvals, viewer, decide }: Thre
           if (active) setSessionViewer(null);
         });
     }
-    if (approvals === undefined) {
-      void loadThreadApprovals()
-        .then((found) => {
-          if (active) setLoaded(found);
-        })
-        .catch(() => {
-          if (active) setLoaded([]);
-        });
-    }
     return () => {
       active = false;
     };
-  }, [approvals, viewer]);
+  }, [viewer]);
+
+  useEffect(() => {
+    if (approvals !== undefined) return;
+    let active = true;
+    // Without the chats nothing is left out: a card too many is better than no way to say yes.
+    void Promise.all([loadThreadApprovals(), fetchChats().catch(() => [])])
+      .then(([found, chats]) => {
+        if (!active) return;
+        setChatRuns(chats.flatMap((chat) => chat.campaign_run_ids));
+        setLoaded(found);
+      })
+      .catch(() => undefined); // the next read tries again
+    return () => {
+      active = false;
+    };
+  }, [approvals, pathname, asked]);
 
   const effectiveViewer = viewer !== undefined ? viewer : sessionViewer;
-  const source = approvals ?? loaded ?? [];
+  const source = (approvals ?? loaded).filter((record) => belongsHere(record, runIds, chatRuns, pathname));
   const records = mergeApprovalRecords(source, fromEvents, Object.values(decided));
   const decider: ApprovalDecider = async (request) => {
     const updated = await (decide ?? decideApprovalThroughRoute)(request);

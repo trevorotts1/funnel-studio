@@ -1,11 +1,14 @@
 """F101 sandbox runner tests: standard library only, stand-in files, no sandbox, no network."""
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import stat
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -271,6 +274,23 @@ class RunnerFlowTests(unittest.TestCase):
         self.assertNotIn(run_folder_prefix(A, RUN) + "/link.txt", files.objects)
         self.assertEqual([key for key in files.objects], [run_folder_prefix(A, RUN) + "/new.txt"])
 
+    def test_a_file_put_back_after_it_was_sent_is_sent_again(self):
+        files = MemoryCompanyFiles()
+        files.put(A, RUN, "words.md", b"version A")
+        key = f"{run_folder_prefix(A, RUN)}/words.md"
+
+        def job(command, work_dir, env):
+            (work_dir / "words.md").write_text("version B")
+            limit = time.monotonic() + 10
+            while files.objects[key] != b"version B" and time.monotonic() < limit:
+                time.sleep(0.02)
+            self.assertEqual(files.objects[key], b"version B", "a finished file goes home while the job works on")
+            (work_dir / "words.md").write_text("version A")
+            return 0, ""
+
+        run_job(make_spec(str(self.run_dir), str(self.heartbeat_path), ["true"]), files=files, environ={}, run_command=job)
+        self.assertEqual(files.objects[key], b"version A")
+
     def test_deleted_files_are_not_sent_back(self):
         files = MemoryCompanyFiles()
         files.put(A, RUN, "gone.txt", b"x")
@@ -432,6 +452,34 @@ class RunnerFlowTests(unittest.TestCase):
         (root / "sub" / "b.txt").write_text("two")
         (root / "c.txt").write_text("new")
         self.assertEqual(changed_files(before, scan_folder(root)), ["a.txt", "c.txt"])
+
+    def test_a_redirect_is_never_followed_so_the_job_token_goes_nowhere_else(self):
+        seen = []
+
+        class Host(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(200 if self.path == "/stolen" else 302)
+                self.send_header("Location", "/stolen")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            do_POST = do_GET
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        address = f"http://127.0.0.1:{server.server_port}"
+        storage = SupabaseStorageFiles("https://files.example.test", "company-files", "stand-in-token")
+        storage.base_url = address  # it takes only an https address itself
+        with self.assertRaises(RunnerFilesError):
+            storage._request("GET", "/storage/v1/object/a")
+        self.assertEqual(seen, [("/storage/v1/object/a", "Bearer stand-in-token")])
 
 
 if __name__ == "__main__":

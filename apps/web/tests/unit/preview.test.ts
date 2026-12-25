@@ -38,6 +38,7 @@ import {
   previewPath,
   previewRequestInit,
   publishBanner,
+  publishRequestForPage,
   queueAskToPublish,
   resolveEditorAddress,
   safeHttpsUrl,
@@ -49,6 +50,7 @@ import {
   type EditorState,
   type StoredChecks,
 } from '../../src/lib/preview';
+import { approvalActionWords, type ApprovalRecord } from '../../src/lib/cards';
 import { approvalRequestSchema, approvalSchema } from '../../src/lib/contract';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -854,4 +856,11 @@ test('F80-A7: checksView lists every stored measured check and all eighteen look
     checksView({ ...CHECKS, look: 'made up' }, REVISION),
     { available: false, reason: NO_CHECKS_LINE },
   );
+});
+
+test('the yes to publish a page says that choosing the domain opens every page of its funnel', () => {
+  const request = publishRequestForPage({ page_ref: 'run-a:solo:A', revision: 1 });
+  assert.match(request.plan, /no domain yet, you choose one in the same step\. From then on anyone can open every page of that funnel\.$/);
+  assert.match(request.undo, /empty the Domain field of the funnel instead/);
+  assert.equal(approvalActionWords({ request: { ...request, action: 'page.install' } } as ApprovalRecord), 'Put a page into Convert & Flow without publishing it');
 });

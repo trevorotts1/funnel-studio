@@ -80,7 +80,7 @@ type Authorised =
 async function authorise(
   request: Request,
   getDeps: () => CafLinkDeps | null,
-  options: { ownerOnly: boolean },
+  options: { ownerOnly: boolean; whileOff?: boolean },
 ): Promise<Authorised> {
   if (!readSessionHeader(request) && !readSessionCookieToken(request)) {
     return {
@@ -98,7 +98,7 @@ async function authorise(
       ),
     };
   }
-  const verified = await requireSession(request, deps.verifier, { allowCookie: true });
+  const verified = await requireSession(request, deps.verifier, { allowCookie: true, whileOff: options.whileOff });
   if (!verified.ok) return { ok: false, response: verified.response };
   try {
     const session = validateSession({
@@ -180,7 +180,8 @@ export function makeCafLinkHandlers(getDeps: () => CafLinkDeps | null) {
   }
 
   async function POST(request: Request): Promise<Response> {
-    const auth = await authorise(request, getDeps, { ownerOnly: true });
+    // The owner pairs and sends the sign-in before support turns the app on. A frozen company's boxes are unpaired, so its signed request is still refused.
+    const auth = await authorise(request, getDeps, { ownerOnly: true, whileOff: true });
     if (!auth.ok) return auth.response;
     const body = await readJsonObject(request);
     if (!body) return badRequest('Send a JSON object.');

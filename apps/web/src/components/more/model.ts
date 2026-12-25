@@ -381,7 +381,7 @@ export const HELP_SECTIONS: ReadonlyArray<{ title: string; lines: readonly strin
   {
     title: 'Pages and records',
     lines: [
-      'Pages are built as drafts first. A page that goes live lives only in your own Convert & Flow account, never on the app.',
+      'Pages are built first and go on your web address only after your yes. Before that, whoever has a preview link can open the page. A page that goes live lives only in your own Convert & Flow account, never on the app.',
       'The app keeps no copy of a lead\'s name or email address. When you open Leads, it reads them from Convert & Flow.',
       'On a phone, the menu opens from one button at the top left and the columns become tabs.',
     ],

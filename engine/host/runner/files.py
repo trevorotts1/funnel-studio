@@ -157,6 +157,13 @@ class MemoryCompanyFiles:
         return keys
 
 
+class _SameAddress(urllib.request.HTTPRedirectHandler):
+    """The job's token goes to the company files address only: a redirect is an answer here, and is never followed."""
+
+    def redirect_request(self, *_):
+        return None
+
+
 class SupabaseStorageFiles:
     """Supabase Storage's REST API, kept inside one company's run folder."""
 
@@ -184,7 +191,7 @@ class SupabaseStorageFiles:
             f"{self.base_url}{path}", data=body, method=method, headers=request_headers
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as answer:
+            with urllib.request.build_opener(_SameAddress).open(request, timeout=self.timeout) as answer:
                 return answer.read()
         except Exception as error:  # never put the token or URL query in the message
             raise RunnerFilesError(f"company files request failed: {type(error).__name__}") from None

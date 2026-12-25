@@ -23,6 +23,11 @@ from .records import (
 )
 
 DEFAULT_INPUT_SCHEMA = {"type": "object", "properties": {}}
+LEAST_ROOM = 4096  # every model in use allows an answer this long
+
+# The names providers of the chat format give a model's thinking. An answer that asked for a tool goes back with it,
+# or the provider may refuse the next request of that turn.
+THINKING_FIELDS = ("reasoning_content", "reasoning", "reasoning_details")
 
 
 class _RateLimited(Exception):
@@ -30,6 +35,10 @@ class _RateLimited(Exception):
 
 
 class _CutOff(Exception):
+    pass
+
+
+class _BadRequest(Exception):
     pass
 
 
@@ -111,6 +120,8 @@ def _check_messages(messages: Any) -> List[Dict[str, Any]]:
                 calls.append({"id": call_id, "name": name, "arguments": arguments})
             if calls:
                 item["tool_calls"] = calls
+            if isinstance(message.get("thinking"), dict):
+                item["thinking"] = message["thinking"]
         else:
             call_id = message.get("tool_call_id")
             if not isinstance(call_id, str) or not call_id:
@@ -202,6 +213,7 @@ def _build_openai_chat(
                     }
                     for call in calls
                 ]
+            item.update((message.get("thinking") or {}).get("said", {}))
             out_messages.append(item)
         else:
             out_messages.append({
@@ -261,11 +273,15 @@ def _parse_openai_chat(payload: Any) -> Dict[str, Any]:
             "name": function["name"],
             "arguments": arguments,
         })
-    return {
+    turn = {
         "text": text,
         "tool_calls": calls,
         "stop_reason": "tool_use" if (calls or choice.get("finish_reason") == "tool_calls") else "end_turn",
     }
+    said = {field: message[field] for field in THINKING_FIELDS if message.get(field) is not None}
+    if calls and said:
+        turn["thinking"] = {"said": said}
+    return turn
 
 
 # ---- messages (provider_style) --------------------------------------------------------------------
@@ -295,6 +311,8 @@ def _build_anthropic_messages(
             systems.append(_text_of(message["content"]))
         elif role == "user":
             out_messages.append({"role": "user", "content": _anthropic_user_content(message["content"])})
+        elif role == "assistant" and message.get("thinking"):
+            out_messages.append({"role": "assistant", "content": message["thinking"]["said"]})
         elif role == "assistant":
             blocks: List[Dict[str, Any]] = []
             if message["content"]:
@@ -351,11 +369,14 @@ def _parse_anthropic_messages(payload: Any) -> Dict[str, Any]:
                 "name": name,
                 "arguments": inputs,
             })
-    return {
+    turn = {
         "text": "".join(texts),
         "tool_calls": calls,
         "stop_reason": "tool_use" if (calls or payload.get("stop_reason") == "tool_use") else "end_turn",
     }
+    if calls and all(call["id"] for call in calls) and any(block.get("type") not in ("text", "tool_use") for block in content):
+        turn["thinking"] = {"said": content}  # the provider wants its whole answer back, each part unchanged and in its place
+    return turn
 
 
 # ---- transport ------------------------------------------------------------------------------------
@@ -395,6 +416,8 @@ def _post_json(url: str, headers: Mapping[str, str], body: Mapping[str, Any], ti
         exc.close()
         if exc.code == 429:
             raise _RateLimited() from None
+        if exc.code == 400:
+            raise _BadRequest() from None
         raise ModelRequestError("http_error", f"The connection answered with HTTP {exc.code}.") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise ModelRequestError("unreachable", "The connection could not be reached.") from None
@@ -420,6 +443,10 @@ def complete_turn(
     The caller supplies the connection record and the model name chosen for the
     role.  A rate limit or a cut-off answer is retried until MAX_ATTEMPTS attempts
     in all have been made; then ModelRequestError says why in plain words.
+    A model that allows a shorter answer than `max_tokens` refuses the request with
+    HTTP 400, so that request is sent again with half the room, down to LEAST_ROOM.
+    An answer with tool calls may carry `thinking`: give it back unchanged on that
+    assistant message; it is never shown and never logged.
     """
     conn = check_connection(dict(connection))
     model = check_line(model, "model")
@@ -432,15 +459,23 @@ def complete_turn(
     else:
         url = _endpoint(conn["address"], "/messages")
     pause = sleep if sleep is not None else time.sleep
+    route = [conn["connection_id"], wire_format]
+    for message in checked_messages:  # thinking goes back only to the connection that gave it
+        if message.get("thinking") and message["thinking"].get("route") != route:
+            del message["thinking"]
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             headers = _headers_for(wire_format, conn, secret_reader)
-            if wire_format == "openai_chat":
-                body = _build_openai_chat(model, checked_messages, checked_tools, max_tokens)
-            else:
-                body = _build_anthropic_messages(model, checked_messages, checked_tools, max_tokens)
-            payload = _post_json(url, headers, body, timeout)
+            build = _build_openai_chat if wire_format == "openai_chat" else _build_anthropic_messages
+            while True:
+                try:
+                    payload = _post_json(url, headers, build(model, checked_messages, checked_tools, max_tokens), timeout)
+                    break
+                except _BadRequest:
+                    if max_tokens <= LEAST_ROOM:
+                        raise ModelRequestError("http_error", "The connection answered with HTTP 400.") from None
+                    max_tokens = max(LEAST_ROOM, max_tokens // 2)
             turn = _parse_openai_chat(payload) if wire_format == "openai_chat" else _parse_anthropic_messages(payload)
             turn.update(
                 connection_id=conn["connection_id"],
@@ -448,6 +483,8 @@ def complete_turn(
                 wire_format=wire_format,
                 attempts=attempt,
             )
+            if "thinking" in turn:
+                turn["thinking"]["route"] = route
             return turn
         except ModelRequestError as exc:
             exc.attempts = attempt

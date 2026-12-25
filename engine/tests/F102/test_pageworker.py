@@ -354,6 +354,39 @@ class ExitLanes(PageWorkerTestBase):
         result = self.runner.start("copy", "stage", "work", brief)
         self.assertEqual(result["exit"], EXIT_CONNECTION, result["stderr"])
 
+    def test_a_mark_too_many_after_the_json_is_read_over_and_an_answer_that_is_none_is_asked_for_once_more(self):
+        good = json.dumps({"files": {"copy/public-copy.md": "# Public copy\n"}})
+        for answers in ([good + "}"], ['<calls><invoke name="Bash">', good]):
+            with self.subTest(answers[0][:12]):
+                server = self.serve(*map(openai_answer, answers))
+                self.route_file(server)
+                note = note_for(self.run_dir, "copy", "stage", "work")
+                (self.run_dir / "copy" / "public-copy.md").unlink(missing_ok=True)
+                result = self.runner.start("copy", "stage", "work", work_brief(self.run_dir, note, "Stage copy, item stage.", ["copy/public-copy.md"]))
+                self.assertEqual(result["exit"], EXIT_OK, result["stderr"])
+                self.assertEqual((self.run_dir / "copy" / "public-copy.md").read_text(), "# Public copy\n")
+                self.assertEqual(len(server.requests), len(answers))
+
+    def test_a_repair_is_still_asked_for_at_ten_minutes_and_ends_before_the_runner_does(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from engine.host.pageworker import worker
+
+        clock, asked, checks = [0.0], [], iter([["too long"], ["too long"], ["too long"]])
+        out = self.run_dir / "copy.md"
+
+        def work(route, brief, material, max_tokens, timeout, outputs=None):
+            asked.append(round(timeout))
+            clock[0] += 300
+            return {"copy.md": "words"}, None
+
+        guard = SimpleNamespace(outputs={"copy.md": out}, run_dir=self.run_dir, write_outputs=lambda files, partial: out.write_text("words"))
+        with mock.patch.object(worker, "_work", work), mock.patch.object(worker, "_failures", lambda *_: next(checks)), \
+                mock.patch.object(worker.time, "monotonic", lambda: clock[0]), self.assertRaises(worker.ItemFailed):
+            worker._work_checked(None, {"text": "Write it."}, "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
+        self.assertEqual(asked, [300, 300, 280], "the third starts at 600 seconds and must end by 880")
+
     def test_a2_model_cannot_make_the_item_exits_3(self):
         bad = self.serve(openai_answer("I cannot make this page or prompt."))
         self.route_file(bad)
@@ -410,6 +443,41 @@ class PathGuards(PageWorkerTestBase):
         for target in ("../escape.txt", "outside.txt", "private/reviews/copy/stage.review.json"):
             with self.assertRaises(PathRefused):
                 guard.write_text(self.run_dir / target, "no")
+
+    def test_a_note_among_the_files_is_the_note_and_nothing_else_is_let_through(self):
+        words = {"copy/public-copy.md": "# Copy\n"}
+        note = note_for(self.run_dir, "copy", "stage", "work")
+        brief = work_brief(self.run_dir, note, "Stage copy, item stage.", ["copy/public-copy.md"])
+        for answer in ({"files": {**words, "note": "The price is left out."}}, {**words, "note": "The price is left out."}):
+            self.route_file(self.serve(openai_answer(json.dumps(answer))))
+            result = self.runner.start("copy", "stage", "work", brief)
+            self.assertEqual(result["exit"], EXIT_OK, result["stderr"])
+            self.assertIn("The price is left out.", note.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(path.relative_to(self.run_dir).as_posix() for path in self.run_dir.rglob("*")
+                                    if path.is_file() and "briefs" not in path.parts),
+                             ["copy/public-copy.md", "private/notes/copy-stage-work.md"])
+            (self.run_dir / "copy" / "public-copy.md").unlink()
+        for other in ("note.md", "Note", "./note", "notes", "copy/note", "private/notes/note"):
+            self.route_file(self.serve(openai_answer(json.dumps({"files": {**words, other: "words"}}))))
+            result = self.runner.start("copy", "stage", "work", brief)
+            self.assertEqual(result["exit"], EXIT_ITEM_FAILED, other)
+            self.assertIn("write outside the named outputs", result["stderr"])
+            self.assertFalse((self.run_dir / "copy" / "public-copy.md").exists(), other)
+
+    def test_a_note_among_the_files_of_a_checked_item_reaches_the_note_file(self):
+        from unittest import mock
+
+        from engine.host.pageworker import worker
+
+        note = note_for(self.run_dir, "copy", "stage", "work")
+        note.parent.mkdir(parents=True)
+        guard = WriteGuard(self.run_dir, self.skill_root, ["copy/public-copy.md"], note)
+        said = [json.dumps({"files": {"copy/public-copy.md": text, "note": f"About {text}."}}) for text in ("one", "two")]
+        checks = iter([["too short"], []])
+        with mock.patch.object(worker, "_complete", lambda *_: said.pop(0)), mock.patch.object(worker, "_failures", lambda *_: next(checks)):
+            paths, notes = worker._work_checked(None, {"text": "Write it.", "objective": "", "path": note, "outputs": ["copy/public-copy.md"]},
+                                                "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
+        self.assertEqual((paths[0].read_text(), notes), ("two", "About one.\n\nAbout two."))
 
     def test_a3_reads_outside_the_brief_are_refused(self):
         (self.run_dir / "copy").mkdir()
@@ -601,6 +669,35 @@ class Reviews(PageWorkerTestBase):
                 self.assertIs(stamped["independent_review"], independent)
                 self.assertNotEqual(stamped["reviewer_session"], stamped["author_session"])
                 self.assertIn(f"Review mode: {mode}", done.stdout)
+
+
+class TheLooksNextStep(unittest.TestCase):
+    """The packet of a page that sends its visitors to a checkout page says "not pictured", and the reviewer took it for a hidden form."""
+
+    def test_the_reviewer_is_told_that_the_page_has_no_form(self):
+        from engine.host.pageworker.look import briefing, next_step
+
+        plan = {"action": {"type": "checkout", "target": "https://pay.example.com/bread"}}
+        told = next_step({"conversion_plan": plan, "pictures": [{"role": "full-390"}]})
+        self.assertIn("no form of its own", told)
+        self.assertIn("https://pay.example.com/bread", told)
+        self.assertIn("only by what the page itself tells a visitor", told)
+        self.assertNotRegex(told, r"\b(8|10)\b", "it states a fact, never a score")
+        for other in ({"conversion_plan": plan, "pictures": [{"role": "form-390"}]}, {"conversion_plan": {"action": {"type": "form"}}, "pictures": []},
+                      {"conversion_plan": None, "pictures": []}):
+            self.assertIsNone(next_step(other), "a form that is missing from the pictures stays missing")
+            read = briefing({"lines_to_score": [], "open_form": "not pictured", "ad_match": None, "standard": {}, **other})
+            self.assertEqual(read["open_form"], "not pictured")
+        read = briefing({"lines_to_score": [], "open_form": "not pictured", "ad_match": None, "standard": {}, "conversion_plan": plan, "pictures": []})
+        self.assertEqual(read["open_form"], told)
+
+    def test_an_automatic_fail_says_where_it_was_seen(self):
+        from engine.host.pageworker.look import ASK, automatic_defects
+
+        self.assertIn('"automatic_notes"', ASK)
+        self.assertEqual(automatic_defects(["garbled_word", "unreadable_text"], {"garbled_word": "'gui' at the\n edge of the hero picture"}),
+                         ["automatic fail: garbled_word: 'gui' at the edge of the hero picture", "automatic fail: unreadable_text"])
+        self.assertEqual(automatic_defects(["garbled_word"], None), ["automatic fail: garbled_word"])
 
 
 if __name__ == "__main__":

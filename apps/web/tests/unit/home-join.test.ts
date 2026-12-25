@@ -14,6 +14,7 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 import { DockedAgentSlot, makeThreadSlots, rememberOpenChat } from '../../src/app/c/frame-slots';
 import { loadLinkedTools } from '../../src/components/composer/linked-tools';
 import { HomeHost } from '../../src/components/home/HomeHost';
+import { runAppCommand } from '../../src/lib/engine-client';
 import type { AdPicker } from '../../src/components/picker/AdPicker';
 import type { AdView } from '../../src/lib/ads';
 import { setMemorySession } from '../../src/lib/auth/client';
@@ -336,6 +337,10 @@ async function onScreen(
   const saved = { document: globals.document, window: globals.window, IS_REACT_ACT_ENVIRONMENT: globals.IS_REACT_ACT_ENVIRONMENT, fetch: globals.fetch };
   const { document, window } = installFakeDom();
   const calls: Array<{ url: string; init: RequestInit }> = [];
+  const events = new EventTarget(); // window events reach their listeners, as in a browser
+  for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent'] as const) {
+    (window as Json)[name] = events[name].bind(events);
+  }
   Object.assign(globals, {
     document, window, IS_REACT_ACT_ENVIRONMENT: true,
     fetch: async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -460,4 +465,79 @@ test('F75-A5: the docked agent keeps the chat that was open, and after a reload 
   assert.equal(await asked('/p/run_spring/run_spring:home:A'), 'chat_spring');
   rememberOpenChat('chat_open');
   assert.equal(await asked('/pages'), 'chat_open');
+});
+
+test('F107: the owner can always say yes: only an ask that another chat shows is left out', async () => {
+  const chat = (chat_id: string, campaign_run_ids: string[]) => ({
+    chat_id, company_id: COMPANY, title: chat_id, state: 'idle', last_activity_at: '2026-12-22T10:00:00Z', hidden: false, campaign_run_ids, created_at: '2026-12-01T10:00:00Z',
+  });
+  const ask = (approval_id: string, run_id: string, object: Json = { kind: 'page', id: `${run_id}:home:A`, revision: 1 }) => ({
+    approval_id, company_id: COMPANY, location_id: 'loc', run_id, status: 'pending', decided_by: null, decided_at: null, decided_in: null,
+    request: {
+      kind: 'publish', action: `${object.kind}.publish`, object, plan: 'Publish it.', audience: 'Everyone', amount: null,
+      expires_at: '2026-12-31T10:00:00Z', undo: 'It goes back to a draft.',
+    },
+    publish_detail: {
+      pages: [{
+        page_id: 'home', page_name: 'Home', address: null, split: null,
+        versions: [{ version: 'A', version_name: 'A', look: 'passed', look_lines: [], narrow_picture_ref: null, wide_picture_ref: null, measured_checks: [] }],
+      }],
+    },
+  });
+  const chats = [chat('chat_a', ['run_a']), chat('chat_b', ['run_b'])];
+  const approvals = [
+    ask('ask_a', 'run_a'),
+    ask('ask_b', 'run_b'),
+    ask('ask_quiz_b', 'run_b', { kind: 'quiz', id: 'quiz_b', revision: 1 }),
+    ask('ask_no_chat', 'run_terminal'), // a campaign started from the terminal or Command Center
+  ];
+  const answers = (open: Json | null): Record<string, unknown> => ({
+    '/api/session': {
+      ok: true, company: null,
+      session: { company_id: COMPANY, owner_id: '33333333-3333-4333-8333-333333333333', role: 'owner', expires_at: '2026-12-31T10:00:00Z' },
+    },
+    '/api/chats': { ok: true, chats },
+    '/api/approvals': { ok: true, approvals },
+    '/api/message': { ok: true, view: { ...emptyThreadView([]), chat: open } },
+    '/api/command': { ok: true, state: 'done', message: 'Asked.' },
+  });
+  const cards = (container: FakeElement) => {
+    const found = everyNode(container).filter((node) => (node as FakeElement).attributes?.has('data-approval-id')) as FakeElement[];
+    for (const card of found) assert.ok((card.textContent ?? '').includes('Approve'), 'every card has its yes');
+    return found.map((card) => card.getAttribute('data-approval-id')).sort();
+  };
+  const docked = (path: string) => createElement(PathnameContext.Provider, { value: path }, createElement(DockedAgentSlot));
+  const shown = async (path: string, given = answers(chats[0])) => {
+    let found: Array<string | null> = [];
+    await onScreen(docked(path), given, async ({ container, settle }) => {
+      await settle();
+      found = cards(container);
+    });
+    return found;
+  };
+
+  rememberOpenChat('chat_a');
+  assert.deepEqual(await shown('/pages'), ['ask_a', 'ask_no_chat'], "another chat's asks stay out");
+  assert.deepEqual(await shown('/p/run_b/run_b:home:A'), ['ask_a', 'ask_b', 'ask_no_chat', 'ask_quiz_b'], 'the open page');
+  assert.deepEqual(await shown('/embed/q/quiz_b'), ['ask_a', 'ask_no_chat', 'ask_quiz_b'], 'the open quiz');
+  const all = ['ask_a', 'ask_b', 'ask_no_chat', 'ask_quiz_b'];
+  assert.deepEqual(await shown('/pages', { ...answers(chats[0]), '/api/chats': undefined }), all, 'chats that cannot be read hide nothing');
+  // A new chat, or no chat at all.
+  const newChat = createElement(PathnameContext.Provider, { value: '/c/new' }, createElement(ConversationScreen, { chatId: null }));
+  await onScreen(newChat, answers(null), async ({ container, settle }) => {
+    await settle();
+    assert.ok(cards(container).includes('ask_no_chat'));
+  });
+
+  // "Ask to publish" pressed while the agent is already open: the card comes without a reload.
+  const later = answers(chats[0]);
+  later['/api/approvals'] = { ok: true, approvals: [] };
+  await onScreen(docked('/p/run_b/run_b:home:A'), later, async ({ container, settle }) => {
+    await settle();
+    assert.deepEqual(cards(container), []);
+    later['/api/approvals'] = { ok: true, approvals: [approvals[1]] };
+    await act(async () => void (await runAppCommand({ action: 'approval.ask', inputs: {}, run_id: 'run_b' })));
+    await settle();
+    assert.deepEqual(cards(container), ['ask_b']);
+  });
 });

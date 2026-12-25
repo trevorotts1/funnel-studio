@@ -14,6 +14,7 @@ import {
   sendOwnerMessage,
   setAnswerMark,
   stopTurn,
+  tryTurnAgain,
   type ThreadContext,
   type ThreadDeps,
 } from '../../../lib/thread';
@@ -23,7 +24,7 @@ import {
 // GET  /api/message?chat_id=<id>&after=<event id>   read the chat, turns, queue,
 //      jobs, marks and stored events for the signed-in company.
 // POST /api/message                                 send or queue a message, stop
-//      once, preview or confirm "Undo the work after this", start a new chat
+//      once, try again when the model did not answer, preview or confirm "Undo the work after this", start a new chat
 //      from a turn, or store one thumbs mark.
 //
 // Every handler takes the company from the verified session, never from the
@@ -60,6 +61,11 @@ const stopSchema = z.strictObject({
   chat_id: idSchema,
 });
 
+const tryAgainSchema = z.strictObject({
+  action: z.literal('try_again'),
+  chat_id: idSchema,
+});
+
 const previewSchema = z.strictObject({
   action: z.literal('undo_after_preview'),
   chat_id: idSchema,
@@ -89,6 +95,7 @@ const markSchema = z.strictObject({
 const postSchema = z.discriminatedUnion('action', [
   sendSchema,
   stopSchema,
+  tryAgainSchema,
   previewSchema,
   confirmSchema,
   newChatSchema,
@@ -208,6 +215,10 @@ export function makeMessageRoute(getDeps: () => MessageRouteDeps | null): Messag
         }
         case 'stop': {
           const result = await stopTurn(deps, ctx, parsed.chat_id);
+          return jsonResponse({ ok: true, ...result });
+        }
+        case 'try_again': {
+          const result = await tryTurnAgain(deps, ctx, parsed.chat_id);
           return jsonResponse({ ok: true, ...result });
         }
         case 'undo_after_preview': {

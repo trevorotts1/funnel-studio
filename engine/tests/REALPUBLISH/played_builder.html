@@ -7,6 +7,7 @@ const make = (html, parent = document.body) => { const t = document.createElemen
 const id = location.pathname.split('/').pop();
 const page = ask('state').pages[id];
 make('<button>Back</button>');
+const css = make('<button id="hl-builder-custom-css-button">Custom CSS</button>');
 const plus = make('<button id="hl-builder-add-elements-button">+</button>'), save = make('<button id="pg-funnel-builder__btn--save">Save page</button>');
 make(`<a href="https://${ask('state').preview_host}/preview/${id}">Preview</a>`);
 const said = make('<p></p>'), panel = make('<div></div>'), canvas = make('<div></div>'), seo = make('<div></div>');
@@ -23,7 +24,7 @@ function draw() {
   bar.firstChild.onclick = settings;
   if (!page.row) return;
   const column = make('<div class="c-row" id="row-1"><div class="c-column" id="column-1"><button>1st Column</button></div></div>', section).firstChild;
-  for (const block of page.blocks) make(`<div class="c-custom-code" id="${block.id}"><button>${block.name}</button></div>`, column).firstChild.onclick = () => code(block);
+  for (const block of page.blocks) make(`<div class="c-custom-code" id="${block.id}"><button>${block.name}</button></div>`, column).onclick = () => code(block);
 }
 function settings() {
   const box = show(`<div><div id="width">${page.full ? 'Full' : 'Boxed'}</div><div class="toggle-group">Allow Rows to take entire width <span class="toggle"><span class="toggle-btn${page.wide ? ' toggle-btn-end' : ''}">o</span></span></div></div>`);
@@ -39,11 +40,28 @@ function code(block) {
   box.firstChild.value = block.name;
   box.firstChild.oninput = () => { block.name = box.firstChild.value; draw(); };
   box.lastChild.onclick = () => {
-    const modal = make('<div role="dialog" aria-label="UI Modal"><textarea aria-label="code"></textarea><button>Save</button></div>');
-    modal.firstChild.value = block.html;
-    modal.lastChild.onclick = () => { block.html = modal.firstChild.value; modal.remove(); };
+    const modal = make('<div role="dialog" aria-label="UI Modal"><button>Save</button></div>');
+    const held = editor(modal, block.html);
+    modal.lastChild.onclick = () => { block.html = held(); modal.remove(); };
   };
 }
+// The real code editor (CodeMirror 5): its input box is empty beside the code it holds. What is filled in goes in front of that
+// code, or in its place when all of it was selected first.
+function editor(modal, held) {
+  const box = make('<div class="CodeMirror"><textarea aria-label="code"></textarea></div>'), input = box.firstChild;
+  modal.prepend(box);
+  let all = false;
+  input.onkeydown = (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'a') all = true; };
+  input.oninput = () => { held = input.value + (all ? '' : held); input.value = ''; all = false; };
+  box.CodeMirror = { getValue: () => held };
+  return box.CodeMirror.getValue;
+}
+css.onclick = () => {
+  const modal = make('<div role="dialog" aria-label="UI Modal"><h2>Custom CSS</h2><button>Cancel</button><button>Save</button></div>');
+  const held = editor(modal, page.css || '');
+  modal.lastChild.previousSibling.onclick = () => modal.remove();
+  modal.lastChild.onclick = () => { page.css = held(); modal.remove(); };
+};
 plus.onclick = () => {
   const box = show('<div><button>Rows</button><button>Elements</button></div>');
   box.firstChild.onclick = () => { show('<div id="1 Column">1 Column</div>').onclick = () => { page.row = true; draw(); }; };
@@ -56,7 +74,7 @@ plus.onclick = () => {
 };
 save.onclick = () => {
   for (const input of seo.querySelectorAll('input[name]')) page.seo[input.name] = input.value;
-  ask('save', page); said.textContent = 'Last saved just now';
+  ask('save', page); said.textContent = ''; setTimeout(() => { said.textContent = 'Last saved just now'; }, 50);
   if (!seo.children.length) seoPanel();
 };
 function seoPanel() {
@@ -75,7 +93,7 @@ function seoPanel() {
       modal.lastChild.onclick = () => { page.seo.canonical = modal.firstChild.value; make('<p></p>', links).textContent = page.seo.canonical; modal.remove(); };
     };
   };
-  language.firstChild.onclick = () => { if (language.children.length < 2) make('<p>en - English</p>', language).onclick = () => { page.seo.language = 'en'; }; };
+  language.firstChild.onclick = () => { if (language.children.length < 2) make('<div class="base-selection-label"><input><p>en - English</p></div>', language).onclick = () => { page.seo.language = 'en'; }; };
 }
 draw();
 </script></body></html>

@@ -311,7 +311,8 @@ def run_job(
         heartbeat.stop()
 
     after = scan_folder(run_dir)
-    changed = changed_files(before, after)
+    # A file that went home changed and was put back since has to go home again, or the company keeps the passing state of it.
+    changed = sorted({*changed_files(before, after), *changed_files(sent, after)})
     changes: List[Tuple[str, bytes]] = []
     for relative in changed:
         path = run_dir / relative

@@ -177,6 +177,16 @@ export function createSupabaseConnectRecordStore(
       if (error) throw new Error('model connections could not be saved');
     },
 
+    async removeModelConnection(companyId, connectionId) {
+      // No signed-in session may delete a connection (0009_connections.sql), so the server key does it for the owner's request.
+      const { error } = await adminClient
+        .from('model_connections')
+        .delete()
+        .eq('company_id', companyId)
+        .eq('connection_id', connectionId);
+      if (error) throw new Error('a model connection could not be removed');
+    },
+
     async loadConvertAndFlow(companyId) {
       // caf_connections is readable by the signed-in session (F104's row rule).
       const { data, error } = await sessionClient
@@ -352,7 +362,7 @@ export function createEngineConnectionTester(engine: typeof callEngine = callEng
       if (!proof) {
         return { ok: false, reason: 'The engine gave no test result. Nothing was changed.' };
       }
-      if (proof.passed) return { ok: true };
+      if (proof.passed) return proof.reason ? { ok: true, note: proof.reason } : { ok: true };
       return { ok: false, reason: proof.reason ?? '' };
     },
   };

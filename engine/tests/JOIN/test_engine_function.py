@@ -5,10 +5,13 @@ The signed-in rows need nothing.  The engine rows need the throwaway PostgreSQL 
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import itertools
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -245,6 +248,19 @@ class WebPages(unittest.TestCase):
             offered = {tool["name"] for tool in self.compose.EngineBridge(self.dispatcher, {"company_id": "company-1", "turn_id": "turn-1"}).registry()}
         self.assertLessEqual({"offer.scan_page", "ads.match_page"}, offered)
         self.assertNotIn("approval.act", offered)
+        self.assertNotIn("campaign.open_workspace", offered, "asked to build version A the agent opened the app, twice")
+
+    def test_the_agent_is_told_every_name_the_page_writer_reads_an_answer_under(self):
+        from ufa.adapters.skill71 import writing
+        with mock.patch.object(self.dispatcher.store, "find", return_value=[]):
+            tools = self.compose.EngineBridge(self.dispatcher, {"company_id": "company-1", "turn_id": "turn-1"}).registry()
+        [told] = [tool["input_schema"]["properties"]["answers"].get("description", "") for tool in tools if tool["name"] == "offer.answer"]
+        names = {line.split(":")[0].split(" ")[0] for line in told.splitlines()[1:]}
+        asked = writing.QUESTIONS + writing.SALES_QUESTIONS + writing.OPTIONAL_QUESTIONS
+        self.assertEqual({name for name, _ in asked} | {"page_pictures"}, names)
+        fewest = int(re.search(r"\npage_pictures: .*?(\d+) (?:different ones )?at least", told)[1])
+        self.assertLessEqual(fewest, 9, "an owner is asked for no more pictures than the smallest page needs")
+        self.assertNotIn("answers", str(self.dispatcher._inputs["offer.answer"]["properties"]["answers"].get("description", "")))  # the engine's own shape is untouched
 
     def test_an_address_the_owner_did_not_type_whole_is_not_asked(self):
         for address in ("https://other.example.net/", "https://www.example.com/", "https://www.example.com/clas", "https://www.example.com/class?key=1",
@@ -315,6 +331,10 @@ class WebPages(unittest.TestCase):
         Site.pages["www.example.com", "/class"] = (200, HTML, b"x" * (self.website.MAX_BYTES + 5000))
         self.assertEqual(len(fetch("https://www.example.com/class").text), self.website.MAX_BYTES)
 
+    def test_a_web_page_behind_a_bot_check_is_not_read(self):
+        Site.pages["www.example.com", "/class"] = (403, {**HTML, "cf-mitigated": "challenge"}, b"Performing security verification")
+        self.assertEqual(self.scan()["refused"], "The page answered 403, so nothing was read.")
+
     def test_a_page_that_drips_is_given_up_at_the_time_limit(self):
         def drip():
             for _ in range(30):
@@ -384,6 +404,191 @@ class OwnPages(unittest.TestCase):
                 for address in ("https://other.example.net/", "https://www.example.com.other.example.net/", "http://www.example.com/class",
                                 "https://www.example.com:8443/class"):
                     self.assertEqual((part._read(address)["ok"], self.connected), (False, []), address)
+
+    def test_a_bot_check_is_told_apart_from_a_page_that_refuses_and_is_asked_once(self):
+        Site.pages["www.example.com", "/class"] = (403, {**HTML, "cf-mitigated": "challenge"}, b"Performing security verification")
+        Site.pages["www.example.com", "/shut"] = (403, HTML, b"Forbidden")
+        read = self.engine.finish.http_get
+        checked, shut, gone = (read(f"https://www.example.com/{path}") for path in ("class", "shut", "gone"))
+        self.assertEqual((checked["ok"], checked["status"], checked["body"], checked.get("bot_check")), (False, 403, "", True))
+        self.assertEqual((shut["status"], shut.get("bot_check"), gone["status"], gone.get("bot_check")), (403, None, 404, None))
+        self.assertEqual(len(Site.asked), 3, "nobody tries again in another guise")
+        self.assertIn("UltimateFunnelBot", Site.asked[0][2]["User-Agent"])
+
+    def test_the_installer_reads_a_forms_own_public_page_and_nothing_else_there(self):
+        host = "api.leadconnectorhq.com"
+        self.names[host] = [[PUBLIC]]
+        Site.pages[host, "/widget/form/form-1"] = (200, HTML, b'"locationId":"location-a"')
+        read = self.engine.finish._read
+        found, gone = read(f"https://{host}/widget/form/form-1"), read(f"https://{host}/widget/form/form-2")
+        self.assertEqual((found["ok"], found["body"], gone["ok"], gone["status"]), (True, '"locationId":"location-a"', False, 404))
+        self.connected.clear()
+        for path in ("/", "/widget/form/", "/widget/form/form-1/x", "/widget/form/form-1?x=1", "/widget/survey/form-1", "/forms/submit"):
+            self.assertEqual((read(f"https://{host}{path}")["ok"], self.connected), (False, []), path)
+
+    def stored_page(self, revision=1):
+        from ufa.core.contracts import records, tables
+        run_id = self.bridge.run_id
+        body = {**tables.examples()["shapes"]["page_revision"], "page_key": "solo", "version": "A"}
+        self.store.put("page_revision", records.new("stored_record", **self.bridge.scope(run_id), kind="page_revision",
+                                                    record_id=f"{run_id}:solo:A", revision=revision, body=body))
+
+    def test_a_wrong_page_name_is_refused_with_the_right_ones_before_a_cloud_computer_starts(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id, look = self.bridge.run_id, {"version": "A", "with_look": True, "look_only": False}
+
+        def check(page_key, revision=1):
+            return self.bridge.run_command("page.check", {**look, "page_key": page_key, "revision": revision}, origin={"door": "app", "ref": "studio:chat-1"})
+        with mock.patch("engine.host.compose.queue_for_sandbox", return_value={"state": "running", "details": {}}) as queued:
+            self.assertIn("build one first", check("solo")["recovery_action"])
+            self.stored_page()
+            for page_key, revision, code in ((f"{run_id}:solo:A", 1, "invalid_input"), ("main", 1, "missing_prerequisite"), ("solo", 9, "missing_prerequisite")):
+                refused = check(page_key, revision)
+                self.assertEqual((refused["state"], refused["failure_code"]), ("refused", code), refused)
+                self.assertIn("solo (version A, revision 1)", refused["recovery_action"])
+            queued.assert_not_called()
+            self.assertEqual(check("solo")["state"], "running")  # the control: the right name goes on
+            queued.assert_called_once()
+
+        tools = {tool["name"]: tool["input_schema"].get("properties") for tool in self.bridge.registry()}
+        self.assertIn("short name only", tools["page.check"]["page_key"]["description"])
+        self.assertIn("full id", tools["page.versions"]["page"]["description"])
+
+    def test_the_owners_words_for_the_groups_reach_the_engine(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        for inputs in ({"request": "Solo owners"}, {}):  # the first one crashed: the engine takes every request for an ask for a yes
+            answer = self.bridge.run_command("audiences.propose", inputs, origin={"door": "app", "ref": "studio:chat-1"})
+            self.assertIn("no confirmed offer", answer["message"])
+        for request in ("yes", None):
+            answer = self.bridge.run_command("approval.ask", {"request": request}, origin={"door": "app", "ref": "studio:chat-1"})
+            self.assertEqual((answer["state"], answer["failure_code"]), ("refused", "invalid_input"), answer)
+
+    def test_a_page_plan_drops_what_the_page_does_not_have(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        with mock.patch.object(self.bridge, "with_yes", side_effect=lambda command: {**command, "approval_refs": ["apr_1"]}), \
+                mock.patch.object(self.bridge.dispatcher, "submit", return_value={"state": "done", "failure_code": None, "details": {}}) as submit:
+            self.bridge.run_command("pages.plan", {"promise_id": "promise-1", "form_id": None, "picture_approval_id": "", "page_kind": "sales"},
+                                    origin={"door": "app", "ref": "studio:chat-1"})
+        self.assertEqual(submit.call_args.args[0]["inputs"], {"promise_id": "promise-1", "page_kind": "sales"})
+
+    def test_a_command_refused_before_the_owners_yes_is_asked_anew_when_the_turn_goes_on(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id = self.bridge.run_id
+
+        def propose():  # each time as a turn that goes on: a new bridge, so its counter begins at 1
+            bridge = type(self.bridge)(self.bridge.dispatcher, {"company_id": "company-1", "chat_id": "chat-1", "turn_id": "turn-1", "run_id": run_id})
+            return bridge.run_command("audiences.propose", {}, origin={"door": "app", "ref": "studio:chat-1"})
+        self.assertIn("no confirmed offer", propose()["message"])
+        for name, value in {"offer_name": "The free class", "primary_action": "Register", "quality_outcome": "Attended", "terms": "none",
+                            "start_date": "none", "audience_profile": "Solo owners; Creators"}.items():
+            self.engine.intake.answer("company-1", run_id, name, value)
+        done = propose()
+        self.assertEqual(done["state"], "done", done["message"])
+        self.assertEqual(propose(), done, "a turn cut off after the command gets the kept answer, and nothing runs twice")
+
+    def test_a_crash_inside_a_command_leaves_its_kind_and_place_in_the_server_log(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        log = io.StringIO()
+        with mock.patch.object(self.engine.personas, "propose", side_effect=RuntimeError("password=not-for-the-log")), contextlib.redirect_stderr(log):
+            answer = self.bridge.run_command("audiences.propose", {}, origin={"door": "app", "ref": "studio:chat-1"})
+        self.assertEqual(answer["state"], "unknown")
+        self.assertRegex(log.getvalue(), r"engine crash: the engine's audiences\.propose: RuntimeError at .*own_actions\.py:\d+ _audiences_propose")
+        self.assertNotIn("not-for-the-log", log.getvalue())
+
+    def test_a_yes_that_is_work_for_the_agent_is_not_a_failure_on_the_owners_screen(self):
+        from ufa.core.contracts import records
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id, campaign = self.bridge.run_id, {"kind": "campaign", "id": self.bridge.run_id}
+        yes = {"approval_id": "apr_1", "status": "approved", "run_id": run_id, "request": {
+            "kind": "plan_build", "action": "page.build", "object": campaign, "plan": "One page.", "audience": "Solo owners", "amount": None,
+            "expires_at": "2099-01-01T00:00:00Z", "undo": "Nothing is live yet."}}
+        dispatcher = self.bridge.dispatcher
+        with mock.patch.object(dispatcher.modules["approvals"], "read", return_value=yes, create=True):
+            result = dispatcher.submit(records.new(
+                "command", **self.bridge.scope(run_id), command_id="command-act", request_key="act", source_channel="command_line",
+                principal={"kind": "owner", "id": "owner-1"}, binding_id="binding-a", action="approval.act", target=campaign,
+                expected_revision=self.store.get("company-1", "campaign", run_id)["revision"], inputs={"approval_id": "apr_1"}, approval_refs=[]))
+        self.assertEqual((result["state"], result["recovery_action"]), ("refused", "Ask the agent to do it with this yes."), result)
+        self.assertIn("promise_id", result["details"]["why"])
+        step = [event for event in self.store.events("company-1", run_id) if event["event_type"] == "step"][-1]
+        self.assertEqual((step["state"], step["line"]), ("waiting", "You said yes, and the agent does this next."))
+
+    def test_the_agent_is_told_which_pages_are_live(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        self.assertIn("Live in this campaign now: nothing.", self.bridge.page_state())
+        page = {"rules": {}, "address": "https://www.example.com/class", "versions": [{"version": "A", "revision": 1, "page_id": "page-1"}]}
+        self.agent_asks("destination.save", {**self.example, "destination_id": None, "default_page_key": "solo", "pages": [
+            {**page, "page_key": "solo", "state": "published"}, {**page, "page_key": "other", "state": "draft",
+                                                               "rules": {"audience_tag": self.example["approved_tags"][0]}}]})
+        self.assertIn("Live in this campaign now: solo version A.", self.bridge.page_state())
+
+    def test_a_new_chat_is_told_what_the_company_has_and_only_its_own(self):
+        """The owner of five campaigns asked a new chat for the pages made so far and read 'there are no pages on record for you'."""
+        from engine.host import compose
+        from ufa.core.contracts import tables
+
+        def told(company="company-1"):
+            bridge = compose.EngineBridge(self.bridge.dispatcher, {"company_id": company, "chat_id": "chat-new", "turn_id": "turn-new"})
+            return bridge.page_state()
+
+        self.assertIn("read just now: it has no campaign and no page yet", told())
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        self.assertIn("- Sign up solo owners: no page yet.", told())
+        self.stored_page()
+        self.assertRegex(told(), r"- Sign up solo owners: solo version A is (not )?ready\.\nAsked what there is or what was made, answer from this list, "
+                                 "and never say that there is nothing")
+        self.assertNotIn("Live in this campaign now: nothing", told())
+        example = tables.examples()["shapes"]["page_revision"]
+        for look, needs, word in (({**(example["look_receipt"] or {}), "status": "passed"}, False, "ready"), (None, True, "not ready")):
+            with mock.patch.object(self.store, "find", lambda company, kind, run_id=None: {
+                    "campaign": [{"run_id": "run-1", "offer_name": "Own Your Week"}],
+                    "page_revision": [{"run_id": "run-1", "record_id": "run-1:main:A", "body": {
+                        "page_key": "main", "version": "A", "look_receipt": look, "needs_look": needs}}]}.get(kind, []) if company == "company-1" else []):
+                self.assertIn(f"- Own Your Week: main version A is {word}.\n", told())
+                nothing = told("company-2")
+                self.assertIn("no campaign and no page yet", nothing)
+                self.assertNotIn("Own Your Week", nothing)
+
+    def bridge_on(self, model):
+        from engine.host import compose
+        return compose.EngineBridge(self.bridge.dispatcher, {
+            "company_id": "company-1", "chat_id": "chat-1", "turn_id": "turn-1", "run_id": self.bridge.run_id,
+            "model_connections": [{"connection_id": "old", "model": "deepseek-chat", "chosen": False},
+                                  {"connection_id": "new", "model": model, "chosen": True}]})
+
+    def test_a_model_that_cannot_make_a_page_is_named_before_the_yes_and_before_a_cloud_computer(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        origin = {"door": "app", "ref": "studio:chat-1"}
+        ask = {"request": {"kind": "plan_build", "action": "page.build", "plan": "Build the solo page."}}
+        for model, why in (("deepseek-chat", "never passed the page checks"), ("ds/DeepSeek-V4-Pro", "cannot see pictures")):
+            bridge = self.bridge_on(model)
+            with mock.patch.object(bridge.dispatcher, "submit") as submit, mock.patch("engine.host.compose.queue_for_sandbox") as queued:
+                for name, inputs in (("approval.ask", ask), ("page.build", {}), ("page_set.build", {}), ("page.build_version_b", {})):
+                    said = bridge.run_command(name, inputs, origin=origin)
+                    self.assertEqual((said["state"], said["failure_code"]), ("refused", "missing_prerequisite"), (model, name, said))
+                    self.assertIn(why, said["message"])
+                    self.assertIn("Add deepseek-flash in Connections", said["message"])
+                submit.assert_not_called()
+                queued.assert_not_called()
+            self.assertIn(why, bridge.page_state())
+
+    def test_an_unproven_model_is_used_and_the_owner_reads_that_it_is_unproven_on_the_yes(self):
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        for model, words in (("some/other-model", "some/other-model, is not proven for pages yet"), ("deepseek-flash", None), ("ds/deepseek-flash", None), (None, None)):
+            bridge = self.bridge_on(model)
+            for name, inputs in (("page.build", {}), ("approval.ask", {"request": {"action": "page.build", "plan": "Build it."}})):
+                self.assertIsNone(bridge.model_first(name, inputs), model)  # it goes on
+            plan = inputs["request"]["plan"]
+            self.assertTrue(plan.startswith("Build it."))
+            if words:
+                self.assertIn(words, plan)
+                self.assertIn(words, bridge.page_state())
+            else:
+                self.assertEqual(plan, "Build it.")
+                self.assertNotIn("proven", bridge.page_state())
+            other = {"request": {"action": "page.publish", "plan": "Publish it."}}
+            bridge.model_first("approval.ask", other)
+            self.assertEqual(other["request"]["plan"], "Publish it.")
 
     def test_a_company_with_no_page_domain_has_no_page_read(self):
         self.store.put("binding", {**self.account, "domain": None, "revision": self.account["revision"] + 1})
@@ -646,11 +851,13 @@ class Engine(unittest.TestCase):
         from ufa.core.contracts import records
         names = ("business_name offer_name offer_description audience offer_transformation pains deliverables funnel_shape logo_colors design_style price "
                  "checkout_url checkout_price page_pictures").split()
+        told = {"deliverables": "a jar; a card; a class; a recording; a plan",  # an engine since 1.0.6 asks for five things and as many pictures as the page can show
+                "page_pictures": "\n".join(f"https://www.example.com/{number}.jpg A picture" for number in range(15))}
         self.store.put("offer", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",
             record_id=run_id, revision=1, body={
                 "name": "Evening class", "primary_action": "Register", "quality_outcome": "Attended", "terms": None, "restricted_category": None,
-                "confirmed": True, "facts": [{"name": name, "value": "said", "source": "the owner", "state": "confirmed"} for name in names]}))
+                "confirmed": True, "facts": [{"name": name, "value": told.get(name, "said"), "source": "the owner", "state": "confirmed"} for name in names]}))
 
     def page_plan(self, run_id, **changes):
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -670,7 +877,10 @@ class Engine(unittest.TestCase):
                  "WHERE company_id = %s AND approval_id = %s", json.dumps({"kind": "owner", "id": "owner-1"}), self.company, approval_id)
         (key, state), = self.sql("SELECT state_key, state FROM public.turn_states WHERE company_id = %s AND state -> 'outcome' ->> 'approval_id' = %s",
                                  self.company, approval_id)
-        state["steps"][-1]["result"]["details"]["status"] = "approved"
+        result = state["steps"][-1]["result"]
+        if result["state"] == "waiting_on_owner":
+            result.update(state="ready", recovery_action="The owner has decided: do not ask for this yes again.")
+        result["details"]["status"] = "approved"
         self.sql("UPDATE public.turn_states SET state = %s::jsonb WHERE company_id = %s AND state_key = %s",
                  json.dumps({**state, "done": False, "outcome": None}), self.company, key)
         return state["steps"][-1]["result"]["details"]["left"]
@@ -689,11 +899,33 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.turn("turn-offer", "it is called Sourdough at Home")[1]["final_text"], "Kept.")
         self.assertIn("Sourdough at Home", json.dumps(offers()))
 
+    def test_a_yes_that_was_not_used_never_counts_for_other_words_and_never_stops_the_question_for_them(self):
+        run_id = self.start()
+        first, other = (("offer__answer", {"name": "offer_name", "value": value}) for value in ("Sourdough at Home", "Sourdough for Two"))
+        offers = lambda: json.dumps(self.store.find(self.company, "offer", run_id=run_id))  # noqa: E731
+        StandInModel.script[:] = [first]
+        asked = self.turn("turn-word", "it is called Sourdough at Home")[1]
+        self.owner_says_yes(asked["approval_id"])
+
+        StandInModel.script[:] = [other]  # the yes was to the first words, and the agent now sends others
+        again = self.turn("turn-word", "it is called Sourdough at Home")[1]
+        self.assertEqual((again["state"], again["waiting_on"]), ("waiting", "approval"), again)
+        self.assertNotEqual(again["approval_id"], asked["approval_id"])
+        self.assertNotIn("Sourdough", offers())
+        self.owner_says_yes(again["approval_id"])
+        StandInModel.script[:] = [other, "Kept."]
+        self.assertEqual(self.turn("turn-word", "it is called Sourdough at Home")[1]["final_text"], "Kept.")
+        self.assertIn("Sourdough for Two", offers())
+        self.assertNotIn("Sourdough at Home", offers())
+
+        StandInModel.script[:] = [("offer__answer", {"name": "price", "value": "$49"})]  # and later, in another turn
+        self.assertEqual(self.turn("turn-later", "it costs $49")[1]["waiting_on"], "approval")
+
     def test_the_owners_yes_to_a_page_plan_builds_it_once_and_nothing_is_built_without_it(self):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
-        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
 
         # No yes: the build is refused, the agent asks, and the ask says what is left for the agent.
         StandInModel.script[:] = [("page__build", inputs), ("approval__ask", {"request": self.page_plan(run_id)})]
@@ -727,11 +959,26 @@ class Engine(unittest.TestCase):
         done, answer = self.sandbox(run_id, argv)  # this pack has no Skill 71, and the engine says so in its own Result
         self.assertEqual((answer["action"], answer["failure_code"]), ("page.build", "missing_prerequisite"), done.stderr)
 
+    def test_an_owner_whose_model_cannot_make_pages_is_told_and_never_asked_for_a_yes(self):
+        run_id = self.start()
+        self.offer_answered(run_id)
+        connection = {"connection_id": "conn-1", "company_id": self.company, "connection_name": "Mine", "kind": "9router_style",
+                      "address": self.model_address, "key_name": "MODEL_KEY", "chosen": True, "healthy": True, "last_passed_at": None}
+        ask = ("approval__ask", {"request": self.page_plan(run_id)})
+        StandInModel.script[:] = [ask, "Your model cannot make a page."]
+        outcome = self.turn("turn-2", "make me a page", model_connections=[{**connection, "model": "deepseek-chat"}])[1]
+        self.assertEqual((outcome["state"], outcome["waiting_on"]), ("done", None), outcome)
+        self.assertIn("Add deepseek-flash in Connections", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual(self.heavy_jobs(), [])
+        StandInModel.script[:] = [ask]  # the control: the proven model gets to the yes
+        outcome = self.turn("turn-3", "make me a page", model_connections=[{**connection, "model": "deepseek-flash"}])[1]
+        self.assertEqual(outcome["waiting_on"], "approval", outcome)
+
     def test_a_build_whose_job_failed_or_was_stopped_used_no_yes_and_is_built_when_asked_again(self):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
-        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
         self.page_yes(run_id, "apr_yes")
         made = []
         for number, ended in enumerate(("failed", "stopped", None)):
@@ -747,6 +994,145 @@ class Engine(unittest.TestCase):
         StandInModel.script[:] = [("page__build", {**inputs, "page_key": "other"}), "I need your yes again."]
         self.assertEqual(self.turn("turn-other", "one more page")[1]["final_text"], "I need your yes again.")
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
+
+    def test_a_check_asked_in_place_of_the_build_the_owner_said_yes_to_is_answered_with_the_build(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.save_page(run_id)
+        actions = tables.actions()
+        check = ("page__check", actions["page.check"]["example"]["inputs"])
+        plan_b = {"action": "page.build_version_b",
+                  "plan": "Version B changes only the opening claim, the big headline at the top. The writer chooses the words."}
+        done = []
+        for name, idea, plan in (("page.build", {"form_id": "form-1"}, {}), ("page.build_version_b", {"idea": "B3"}, plan_b)):
+            self.page_yes(run_id, f"apr_{name}", **plan)
+            StandInModel.script[:] = [check, "I looked at the page."]  # an agent that never sends the build: nothing is started for it
+            self.assertEqual(self.turn(f"turn-look-{name}", "yes")[1]["final_text"], "I looked at the page.")
+            self.assertEqual([one[0] for one in self.heavy_jobs()], done)
+            StandInModel.script[:] = [check, (name.replace(".", "__"), {**actions[name]["example"]["inputs"], **idea})]
+            built = self.turn(f"turn-{name}", "you have my yes")[1]
+            self.assertIn(f"Send {name} now", json.dumps(StandInModel.asked[-1]["messages"]))
+            self.assertTrue(built["long_job_id"], built)
+            done.append(built["long_job_id"])
+            jobs = self.heavy_jobs()
+            self.assertEqual([one[0] for one in jobs], done)
+            argv = jobs[-1][1]["command"]
+            self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), (name, f"apr_{name}"))
+
+            for state in ("running", "stopped"):  # the yes is used, so the page is checked, also when the owner stopped that build
+                self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", state, self.company, built["long_job_id"])
+                StandInModel.script[:] = [check]
+                done.append(self.turn(f"turn-after-{state}-{name}", "check the page")[1]["long_job_id"])
+                self.assertEqual([one[0] for one in self.heavy_jobs()], done)
+
+    def test_a_page_is_checked_as_asked_when_no_yes_to_building_it_stands(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.save_page(run_id)
+        check = ("page__check", tables.actions()["page.check"]["example"]["inputs"])
+        self.page_yes("run-other", "apr_run", object={"kind": "campaign", "id": "run-other"})
+        self.page_yes(run_id, "apr_other_page", object={"kind": "page", "id": f"{run_id}:other:A"})
+        self.page_yes(run_id, "apr_action", action="page.publish")
+        self.page_yes(run_id, "apr_kind", kind="automation_write")
+        self.page_yes(run_id, "apr_old", expires_at="2026-01-01T00:00:00Z")
+        self.page_yes(run_id, "apr_no", status="changes_requested")
+        StandInModel.script[:] = [check]
+        first = self.turn("turn-check", "check the page")[1]["long_job_id"]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [first])
+
+        self.page_yes(run_id, "apr_yes")  # a yes, and then the owner's stop: the yes is not pointed at any more
+        StandInModel.script[:] = [("campaign__stop", {"run_id": run_id}), "Stopped."]
+        self.assertEqual(self.turn("turn-stop", "stop it")[1]["final_text"], "Stopped.")
+        StandInModel.script[:] = [check]
+        self.turn("turn-check-2", "check the page")
+        self.assertEqual({job[1]["command"][job[1]["command"].index("--action") + 1] for job in self.heavy_jobs()}, {"page.check"})
+        self.assertEqual(len(self.heavy_jobs()), 2)
+
+    def test_the_owners_written_stop_stops_the_builds_of_this_chat_and_no_others(self):
+        run_id, other = self.start(), str(uuid.uuid4())
+        self.sql("INSERT INTO public.companies (company_id, company_name) VALUES (%s, 'Another Company')", other)
+
+        def job(company, chat, state):
+            return self.sql("INSERT INTO public.jobs (company_id, kind, request_key, chat_id, run_id, state) VALUES (%s, 'heavy', %s, %s, %s, %s) "
+                            "RETURNING id::text", company, f"heavy:{uuid.uuid4()}", chat, run_id, state)[0][0]
+        mine = [job(self.company, self.chat, "running"), job(self.company, self.chat, "queued"), job(self.company, self.chat, "done")]
+        others = [job(self.company, str(uuid.uuid4()), "queued"), job(other, self.chat, "queued")]
+        StandInModel.script[:] = [("campaign__stop", {"run_id": run_id}), "Stopped."]
+        self.assertEqual(self.turn("turn-stop", "stop it")[1]["final_text"], "Stopped.")
+        state = dict((row[0], row[1:]) for row in self.sql("SELECT id::text, state, stop_requested FROM public.jobs WHERE id = ANY(%s::uuid[])", mine + others))
+        self.assertEqual([state[one] for one in mine], [("running", True), ("stopped", True), ("done", False)])
+        self.assertEqual([state[one] for one in others], [("queued", False)] * 2)
+
+    def test_version_b_is_the_idea_on_the_card_or_nothing_is_built(self):
+        from ufa.core.contracts import tables
+        try:
+            from ufa.campaign.commands import ideas  # noqa: F401
+        except ImportError:
+            self.skipTest("the pinned engine is older than 1.0.9")
+        run_id = self.start()
+        self.save_page(run_id)
+        plan = 'Version B changes only the opening claim, the big headline at the top: "Print one sunrise of your own."'
+        inputs = {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B1", "words": "Print one sunrise of your own."}
+        vague = self.page_plan(run_id, action="page.build_version_b", plan="Only the opening promise changes, to: Print one sunrise.")
+        StandInModel.script[:] = [("approval__ask", {"request": vague}), ("approval__ask", {"request": {**vague, "plan": plan}})]
+        asked = self.turn("turn-b", "make a version B")[1]
+        self.assertEqual((asked["state"], asked["waiting_on"]), ("waiting", "approval"), asked)
+        told = json.dumps(StandInModel.asked[-1])
+        self.assertIn("The owner cannot see which idea this version B is", told)
+        self.assertIn("B3: the opening claim, the big headline at the top", told)
+        self.assertIn("There is no promise record", told)
+
+        self.owner_says_yes(asked["approval_id"])
+        StandInModel.script[:] = [("page__build_version_b", inputs), "That was another idea."]
+        self.assertEqual(self.turn("turn-b", "make a version B")[1]["final_text"], "That was another idea.")
+        self.assertIn("The owner said yes to idea B3", json.dumps(StandInModel.asked[-1]["messages"]))
+        self.assertEqual(self.heavy_jobs(), [])
+        StandInModel.script[:] = [("page__build_version_b", {**inputs, "idea": "B3"})]
+        built = self.turn("turn-b-2", "build it")[1]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [built["long_job_id"]])
+
+    def test_version_b_needs_a_yes_of_its_own_and_one_yes_builds_one(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.save_page(run_id)
+        action, inputs = "page.build_version_b", {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B3"}
+        count = itertools.count()
+
+        def agent_sends(**changes):
+            StandInModel.script[:] = [("page__build_version_b", {**inputs, **changes}), "I need your yes."]
+            outcome = self.turn(f"turn-b-{next(count)}", "make a version B")[1]
+            return outcome, json.dumps(StandInModel.asked[-1]["messages"][-1])
+
+        self.page_yes(run_id, "apr_page")  # a yes to another page
+        self.page_yes(run_id, "apr_pay", kind="paid_asset_budget", action=action, amount={"amount_minor": 100, "currency": "USD"})  # and one to a picture's price
+        outcome, told = agent_sends()
+        self.assertEqual((outcome["final_text"], self.heavy_jobs()), ("I need your yes.", []))
+        self.assertIn("there is no unused yes from the owner to this page plan for page.build_version_b", told)
+        self.assertIn("approval.ask", told)
+
+        self.page_yes(run_id, "apr_b", action=action,
+                      plan="Version B changes only the opening claim, the big headline at the top. The writer chooses the words.")
+        built = agent_sends()[0]["long_job_id"]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [built])
+        argv = self.heavy_jobs()[0][1]["command"]
+        self.assertEqual([argv[at + 1] for at, word in enumerate(argv) if word == "--approval"], ["apr_b"])
+        self.assertEqual(agent_sends(idea="B4")[0]["final_text"], "I need your yes.")
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [built], "the yes is used")
+
+    def test_a_stopped_version_b_used_no_yes_and_is_built_when_asked_again(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.save_page(run_id)
+        inputs = {**tables.actions()["page.build_version_b"]["example"]["inputs"], "idea": "B3"}
+        self.page_yes(run_id, "apr_b", action="page.build_version_b",
+                      plan="Version B changes only the opening claim, the big headline at the top. The writer chooses the words.")
+        made = []
+        for number in range(2):
+            StandInModel.script[:] = [("page__build_version_b", inputs)]
+            made.append(self.turn(f"turn-b-{number}", "build version B")[1]["long_job_id"])
+            self.assertEqual([one[0] for one in self.heavy_jobs()], made)
+            self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, made[-1])
 
     def test_a_publish_that_did_not_carry_out_its_yes_is_queued_again_when_the_agent_sends_it_again(self):
         run_id = self.start()
@@ -782,11 +1168,81 @@ class Engine(unittest.TestCase):
                  "'done', '{}')", self.company, run_id, json.dumps({"action": "page.publish", "approval_refs": [approval_id]}))
         self.assertEqual(agent_sends(), jobs)
 
+    def test_the_owners_yes_to_end_a_split_makes_its_winner_final(self):
+        from ufa.core.contracts import contract_tests, records
+        run_id = self.start()
+        experiment = contract_tests.example("experiment", client_id=self.company, run_id=run_id, state="closed_to_analysis", revision=1)
+        test = {"kind": "experiment", "id": experiment["experiment_id"], "revision": 1}
+        self.store.put("experiment", experiment)
+        self.store.put("test_cohort", records.new(
+            "stored_record", **{key: experiment[key] for key in records.SCOPE}, kind="test_cohort", record_id=f"{run_id}:{test['id']}", revision=1,
+            body={"experiment_id": test["id"], "cohort_cutoff": "2026-01-01T00:00:00Z"}))
+        inputs, count = {"experiment_id": test["id"], "keep": "B", "decision_id": "decision-none", "release_id": "release-1",
+                         "baseline_revision": 1, "challenger_revision": 1}, itertools.count()
+
+        def agent_sends(**more):
+            StandInModel.script[:] = [("finish__promote", {**inputs, **more}), "Sent."]
+            self.turn(f"turn-finish-{next(count)}", "Keep version B")
+            (command, result), = self.sql("SELECT command_text::jsonb, result_text::jsonb FROM ufa.commands WHERE client_id = %s ORDER BY seq DESC LIMIT 1", self.company)
+            self.assertEqual((command["action"], command["target"]), ("finish.promote", {"kind": "experiment", "id": test["id"]}))
+            return command["approval_refs"], result["failure_code"]
+
+        yes = {"kind": "traffic_routing", "plan": "End the split and keep version B."}
+        self.page_yes(run_id, "apr_start", action="split.start", object=test, **yes)
+        self.page_yes(run_id, "apr_other", action="split.finish", object={**test, "id": "experiment-other"}, **yes)
+        self.page_yes(run_id, "apr_older", action="split.finish", object={**test, "revision": 2}, **yes)
+        self.assertEqual(agent_sends(), ([], "not_authorized"), "a yes to another step, test or revision is none to this")
+        self.page_yes(run_id, "apr_finish", action="split.finish", object=test, **yes)
+        refs, code = agent_sends()
+        self.assertEqual(refs, ["apr_finish"])
+        self.assertNotIn(code, ("not_authorized", "invalid_input"), "it is past the owner's yes: only the decision is not there")
+        # The owner got the clicks that end the split, made them, and the same yes carries the word that it is done.
+        self.sql("UPDATE ufa.commands SET result_state = 'waiting_on_owner' WHERE client_id = %s AND command_text::jsonb -> 'approval_refs' @> '[\"apr_finish\"]'", self.company)
+        self.assertEqual(agent_sends(operator_confirmed=True)[0], ["apr_finish"])
+
+    def test_a_yes_to_one_page_is_none_to_the_pages_of_every_group(self):
+        from ufa.campaign.personas.module import _bounded_id
+        from ufa.core.contracts import records
+        try:
+            from ufa.campaign.commands.ideas import page_count  # noqa: F401
+        except ImportError:
+            self.skipTest("the pinned engine does not count the pages yet")
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.store.put("audience_set", records.new(
+            "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="audience_set",
+            record_id=_bounded_id(run_id, "audiences", prefix="set"), revision=1, body={"status": "confirmed", "audiences": [{"tag": tag} for tag in ("solo", "teams", "makers")]}))
+        words = "This builds 7 pages: one main page, and for each of the 3 groups of people a page in two versions, A and B."
+        one = "Build one sales page, version A."
+
+        def agent(turn, *sends):
+            StandInModel.script[:] = [*sends, "Done."]
+            return self.turn(turn)[1], json.dumps(StandInModel.asked[-1]["messages"][-1])
+
+        self.page_yes(run_id, "apr_one", plan=one)
+        told = agent("turn-plan", ("pages__plan", {"promise_id": "promise-1"}))[1]
+        self.assertIn("there is no unused yes from the owner to this page plan for pages.plan", told)
+        plan = self.page_plan(run_id, action="pages.plan", plan=one)
+        told = agent("turn-ask", ("approval__ask", {"request": plan}))[1]
+        self.assertIn("The owner cannot see how many pages this builds. One page the owner asked for is page.build.", told)
+        self.assertIn(words, told)
+        self.assertEqual(self.sql("SELECT approval_id FROM public.approvals WHERE company_id = %s", self.company), [("apr_one",)], "no card is shown")
+        self.page_yes(run_id, "apr_vague", action="pages.plan", plan=one)  # a yes from before the number was shown
+        told = agent("turn-vague", ("pages__plan", {"promise_id": "promise-1"}))[1]
+        self.assertIn("The owner's yes was not to these pages.", told)
+        self.assertEqual(self.heavy_jobs(), [])
+
+        self.page_yes(run_id, "apr_all", action="pages.plan", plan=f"A page for everybody. {words}")
+        told = agent("turn-all", ("pages__plan", {"promise_id": "promise-1"}))[1]
+        self.assertNotIn("The owner's yes was not", told)  # the yes holds; this campaign has no playbook, so the plan stops at its own next step
+        self.assertNotIn("there is no unused yes", told)
+        self.assertIn("refused", told)
+
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables
         run_id = self.start()
         self.offer_answered(run_id)
-        inputs = tables.actions()["page.build"]["example"]["inputs"]
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
         self.page_yes("run-other", "apr_run", object={"kind": "campaign", "id": "run-other"})
         self.page_yes(run_id, "apr_page", object={"kind": "page", "id": f"{run_id}:other:A"})
         self.page_yes(run_id, "apr_action", action="page.publish")
@@ -819,7 +1275,8 @@ class Engine(unittest.TestCase):
             return bridge.run_command("records.write", inputs, origin={"door": "app", "ref": "studio:chat-1"})
         refused = send()
         self.assertEqual((refused["state"], refused["failure_code"]), ("refused", "not_authorized"), refused)
-        self.assertEqual(send(), refused)  # no yes yet: the kept answer, not a second try
+        again = send()  # no yes yet: nothing is done, and the answer is the same
+        self.assertEqual({**again, **{key: refused[key] for key in ("command_id", "request_key", "observed_at")}}, refused)
         self.page_yes(run_id, "apr_records", kind="automation_write", action="records.write", object=target_of("records.write", run_id, inputs))
         self.assertNotEqual(send()["failure_code"], "not_authorized")
 
@@ -1022,7 +1479,9 @@ class Engine(unittest.TestCase):
                       "address": self.model_address, "key_name": "MODEL_KEY", "model": "stand-in-model"}
         StandInModel.script[:] = [("check_connection", {"status": "ok"})]
         ask = {"op": "test_model", "company_id": self.company, "connection": connection, "secret": "stand-in"}
-        self.assertTrue(post(self.address, ask)[1]["passed"])
+        proof = post(self.address, ask)[1]
+        self.assertTrue(proof["passed"])
+        self.assertIn("not proven for pages yet", proof["reason"])
         StandInModel.script[:] = ["I would rather not."]
         self.assertFalse(post(self.address, ask)[1]["passed"])
 

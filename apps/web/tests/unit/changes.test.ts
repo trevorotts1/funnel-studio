@@ -669,7 +669,7 @@ test('F79-A1 the count and list equal the stored changes since the last accept o
     'change_page_b_1',
   ]);
   assert.deepEqual(overview.parts.map((part) => [part.id, part.heading]), [
-    ['drafts', 'Drafts, nothing live'],
+    ['drafts', 'Drafts, not published'],
     ['goes_live', 'Needs your yes, goes live'],
   ]);
   const drafts = overview.parts[0];
@@ -681,7 +681,7 @@ test('F79-A1 the count and list equal the stored changes since the last accept o
       ['quiz', 'quiz_demo_1', ['change_quiz_1']],
       ['picture', 'media_pic_1', ['change_pic_1']],
     ],
-    'grouped by item within Drafts, nothing live',
+    'grouped by item within Drafts, not published',
   );
   assert.deepEqual(
     live.groups.map((group) => [group.item_kind, group.item_id, group.lines.map((line) => line.change_id)]),
@@ -898,7 +898,7 @@ test('F79-A2 the confirmation sheet shows every go-live item with its approval o
   assert.ok(html.includes(plan.request.audience));
   assert.ok(html.includes('Accept and go live'), 'one press on the sheet');
   assert.ok(html.includes('Nothing below goes live until you say yes here.'));
-  assert.ok(html.includes('Drafts, nothing live'));
+  assert.ok(html.includes('Drafts, not published'));
   assert.ok(html.includes('Needs your yes, goes live'));
 
   const wordsAgain = approvalWords(approvalSchema.parse(pub));
@@ -1217,7 +1217,7 @@ test('F79-A3 discard confirmation shows the list again; a failed queue leaves th
   });
   const html = renderBar({ chat_id: CHAT_A, overview, initial_view: 'discard_confirm', initial_open: true });
   assert.ok(html.includes('data-changes-list="true"'), 'Discard shows the list again first');
-  assert.ok(html.includes('Drafts, nothing live'));
+  assert.ok(html.includes('Drafts, not published'));
   assert.ok(html.includes('Needs your yes, goes live'));
   assert.ok(html.includes('data-discard-confirm="true"'));
   assert.ok(html.includes('Discard these 2 changes?'));

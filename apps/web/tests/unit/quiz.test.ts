@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { approvalRequestSchema } from '../../src/lib/contract/cloud';
 import { mapSchema, quizStepsSchema } from '../../src/lib/contract/cards';
 import { appCommandSchema } from '../../src/lib/contract/commands';
+import { DOMAIN_WORDS, FIRST_UNDO } from '../../src/lib/preview';
 import {
   ASK_PUBLISH_LABEL,
   ASK_PUBLISH_COMMAND,
@@ -930,11 +931,11 @@ test('F84-A5: Ask to publish queues one approval.ask with an approval request fo
     kind: 'publish',
     action: 'quiz.publish',
     object: { kind: 'quiz', id: 'quiz_demo_1', revision: 2 },
-    plan: 'Publish the quiz quiz_demo_1 at revision 2.',
+    plan: `Publish the quiz quiz_demo_1 at revision 2. ${DOMAIN_WORDS}`,
     audience: 'Everyone who takes the quiz quiz_demo_1.',
     amount: null,
     expires_at: timeText(NOW_MS + 30 * 60 * 1000),
-    undo: 'The quiz goes back to a draft and nothing is published.',
+    undo: `The version that was live before can be put back. ${FIRST_UNDO}`,
   });
   assert.equal(command.inputs.request.expires_at, '2026-12-23T12:30:00Z');
   assert.ok(command.inputs.request.expires_at !== undefined);

@@ -1608,6 +1608,24 @@ test('a yes that leaves inputs open is work for the agent that asked, and it is 
   assert.equal(told(decidedTurnState(state, approval('changes_requested'))), 'The owner asked for changes to page.build. It is not approved.');
 });
 
+test('after the owner has decided, nothing the agent reads still says to wait for the yes or to ask for it', () => {
+  const { state } = stoppedTurn('turn_words', 'approval_words');
+  Object.assign(state.steps[1].result, {
+    state: 'waiting_on_owner',
+    message: 'I need your yes.',
+    recovery_action: "Show the owner the words in details.plan. After the owner's yes, send the same inputs again with this approval_id.",
+  });
+  for (const status of ['approved', 'changes_requested', 'expired']) {
+    const approval = { approval_id: 'approval_words', status, request: { ...planRequest(), action: 'offer.answer' } } as unknown as ApprovalRecord;
+    const { result } = (decidedTurnState(state, approval) as { steps: Array<{ result: Record<string, unknown> }> }).steps[1];
+    assert.equal(result.state, status === 'approved' ? 'ready' : status);
+    const asked = decidedTurnState(stoppedTurn('turn_words', 'approval_words').state, approval) as typeof state;
+    assert.equal(asked.steps[1].result.state, 'done', 'an ask that is over is not made again');
+    assert.doesNotMatch(JSON.stringify(result), /waiting_on_owner|Show the owner|I need your yes/);
+    assert.equal(/do not ask for this yes again/.test(String(result.recovery_action)), status === 'approved');
+  }
+});
+
 test('FA-3: the first decision queues the approved action once and wakes the turn that asked, with the answer', async () => {
   const world = makeWorld();
   const jobs = createInMemoryJobStore({ companies: [{ company_id: COMPANY_A, app_on: true }] });

@@ -55,6 +55,13 @@ export const CLOUD_BROWSER_LABEL = 'Cloud browser';
 // F104's own plain lines: the same words the jobs wait with.
 export const CAF_NOT_LINKED_HINT = 'Convert & Flow is not linked yet. Link it in Connections.';
 export const CAF_NEEDS_ATTENTION_HINT = 'needs you to sign in again';
+// The plain question before a model connection and its key are deleted.
+export function removeQuestion(connection: { connection_name: string; chosen: boolean }): string {
+  return `Remove ${connection.connection_name}? Its key is deleted from this app and cannot be brought back; you can add it again.${
+    connection.chosen ? ' It is the one in use: the agent and page building wait until you choose another.' : ''
+  }`;
+}
+
 export const UNLINK_WARNING =
   'Unlinking removes the stored Convert & Flow sign-in from this app and stops browser jobs. To end access at Convert & Flow too, change the password there.';
 export const KEY_VAULT_NOTE = 'The key is sent once, stored in Vault, and never shown again.';
@@ -96,11 +103,14 @@ export function toContractTime(value: number | string): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-// A contract UTC time as plain words for the window: 2026-12-22 14:20 UTC.
-export function formatContractTime(value: string | null): string {
+// A contract UTC time in the time zone of the owner's own browser: Dec 22, 2026, 9:20 AM EST.
+export function formatContractTime(value: string | null, timeZone?: string): string {
   if (value === null) return NEVER_LABEL;
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(value);
-  return match ? `${match[1]} ${match[2]} UTC` : value;
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return value;
+  return at.toLocaleString('en-US', {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short', timeZone,
+  });
 }
 
 export function modelKindLabel(kind: ModelConnectionKind): string {
@@ -296,11 +306,13 @@ export type SecretVault = {
 export type ConnectRecordStore = {
   loadModelConnections(companyId: string): Promise<ModelConnectionRecord[]>;
   saveModelConnections(companyId: string, records: ModelConnectionRecord[]): Promise<void>;
+  removeModelConnection(companyId: string, connectionId: string): Promise<void>;
   loadConvertAndFlow(companyId: string): Promise<ConvertAndFlowReport>;
   saveConvertAndFlow(companyId: string, state: ConvertAndFlowReport): Promise<void>;
 };
 
-export type ConnectionTestOutcome = { ok: true } | { ok: false; reason: string };
+// note: what a model that answers is still not proven to do (engine/host/page_models.py).
+export type ConnectionTestOutcome = { ok: true; note?: string | null } | { ok: false; reason: string };
 
 // F99's test question (one tool call) goes behind this port. The key is read
 // through readSecret at test time only, and is never kept by the service.
@@ -348,6 +360,7 @@ export type ConnectService = {
   addModelConnection(companyId: string, input: AddModelConnectionInput): Promise<AddModelConnectionResult>;
   chooseModelConnection(companyId: string, connectionId: string): Promise<ConnectionReport>;
   testModelConnection(companyId: string, connectionId: string): Promise<ModelTestResult>;
+  removeModelConnection(companyId: string, connectionId: string): Promise<ConnectionReport>;
   linkConvertAndFlow(companyId: string, ownerId: string, input?: ConvertAndFlowLinkInput): Promise<ConnectionReport>;
   unlinkConvertAndFlow(companyId: string): Promise<ConnectionReport>;
 };
@@ -505,7 +518,21 @@ export function createConnectService(options: ConnectServiceOptions): ConnectSer
         record.connection_id === id ? { ...record, healthy: true, last_passed_at: passedAt } : record,
       );
       await records.saveModelConnections(companyId, next);
-      return { passed: true, reason: null, report: reportAt(next, caf) };
+      return { passed: true, reason: plainReason(outcome.note, '') || null, report: reportAt(next, caf) };
+    },
+
+    async removeModelConnection(companyId, connectionId) {
+      const id = connectionIdOrRefuse(connectionId);
+      const loaded = await loadRecords(companyId);
+      const target = loaded.find((record) => record.connection_id === id);
+      if (!target) {
+        throw new ConnectRefusal('connection_not_found', 'That connection is not in this company.', 404);
+      }
+      // The key goes first: when the second step fails, no key stays behind and Remove can be pressed again.
+      await vault.remove(companyId, target.key_name);
+      await records.removeModelConnection(companyId, id);
+      const caf = await loadCaf(companyId);
+      return reportAt(loaded.filter((record) => record !== target), caf);
     },
 
     async linkConvertAndFlow(companyId, ownerId, input) {
@@ -712,12 +739,18 @@ export async function testModelConnection(connectionId: string): Promise<ModelTe
   }
   const report = connectionReportSchema.parse(data.report);
   const passed = data.passed === true;
-  const reason = passed
-    ? null
-    : typeof data.reason === 'string' && data.reason.length > 0
-      ? data.reason
-      : FAILED_TEST_FALLBACK;
+  const said = typeof data.reason === 'string' && data.reason.length > 0 ? data.reason : null;
+  const reason = said ?? (passed ? null : FAILED_TEST_FALLBACK);
   return { passed, reason, report };
+}
+
+export async function removeModelConnection(connectionId: string): Promise<ConnectionReport> {
+  const response = await connectRequest('POST', { action: 'remove_model', connection_id: connectionId });
+  const data = await readAnswer(response);
+  if (!response.ok || data?.ok !== true) {
+    throw answerError(response, data, 'The connection could not be removed.');
+  }
+  return connectionReportSchema.parse(data.report);
 }
 
 export async function linkConvertAndFlow(): Promise<ConnectionReport> {

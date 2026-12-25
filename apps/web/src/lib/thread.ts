@@ -32,6 +32,7 @@ import {
   createJob,
   createSupabaseJobStore,
   requestJobStop,
+  resumeWaitingJob,
   toJobState,
   utcSeconds,
   type JobRow,
@@ -1525,8 +1526,34 @@ async function chatJobs(deps: ThreadDeps, companyId: string, chatId: string): Pr
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 }
 
+// The chat's heavy jobs (a page build, a picture, an install), over or not, oldest first.
+async function chatLongJobs(jobs: JobStore, companyId: string, chatId: string): Promise<JobRow[]> {
+  const rows = await jobs.listJobs({ company_id: companyId, kind: 'heavy' });
+  return rows.filter((job) => job.chat_id === chatId);
+}
+
+const notOver = (job: JobRow) => ACTIVE_JOB_STATES.includes(job.state);
+
+export async function stopChatBuilds(jobs: JobStore, companyId: string, chatId: string, now: Date): Promise<JobRow[]> {
+  const builds = (await chatLongJobs(jobs, companyId, chatId)).filter(notOver);
+  await Promise.all(builds.filter((job) => !job.stop_requested).map((job) => requestJobStop(jobs, job.job_id, companyId, now)));
+  return builds;
+}
+
+// What the owner reads of the chat's newest long job: most ends and waits outside the engine leave no other word in the chat.
+function buildNotice(job: JobRow | undefined): string | null {
+  const reason = (job?.reason ?? '').replace(/^needs you /, 'Convert & Flow needs you ');
+  if (job?.state === 'failed') {
+    const computer = job.payload.computer; // lib/sandbox.ts writes the command on it once the work has begun
+    const began = isRecord(computer) && Boolean(computer.command_id);
+    return `${began ? 'The longer job did not finish.' : 'The longer job could not be started, so nothing was done.'} ${reason}`.trim();
+  }
+  if (job?.state === 'waiting' || (job?.state === 'queued' && reason === DAILY_LIMIT_LINE)) return `The longer job is waiting. ${reason}`.trim();
+  return null;
+}
+
 function activeTurnJob(rows: readonly JobRow[]): JobRow | null {
-  const active = rows.filter((job) => ACTIVE_JOB_STATES.includes(job.state));
+  const active = rows.filter(notOver);
   if (active.length === 0) return null;
   return active.find((job) => job.state === 'running' || job.state === 'waiting') ?? active[0];
 }
@@ -1887,20 +1914,23 @@ export async function stopTurn(
   const chat = await requireChat(deps, companyId, id);
   const jobs = await chatJobs(deps, companyId, id);
   const active = activeTurnJob(jobs);
-  if (!active) return { stopped: false, already: false, job: null };
-  const already = active.stop_requested;
   const now = clockOf(deps)();
-  const updated = already ? active : await requestJobStop(deps.jobs, active.job_id, companyId, now);
-  if (!updated) throw new ThreadRefusal('job_not_found', 'That job could not be stopped.', 404);
+  const updated = active && !active.stop_requested ? await requestJobStop(deps.jobs, active.job_id, companyId, now) : active;
+  if (active && !updated) throw new ThreadRefusal('job_not_found', 'That job could not be stopped.', 404);
+  // A build goes on after the turn that asked for it is over, so it is stopped with the turn and without one.
+  const builds = await stopChatBuilds(deps.jobs, companyId, id, now);
+  const first = active ?? builds[0];
+  if (!first) return { stopped: false, already: false, job: null };
+  const already = [...(active ? [active] : []), ...builds].every((job) => job.stop_requested);
   // The engine stops the campaign's own work and stores the one stopped card; pressing Stop twice queues it once.
-  const runId = active.run_id ?? toChatContract(chat, await deps.store.listLinks(id, companyId)).campaign_run_ids[0];
+  const runId = first.run_id ?? toChatContract(chat, await deps.store.listLinks(id, companyId)).campaign_run_ids[0];
   if (runId) {
     await createJob(
       deps.jobs,
       {
         company_id: companyId,
         kind: 'light',
-        request_key: `stop_${active.job_id}`,
+        request_key: `stop_${first.job_id}`,
         chat_id: id,
         run_id: runId,
         payload: {
@@ -1912,7 +1942,20 @@ export async function stopTurn(
       now,
     );
   }
-  return { stopped: true, already, job: { ...toJobState(updated), stop_requested: updated.stop_requested } };
+  return { stopped: true, already, job: updated && { ...toJobState(updated), stop_requested: updated.stop_requested } };
+}
+
+// The model did not answer: the owner's "Try again" puts the same turn back in line now, and it goes on from its kept steps.
+export async function tryTurnAgain(deps: ThreadDeps, ctx: ThreadContext, chatId: string): Promise<{ queued: boolean }> {
+  requireWriter(ctx);
+  const companyId = requireId(ctx.companyId, 'company_id');
+  requireId(ctx.userId, 'user_id');
+  const id = requireId(chatId, 'chat_id');
+  await requireChat(deps, companyId, id);
+  const active = activeTurnJob(await chatJobs(deps, companyId, id));
+  if (active?.waiting_on !== 'model') return { queued: false };
+  const job = await resumeWaitingJob(deps.jobs, active.job_id, companyId, clockOf(deps)());
+  return { queued: job?.state === 'queued' };
 }
 
 // ---------------------------------------------------------------------------
@@ -2019,6 +2062,8 @@ export async function loadThreadView(
   const turns = (await deps.store.listTurns(id, companyId)).map(toTurnContract);
   const jobs = await chatJobs(deps, companyId, id);
   const active = activeTurnJob(jobs);
+  const longJobs = await chatLongJobs(deps.jobs, companyId, id);
+  const builds = longJobs.filter(notOver);
   const latest = jobs.length > 0 ? jobs[jobs.length - 1] : null;
   const queued = (await deps.store.listQueued(id, companyId))
     .filter((row) => row.consumed_at === null)
@@ -2078,12 +2123,14 @@ export async function loadThreadView(
     jobs: jobs.map(toJobState),
     active_job: active ? toJobState(active) : null,
     active_job_stop_requested: active ? active.stop_requested : false,
+    build: builds.length === 0 ? null : builds.every((job) => job.stop_requested) ? 'stopping' : 'working',
     marks,
     events,
     chats,
     working_mode: workingMode,
     working: Boolean(active),
     notice,
+    build_notice: buildNotice(longJobs.at(-1)),
     question_id: questionId,
     now_ms: nowMs,
   };

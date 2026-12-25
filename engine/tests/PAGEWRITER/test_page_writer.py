@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -136,6 +137,14 @@ class PageWriter(unittest.TestCase):
     def reviews(self):
         return [messages for messages in self.asked if messages[0]["content"].startswith("You are the independent reviewer")]
 
+    def test_the_played_model_reads_a_sight_word_of_any_length(self):
+        scripts, shown = next(self.pack.glob("71-*/scripts")), Path(self.kept.name) / "sight-test.png"
+        for word in ("TMZAPX", "TMZAPXH"):  # six letters in the first engines, seven since
+            with self.subTest(word=word):
+                subprocess.run([sys.executable, "-c", "import sys, visual_check; visual_check.draw_word(*sys.argv[1:])", word, str(shown)],
+                               cwd=scripts, check=True)
+                self.assertEqual(page_author.letters_of(shown.read_bytes(), self.pack), word)
+
     def test_the_words_are_written_reviewed_apart_and_kept(self):
         self.answers()
         said, wanted = self.build()
@@ -144,7 +153,7 @@ class PageWriter(unittest.TestCase):
         self.assertEqual(len(self.reviews()), 1, "Skill 71 has the words reviewed; the fonts have a check only")
         state = json.loads((self.folder / "private/state.json").read_text())
         self.assertEqual(sorted(state["closed_stages"] if "closed_stages" in state else state["stages"]), ["copy", "font-action-plan"], state)
-        self.assertIn("Bake a good loaf at home every week", (self.folder / "responsive-html/index.html").read_text())
+        self.assertIn("Bake a good loaf at home every week", (self.folder / "responsive-html/index.html").read_text().replace("\xa0", " "))  # the last two words hold together
         self.assertNotIn("CLIENT_MUST_SUPPLY", (self.folder / "responsive-html/index.html").read_text())
         brand = json.loads(next((self.folder / "brand").glob("*.json")).read_text())
         self.assertEqual(brand["logo_only_colors"], {"black": "#3B2A1E", "white": "#FFFFFF"}, "the logo's colors are the client's answer")
@@ -159,6 +168,17 @@ class PageWriter(unittest.TestCase):
         self.answers(offer_name="Evening Bread Class", audience="Grandparents who bake with children")
         self.assertEqual(self.build()[1], FILES, "other answers are another page")
 
+    def test_nine_pictures_get_a_layout_that_shows_nine(self):
+        if "pictures_short" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned engine chooses the layout without counting the pictures yet")
+        nine = "\n".join(page_author.ANSWERS["page_pictures"].splitlines()[:9])
+        # These readers get the Bold Stage direction, whose usual layout, Spotlight, shows ten.
+        self.answers(audience="Ambitious speakers and performers who sell on stage at a conference, a summit or a workshop", page_pictures=nine)
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        record = json.loads((self.folder / "responsive-html/design-record.json").read_text())
+        self.assertEqual((record["direction"], record["layout"]), ("bold-stage", "cover-story"), "Skill 71's own builder takes the layout with room")
+
     def test_a_page_is_asked_about_before_it_is_written(self):
         self.offer({})
         answer = self.adapter.handle(self.command)
@@ -166,7 +186,7 @@ class PageWriter(unittest.TestCase):
         self.assertEqual((answer["state"], asked), ("refused", list(page_author.ANSWERS)))
         self.answers(checkout_price="$197")
         self.assertIn("They must be the same", self.build()[0])
-        self.answers(page_pictures="https://www.example.com/somebody.png A picture")
+        self.answers(page_pictures="\n".join(f"https://www.example.com/somebody{n}.png A picture" for n in range(10)))
         self.assertIn("not in your own Convert & Flow media library", self.build()[0])
         self.answers()
         with mock.patch.dict(os.environ, {"UFA_LOOK_CONNECTION": ""}):
@@ -192,7 +212,7 @@ class PageWriter(unittest.TestCase):
                 return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
             if len(self.reviews()) == 1 and messages in self.reviews():
                 note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}}, "verdict": "pass", "defects": ""})
+                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
 
         self.play = play
         said, _ = self.build()
@@ -202,6 +222,113 @@ class PageWriter(unittest.TestCase):
         self.assertIn("Section 1", repairs[0])
         self.assertIn("promise scored 6", repairs[1])
         self.assertEqual(len(self.reviews()), 2)
+
+    def test_words_refused_by_the_review_are_written_and_reviewed_anew_when_the_owner_tries_again(self):
+        from ufa.adapters.skill71 import adapter
+        if not hasattr(adapter, "REVIEW_FAILED"):
+            self.skipTest("the pinned engine keeps the old review yet")
+        self.answers()
+        note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
+
+        def play(messages):
+            if messages in self.reviews():
+                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("the writing of the page refused"), said)
+        self.assertEqual(len(self.reviews()), 2, "one return, as before")
+        self.play = lambda messages: None
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertEqual(len(self.reviews()), 1, "the new words have a review of their own")
+        self.assertIn("promise scored 6", self.wanted_with("What is wrong with the files now")[0])
+
+    def test_a_building_note_and_a_broken_scrap_go_back_to_the_writer_and_the_reviewer_reads_every_short_text(self):
+        """Both lines stood under the buttons of real pages, past the review and past the look."""
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not refuse these lines yet")
+        self.answers()
+        right = page_author.WORDS["1"], page_author.WORDS["2"]
+        self.enterContext(mock.patch.dict(page_author.WORDS, {"1": (*right[0][:3], "No form; opens the checkout page."),
+                                                              "2": (*right[1][:3], "Missed it; recording yours.")}))
+
+        def play(messages):
+            if "What is wrong with the files now" in messages[-1]["content"]:
+                page_author.WORDS["1"], page_author.WORDS["2"] = right
+                return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        repairs = self.wanted_with("What is wrong with the files now")
+        self.assertEqual(len(repairs), 1, "one return, and both lines are named in it")
+        for words in ("'No form; opens the checkout page.' says how the page is built or works", "'Missed it; recording yours.' is two scraps"):
+            self.assertIn(words, repairs[0])
+        self.assertEqual(len(self.reviews()), 1)
+        read = self.reviews()[0][-1]["content"]
+        for words in ("- section 1, line under the button: One evening. One price.", "- section 6, headline: Who this class is for", "criterion named finished_words"):
+            self.assertIn(words, read)
+
+    def test_a_review_that_did_not_score_the_short_texts_is_asked_for_again(self):
+        """Without it nobody sees that the lines under the buttons were not judged."""
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not ask for this criterion yet")
+        self.answers()
+
+        def play(messages):
+            if messages in self.reviews() and len(self.reviews()) == 1:
+                note = "Read against the brief: the promise, the reader and the limits hold in the words on disk."
+                return json.dumps({"criteria": {"clarity": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, wanted = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertEqual((wanted, len(self.reviews())), (FILES, 2), "the reviewer is asked once more, the writer is not")
+        self.assertIn("One of its criteria is named finished_words.", self.reviews()[0][-1]["content"])
+
+    def test_a_review_with_a_longer_name_for_the_short_texts_did_score_them(self):
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not ask for this criterion yet")
+        self.answers()
+
+        def play(messages):
+            if messages in self.reviews():
+                note = "Every line under a button and every headline is a finished sentence for a visitor."
+                return json.dumps({"criteria": {"Finished Words (the short texts)": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertEqual(len(self.reviews()), 1, "the review counts, so it is not asked for again")
+
+    def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
+        """The copy check asked a real writer for a button to a form, the page's builder refused that one, and the build ended."""
+        if "def settle" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not set the intake's own fields again yet")
+        self.answers()
+        self.build()
+        place = self.folder / "copy/copy-manifest.json"
+        before = json.loads(place.read_text(encoding="utf-8"))
+        link, asked = before["cta_destination"], []
+
+        def play(messages):
+            if "What is wrong with the files now" in messages[-1]["content"]:
+                asked.append(messages[-1]["content"])
+                drafted = {**json.loads(place.read_text(encoding="utf-8")), "cta_destination": "#sign-up", "offer_name": "Another Class"}
+                drafted["ctas"] = [{**one, "handoff_type": "form_pop"} for one in drafted["ctas"]]
+                public = (self.folder / FILES[1]).read_text(encoding="utf-8").replace(f"]({link})", "](#sign-up)")
+                return json.dumps({"files": {FILES[1]: public, FILES[2]: json.dumps(drafted)}})
+
+        self.play = play
+        self.adapter._send_back(self.company, self.run_id, "The finished page was looked at and sent back.\n- The same photo stands twice.")
+        self.adapter._write_words(self.host.skill_folder(71), self.company, self.run_id, self.folder)
+        self.assertEqual(len(asked), 1, "one rewrite, for what the look named")
+        self.assertIn("The same photo stands twice.", asked[0])
+        after = json.loads(place.read_text(encoding="utf-8"))
+        for name in ("cta_destination", "offer_name", "ctas"):
+            self.assertEqual(after[name], before[name])
+        self.assertNotIn("#sign-up", (self.folder / FILES[1]).read_text(encoding="utf-8"))
 
     def test_a_logo_without_a_colour_stops_the_page_with_the_question(self):
         self.answers(logo_colors="the usual ones")
@@ -259,7 +386,7 @@ class PageWriter(unittest.TestCase):
         for _ in range(2):  # the second time nothing is asked
             self.adapter._version_b_words(folder, self.command, self.folder, words, approved)
             self.assertEqual((self.wanted(), len(self.reviews())), ([[words]], 1))
-        self.assertIn("The smell of your own bread tonight", (self.folder / approved).read_text())
+        self.assertIn("The smell of your own bread tonight", (self.folder / approved).read_text().replace("\xa0", " "))
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ ANSWERS = {
     "offer_description": "A two hour evening class where busy people learn to bake their own bread.",
     "audience": "Busy parents near the bakery who want calm evenings",
     "offer_transformation": "They bake a good loaf at home every week without stress",
-    "pains": "No time; Bread that fails; Shop bread full of additives", "deliverables": "One live class; A starter jar; A recipe card",
+    "pains": "No time; Bread that fails; Shop bread full of additives", "deliverables": "One live class; A starter jar; A recipe card; A printed baking plan; A class recording",
     "funnel_shape": "One offer", "logo_colors": "#3B2A1E and #FFFFFF", "design_style": "A", "price": "$97", "checkout_url": "https://pay.example.com/bread",
     "checkout_price": "$97", "page_pictures": "\n".join(
         f"https://storage.googleapis.com/msgsndr/{{location}}/media/bread{n}.png Bread on the table, picture {n}" for n in range(1, 13))}
@@ -90,7 +90,7 @@ def manuscript(brief):
             headline, body, button, under = WORDS[number]
             out += [headline, body] + ([f"**[CTA BUTTON: {button}]**", f"[CTA MICROCOPY: {under}]"] if button else [])
         elif number == "6":
-            out.append("\n".join(f"- {one}" for one in PERSONAS))
+            out += ["Who this class is for", "\n".join(f"- {one}" for one in PERSONAS)]
         elif number == "7":
             out += ["What you get", "\n".join(f"- {one}: {what}" for one, what in INCLUDED)]
         elif number == "11":
@@ -111,7 +111,7 @@ def public(brief):
             headline, body, button, under = WORDS[number]
             out += [headline, body] + ([f"[{button}]({link})", under] if button else [])
         elif number == "6":
-            out += PERSONAS
+            out += ["Who this class is for", *PERSONAS]
         elif number == "7":
             out += ["What you get", *(text for one in INCLUDED for text in one)]
         elif number == "11":
@@ -133,7 +133,7 @@ def manifest(brief):
                         for number, one in made["pictures"].items()}
     items = {"6": [{"text": one} for one in PERSONAS], "7": [{"title": one, "text": what} for one, what in INCLUDED],
              "11": [{"number": f"{n}.", "text": one} for n, one in enumerate(STEPS, 1)]}
-    heads = {"7": "What you get", "11": "How it works"}
+    heads = {"6": "Who this class is for", "7": "What you get", "11": "How it works"}
     for row in json.loads(section(brief, "The layout").split("\n\n", 1)[1]):
         number, words = row["section"], {}
         if number == "12":
@@ -221,7 +221,8 @@ def letters_of(shown, pack):
                        for n in range((grey.width - 48 + 16) // 64))
     # Skill 71's: 5 by 7 squares of 18 pixels
     glyphs = json.loads(next(pack.glob("71-*/assets/visual-standards/sight-test/letters.json")).read_text())
-    rows = [["".join(dark((2 + 6 * n + x) * 18 + 9, (2 + y) * 18 + 9) for x in range(5)) for y in range(7)] for n in range(6)]
+    rows = [["".join(dark((2 + 6 * n + x) * 18 + 9, (2 + y) * 18 + 9) for x in range(5)) for y in range(7)]
+            for n in range((grey.width // 18 - 3) // 6)]
     return "".join(next(letter for letter, shape in glyphs.items() if shape == row) for row in rows)
 
 
@@ -247,7 +248,7 @@ def answer(messages, pack):
     system, asked = str(messages[0]["content"]), str(content)
     if system.startswith("You are the independent reviewer for Skill 71."):
         note = "Read against the brief: the promise, the reader and the limits hold in the words on disk."
-        return json.dumps({"criteria": {name: {"score": 9, "note": note} for name in ("clarity", "truth to the owner's answers", "voice")},
+        return json.dumps({"criteria": {name: {"score": 9, "note": note} for name in ("clarity", "truth to the owner's answers", "voice", "finished_words")},
                            "verdict": "pass", "defects": ""})
     if not system.startswith("You are the page worker for Skill 71."):
         return None
