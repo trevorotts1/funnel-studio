@@ -16,7 +16,6 @@ import importlib
 import io
 import json
 import os
-import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -58,6 +57,8 @@ def stopped() -> Optional[str]:
     """None when the look may start, else the line it stops with."""
     models, _, _ = _connected()
     proof = models.sight_test("sandbox")
+    if proof["answer"] is not None and not proof["passed"]:  # one misread word does not end a build; a second one does
+        proof = models.sight_test("sandbox")
     try:
         models.look_check_gate("sandbox")
     except LookCheckStopped as why:
@@ -150,12 +151,10 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
                         scores[line]["note"] = again[line]
             low = [f"{line}: {scores[line]['note']}" for line in packet["lines_to_score"]
                    if scores[line]["score"] < standard["pass_rule"]["each"]]
-            average = statistics.fmean(scores[line]["score"] for line in packet["lines_to_score"])
+            # No word on the average here: a later round scores some lines only, and Skill 71 averages the whole page.
             defects = low + automatic_defects(automatic, said.get("automatic_notes"))
         except (KeyError, TypeError):
             raise ItemFailed("the model did not score every line of the look") from None
-        if average < standard["pass_rule"]["average"]:
-            defects.append(f"the average is {average:.2f}")
         skill71("write_review.py", str(run_dir), stage, f"visual-check-{number}",
                 "--artifact", (folder / "packet.json").relative_to(run_dir).as_posix(),
                 "--author-session", packet["builder_session"], "--scores", json.dumps(scores),

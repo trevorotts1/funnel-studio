@@ -74,6 +74,14 @@ class Look(unittest.TestCase):
         self.assertTrue(answer["output"].startswith(NO_SIGHT), answer)
         self.assertEqual(list(self.look.iterdir()), [])
 
+    def test_one_misread_word_does_not_end_the_look_before_it_starts_and_a_second_one_does(self):
+        said = []
+        self.model.see = lambda content: said.append(1) or ("METAL" if len(said) == self.right else "METL")
+        with mock.patch.object(sight, "make_code_word", return_value="METAL"):
+            for self.right, tries, ends in ((1, 1, False), (2, 2, False), (3, 2, True)):
+                said.clear()
+                self.assertEqual((bool(look.stopped()), len(said)), (ends, tries))
+
     def test_the_look_has_the_writers_room_and_time_and_less_where_a_model_allows_less(self):
         rooms, post = [], wire._post_json
 
@@ -111,7 +119,7 @@ class Look(unittest.TestCase):
             pack.extractall(self.root / "pack", filter="data")
         skill = next((self.root / "pack").rglob("visual_check.py")).parents[1]
         letters = json.loads((skill / "assets/visual-standards/sight-test/letters.json").read_text(encoding="utf-8"))
-        shown, sizes = [], []
+        shown, sizes, words, self.misread = [], [], [], ()
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -120,19 +128,20 @@ class Look(unittest.TestCase):
             if len(pictures) == 1:  # Skill 71's own sight test, drawn in 18 pixel squares
                 grey = Image.open(io.BytesIO(base64.b64decode(pictures[0]))).convert("L")
                 rows = [["".join("1" if grey.getpixel(((2 + 6 * i + x) * 18 + 9, (2 + y) * 18 + 9)) < 128 else "0" for x in range(5))
-                         for y in range(7)] for i in range(6)]
-                return "".join(next(letter for letter, shape in letters.items() if shape == row) for row in rows)
+                         for y in range(7)] for i in range((grey.width // 18 - 3) // 6)]
+                words.append("".join(next(letter for letter, shape in letters.items() if shape == row) for row in rows))
+                return "QQQQQQQ" if len(words) in self.misread else words[-1]
             if content[-1].get("text", "").startswith("You gave these scores: "):
                 return json.dumps({line: NOTE for line in json.loads(content[-1]["text"].split("\n\n")[1].split("refused: ", 1)[1])})
             shown.append(len(pictures))
             roles = [part["text"][8:-1] for part in content if part["type"] == "text" and part["text"].startswith("Picture ")]
             sizes.append({role: Image.open(io.BytesIO(base64.b64decode(one))).size for role, one in zip(roles, pictures, strict=True)})
             brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
-            scores = {line: {"score": 9, "note": NOTE} for line in brief["lines_to_score"]}
+            scores = {line: {"score": self.score, "note": NOTE} for line in brief["lines_to_score"]}
             scores[brief["lines_to_score"][0]]["note"] = "The heading and the button line up and every word is easy to read."  # it names no place
             return json.dumps({"scores": scores, "automatic_failures": []})
 
-        self.model.see = see
+        self.model.see, self.score = see, 9
         self.enterContext(mock.patch.object(sight, "make_code_word", return_value="METAL"))
         host = self.host(skill.parent)
         for width in (390, 1440):
@@ -159,6 +168,25 @@ class Look(unittest.TestCase):
         for size in sizes:
             self.assertEqual((size["form-390"], size["form-1440"]), ((390, 844), (1440, 900)), "the open form's own screen, not the whole page")
             self.assertEqual(size["full-390"], (300, 2000), "the whole page as before")
+
+        # One misread word brings a second reviewer with a new word, once; a second one ends the look with no score.
+        if "def new_word" in Path(script).read_text(encoding="utf-8"):  # Skill 71 1.3.51
+            for wrong, ended in (((1,), (0, "passed")), ((1, 2), (1, "no_sight"))):
+                words.clear()
+                self.misread = wrong
+                looked = host.run_child([sys.executable, str(skill / "scripts/visual_repair.py"), str(self.look), "--look-only",
+                                         "--builder-session", "the-builder", *named])
+                self.assertEqual((looked["exit_code"], json.loads(result.read_text(encoding="utf-8"))["status"]), ended, looked)
+                self.assertEqual((len(words), len(set(words))), (2, 2))
+            self.misread = ()
+
+        # The average is Skill 71's to judge, over the whole page: the reviewer refuses no page for it, and Skill 71 still does.
+        self.score = 8
+        host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+        host.start_skill71_worker("company-a", "run-a", "reviewer", f"Score the page.\nlook_dir={self.look}")
+        refused = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual((refused["status"], refused["reasons"]),
+                         ("failed", [f"look {number}: the average is 8, needs 8.5" for number in (1, 2)]))
 
 
 if __name__ == "__main__":

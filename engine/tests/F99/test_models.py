@@ -791,7 +791,8 @@ class TestSightAndLookGate(unittest.TestCase):
         self.assertEqual(struct.unpack(">II", png[16:24]), (594, 198))
         self.assertTrue(sight.code_word_matches("  metal. ", "METAL"))
         self.assertFalse(sight.code_word_matches("The word is METAL", "METAL"))
-        self.assertEqual(len(sight.make_code_word()), 6)
+        words = [sight.make_code_word() for _ in range(3000)]
+        self.assertEqual([w for w in words if len(w) != 7 or any(a == b for a, b in zip(w, w[1:]))], [], "no letter twice in a row")
         self.assertFalse(set(sight.CODE_ALPHABET) & set("BCDGIJNOQSUVW0123456789"), "no letter that is read as another")
 
 
