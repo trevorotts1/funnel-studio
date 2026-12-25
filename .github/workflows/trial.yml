@@ -1,0 +1,110 @@
+name: Trial, never merged
+on:
+  push:
+    branches: [OPUS-THREE-FAULTS-RUN]
+permissions:
+  contents: read
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: pinned, code: new}
+          - {engine: new, code: new}
+          - {engine: new, code: red}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      UFA_ENVIRONMENT: checks
+      CI: 'true'
+      UFA_CLOUD_TEST_DSN: postgresql://worker@127.0.0.1:55432/ufa_pin_test
+      UFA_CLOUD_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:55432/ufa_pin_test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install engine requirements
+        run: python3 -m pip install --disable-pip-version-check -r engine/requirements.txt
+
+      - name: Install Python test tools
+        run: python3 -m pip install --disable-pip-version-check pytest pyyaml pillow==11.3.0
+
+      - name: Start a throwaway PostgreSQL
+        run: |
+          set -euo pipefail
+          if ! ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
+          PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)"
+          echo "PG_BIN=$PG_BIN" >> "$GITHUB_ENV"
+          echo "PG_PORT=55432" >> "$GITHUB_ENV"
+          "$PG_BIN/initdb" -D "$RUNNER_TEMP/pgdata" -U postgres --auth=trust --no-locale -E UTF8
+          # a page job's login proves its password and its end time (0015), so it alone is asked for one
+          sed -i '1i host all /^ufa_job_ 127.0.0.1/32 scram-sha-256' "$RUNNER_TEMP/pgdata/pg_hba.conf"
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -o "-p 55432 -k $RUNNER_TEMP -c listen_addresses=127.0.0.1" -l "$RUNNER_TEMP/postgres.log" start
+          "$PG_BIN/createdb" -h 127.0.0.1 -p 55432 -U postgres ufa_pin_test
+          "$PG_BIN/psql" -h 127.0.0.1 -p 55432 -U postgres -d ufa_pin_test -c "select version();"
+
+      - name: Apply the migrations (0011 makes the engine schema)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in supabase/migrations/*.sql; do
+            echo "Applying $f"
+            "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d ufa_pin_test -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: The engine of this trial
+        if: matrix.engine == 'new'
+        run: |
+          python3 - <<'P'
+          import json
+          json.dump({"version": "1.0.9", "commit": "32032ae97a54ef9efa65b36514828e3b2af07df8", "sha256": "0" * 64}, open("engine/pin.json", "w"))
+          P
+      - name: Build the pinned pack from the pinned onboarding commit
+        env:
+          PACK_TOKEN: ${{ secrets.UFA_PACK_TOKEN }} # empty while the onboarding repository is public
+        run: |
+          set -euo pipefail
+          PIN_VERSION="$(python3 -I -c 'import json; print(json.load(open("engine/pin.json"))["version"])')"
+          PIN_COMMIT="$(python3 -I -c 'import json; print(json.load(open("engine/pin.json"))["commit"])')"
+          if [ -n "$PACK_TOKEN" ]; then
+            curl -fsSL -H "Authorization: Bearer $PACK_TOKEN" "https://api.github.com/repos/trevorotts1/openclaw-onboarding/tarball/${PIN_COMMIT}" -o "$RUNNER_TEMP/onboarding-src.tar.gz"
+          else
+            curl -fsSL "https://github.com/trevorotts1/openclaw-onboarding/archive/${PIN_COMMIT}.tar.gz" -o "$RUNNER_TEMP/onboarding-src.tar.gz"
+          fi
+          mkdir -p "$RUNNER_TEMP/onboarding-src"
+          tar -xzf "$RUNNER_TEMP/onboarding-src.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/onboarding-src"
+          python3 -I "$RUNNER_TEMP/onboarding-src/86-ultimate-funnel-ai/scripts/build_pack.py" \
+            --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
+          test -f "$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz"
+          echo "UFA_PACK_ARCHIVE=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Seal the trial's own pin
+        if: matrix.engine == 'new'
+        run: |
+          python3 - <<'P'
+          import hashlib, json, os
+          pin = json.load(open("engine/pin.json")); pin["sha256"] = hashlib.sha256(open(os.environ["UFA_PACK_ARCHIVE"], "rb").read()).hexdigest()
+          json.dump(pin, open("engine/pin.json", "w"))
+          P
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - if: matrix.code == 'new'
+        shell: bash {0}
+        run: |
+          bad=0
+          for d in engine/tests/*/; do echo "=== $d"; python3 -m pytest -q --tb=short "$d" > /tmp/l 2>&1; r=$?
+            [ $r = 0 ] || [ $r = 5 ] || { bad=1; grep -E "^(FAILED|ERROR|SUBFAIL|E  )" /tmp/l | cut -c1-300 | head -40; }; tail -1 /tmp/l; done
+          exit $bad
+      - if: matrix.code == 'red'
+        shell: bash {0}
+        run: |
+          git checkout beab200c6ea74e834eee2554f8360640aed02ec6 -- engine/host
+          python3 -m pytest -q --tb=short engine/tests/JOIN engine/tests/F102 -k "in_place_of_the_build or note_among or checked_as_asked" 2>&1 | grep -E "^(FAILED|E  )|passed|failed" | cut -c1-300
