@@ -397,6 +397,17 @@ class OwnPages(unittest.TestCase):
                                 "https://www.example.com:8443/class"):
                     self.assertEqual((part._read(address)["ok"], self.connected), (False, []), address)
 
+    def test_the_installer_reads_a_forms_own_public_page_and_nothing_else_there(self):
+        host = "api.leadconnectorhq.com"
+        self.names[host] = [[PUBLIC]]
+        Site.pages[host, "/widget/form/form-1"] = (200, HTML, b'"locationId":"location-a"')
+        read = self.engine.finish._read
+        found, gone = read(f"https://{host}/widget/form/form-1"), read(f"https://{host}/widget/form/form-2")
+        self.assertEqual((found["ok"], found["body"], gone["ok"], gone["status"]), (True, '"locationId":"location-a"', False, 404))
+        self.connected.clear()
+        for path in ("/", "/widget/form/", "/widget/form/form-1/x", "/widget/form/form-1?x=1", "/widget/survey/form-1", "/forms/submit"):
+            self.assertEqual((read(f"https://{host}{path}")["ok"], self.connected), (False, []), path)
+
     def stored_page(self, revision=1):
         from ufa.core.contracts import records, tables
         run_id = self.bridge.run_id
