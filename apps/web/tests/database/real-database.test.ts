@@ -365,6 +365,11 @@ test('jobs: claim, heartbeat, finish, daily use and clearing', async () => {
   const [one, two] = [await job(who, 'heavy'), await job(who, 'heavy')];
   assert.equal((await claim(who, one.job_id))?.state, 'running');
   assert.equal(await claim(who, two.job_id), null, 'one heavy job at a time');
+  const guard = { company_id: who.companyId, state: 'running' as const, attempts: 1 };
+  assert.ok(await store.transition(one.job_id, guard, { state: 'waiting', waiting_on: 'owner', updated_at: iso() }));
+  assert.equal((await claim(who, two.job_id))?.state, 'running', 'one that waits holds no place');
+  assert.ok(await store.transition(two.job_id, guard, { state: 'queued', attempts: 0, updated_at: iso() }));
+  assert.ok(await store.transition(one.job_id, { company_id: who.companyId, state: 'waiting', attempts: 1 }, { state: 'running', waiting_on: null, updated_at: iso() }));
   assert.ok(await store.heartbeat(one.job_id, who.companyId, 1, iso(), iso(Date.now() + 300_000)));
   assert.equal(await store.heartbeat(one.job_id, who.companyId, 9, iso(), iso(Date.now() + 300_000)), null);
   assert.ok(await store.transition(one.job_id, { company_id: who.companyId, state: 'running', attempts: 1 }, { state: 'done', lease_expires_at: null, updated_at: iso() }));
@@ -442,17 +447,20 @@ test('Convert & Flow: a dead sign-in and an unlink hold for a company with sever
       const store = new SupabaseCafLinkStore(server);
       await store.storeValues(who.companyId, VALUES);
       const jobs = [await job(who, 'heavy'), await job(who, 'heavy'), await job(who, 'heavy')];
+      const page = await job(who, 'heavy', { payload: { command: ['python3', '--action', 'page.build', '--inputs-file', 'one.json'] } });
       const held = jobs[1].job_id;
       if (first !== 'queued') await claim(who, held);
       if (first === 'waiting') sql(`update public.jobs set state = 'waiting', waiting_on = 'owner', lease_expires_at = null where id = '${held}'`);
       const record = await store[end](who.companyId, 'Please sign in again.');
       assert.equal(record.state, end === 'unlink' ? 'not_linked' : 'needs_attention', `${end}, first job ${first}`);
       const after = await new SupabaseJobStore({ client: server }).listJobs({ company_id: who.companyId });
-      const waiting = after.filter(({ state }) => state === 'waiting');
-      assert.deepEqual(waiting.map(({ job_id, waiting_on }) => [job_id, waiting_on]),
-        [[first === 'queued' ? jobs[0].job_id : held, first === 'waiting' ? 'owner' : 'sign-in']]);
       const line = end === 'unlink' ? /not linked/ : /sign in again/;
-      assert.ok(after.every(({ state, reason, waiting_on }) => state !== 'running' && (waiting_on === 'owner' || line.test(reason ?? ''))));
+      for (const { job_id, state, waiting_on, reason } of after) {
+        if (job_id === page.job_id && end === 'markNeedsSignIn') assert.equal(state, 'queued', 'a page is written without the sign-in');
+        else if (job_id === held && first === 'waiting') assert.deepEqual([state, waiting_on], ['waiting', 'owner']);
+        else assert.deepEqual([state, waiting_on, line.test(reason ?? '')], ['waiting', 'sign-in', true]);
+      }
+      assert.equal(after.length, 4);
     }
   }
 });

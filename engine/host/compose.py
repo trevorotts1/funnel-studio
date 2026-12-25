@@ -56,6 +56,8 @@ PAGE_KEY = ("The page's short name only, such as solo. Never the full id run-...
             "by themselves.")
 PAGE_ID = "The page's full id with its campaign and version, such as run-...:solo:A. Never the short name alone."
 SIGN_IN_OVER = 77  # the job's exit when the sign-in is dead; lib/sandbox.ts reads it (3 is the engine's own "refused")
+# How Skill 6 (its STOP_AUTH, or its AuthBridgeError in words) and Skill 44 say that the stored sign-in stopped them.
+SIGN_IN_REFUSED = re.compile(r"STOP_AUTH|AuthBridgeError|session-expired|refresh token|Firebase token", re.IGNORECASE)
 
 
 class NeedsSandbox(BaseException):
@@ -85,6 +87,7 @@ class EngineHost(CloudStoreHost):
         super().__init__(dsn=dsn, company_id=company_id, base_host=ToolboxHost(
             SkillPack(pack_root), workspace if workspace is not None else self._folder.name))
         self.sandbox, self.files, self.composed = sandbox, files, False
+        self.sign_in_refused = False  # a skill said in this process that the sign-in stopped it
         self.writes_pages = True  # Skill 71's writing stages get their worker from here (_page_worker)
 
     def store_connection(self) -> Any:
@@ -116,7 +119,9 @@ class EngineHost(CloudStoreHost):
             given["environment"] = {**(given.get("environment") or {}), **settings, "SKILL71_RUNTIME": "generic-shell",
                                     "SKILL71_WORKER_CMD": shlex.join(command) + " --run {run_dir} --stage {stage} --item {item} --kind {kind} "
                                                                                 "--brief {brief} --note {note}"}
-        return self.base_host.run_child(argv, **given)
+        answer = self.base_host.run_child(argv, **given)
+        self.sign_in_refused |= bool(SIGN_IN_REFUSED.search(answer["output"] + answer["error_output"]))
+        return answer
 
     @staticmethod
     def _look_settings() -> Dict[str, str]:
@@ -897,7 +902,8 @@ def main(argv: Sequence[str]) -> int:
         ended = run.main(argv, compose=compose)
         if ended and answers:
             print(answers[-1]["message"], file=sys.stderr)  # the runner makes this the job's reason
-        return SIGN_IN_OVER if ended and sign_in_is_over(host) else ended
+        # A command that failed for a reason of its own keeps that reason, also while the sign-in is dead.
+        return SIGN_IN_OVER if ended and host.sign_in_refused and sign_in_is_over(host) else ended
 
 
 if __name__ == "__main__":

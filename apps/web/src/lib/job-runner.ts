@@ -42,6 +42,7 @@ import {
   finishJob,
   heartbeatJob,
   makesPicture,
+  opensConvertAndFlow,
   REASON_DATABASE_BUSY,
   resumeWaitingJob,
   TIMED_ENGINE_PREFIX,
@@ -548,18 +549,12 @@ function notSetUp(setting: string): JobOutcome {
   return { state: 'failed', reason: `Pages cannot be built yet: the setting ${setting} is missing or not right.` };
 }
 
-// These write and look at a page or a picture, so they are given no sign-in and never fail for one; every other
-// heavy command opens Convert & Flow itself.
-const WORKS_WITHOUT_SIGN_IN = new Set([
-  'page.build', 'page.build_version_b', 'page.change_by_asking', 'page.change_text', 'page.check', 'page.picture',
-  'picture.make', 'picture.collect', 'picture.store',
-]);
-
 // Starts the job's own cloud computer, which works on with no keeper holding it, or looks in on the one at work.
 async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<JobOutcome> {
   const caf = cafLinkService(rt.client, rt.now);
   const atWork = computerAtWork(job);
-  const gate = atWork ? null : await caf.browserJobGate(job.company_id);
+  const withSignIn = opensConvertAndFlow(job);
+  const gate = atWork ? null : await caf.browserJobGate(job.company_id, withSignIn);
   if (gate && !gate.allowed) return { state: 'waiting', waiting_on: gate.waiting_on, reason: gate.line };
 
   const signingSecret = process.env.SUPABASE_JWT_SECRET;
@@ -582,7 +577,6 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
   let login: string | null = null;
   let databaseBusy = false;
   let signInFirst = false;
-  const opensConvertAndFlow = !(Array.isArray(command) && WORKS_WITHOUT_SIGN_IN.has(String(command[command.indexOf('--action') + 1])));
   const runInSandbox = createSandboxJobRunner({
     image: process.env.UFA_SANDBOX_IMAGE || undefined,
     // shortcut: a build over 30 minutes is carried on from its stored steps in a new computer; a longer limit
@@ -601,8 +595,8 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
         throw new Error(REASON_DATABASE_BUSY); // ends the start before a sign-in is read or a sandbox made
       }
       login = own.login;
-      const handed = await caf.handOverForJob(row, 'keeper', opensConvertAndFlow);
-      if (opensConvertAndFlow && !handed[CAF_SKILL6_ENV_NAMES.caf_signin_token]) {
+      const handed = await caf.handOverForJob(row, 'keeper', withSignIn);
+      if (withSignIn && !handed[CAF_SKILL6_ENV_NAMES.caf_signin_token]) {
         signInFirst = true;
         throw new Error(CAF_SIGN_IN_FIRST_LINE); // ends the start before a sandbox is made
       }
@@ -623,7 +617,7 @@ async function runHeavy(rt: Runtime, job: JobRow, ctx: JobRunContext): Promise<J
       const key = await createSupabaseSecretVault(rt.client).read(job.company_id, connection.key_name);
       return key ? { host: hostOfAddress(connection.address), headers: modelHeaders(connection.kind, key) } : null;
     },
-    readHandedSecrets: async (row) => Object.values(await caf.handOverForJob(row, 'keeper', opensConvertAndFlow)),
+    readHandedSecrets: async (row) => Object.values(await caf.handOverForJob(row, 'keeper', withSignIn)),
     keepComputer: async (row, computer) => {
       startedAt = computer.started_at;
       const guard = { company_id: row.company_id, state: 'running' as const, attempts: row.attempts };
@@ -691,7 +685,7 @@ const WAKE_STEP_MS = 10 * 60_000;
 const WAKE_MOST_MS = 60 * 60_000;
 
 async function canGoOn(client: SupabaseClient, job: JobRow, now: () => Date): Promise<boolean> {
-  if (job.waiting_on === 'sign-in') return (await cafLinkService(client, now).browserJobGate(job.company_id)).allowed;
+  if (job.waiting_on === 'sign-in') return (await cafLinkService(client, now).browserJobGate(job.company_id, opensConvertAndFlow(job))).allowed;
   const connection = await chosenConnection(client, job.company_id);
   if (!connection?.model) return false;
   if (job.reason === NO_MODEL_LINE || job.reason === NO_MODEL_NAME_LINE) return true; // what was missing is there now

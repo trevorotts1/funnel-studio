@@ -703,7 +703,7 @@ export const APPROVAL_KIND_WORDS: Record<ApprovalKind, string> = {
   report_delivery: 'Send a report',
 };
 
-// The engine's own words for the work a yes can cover (its contracts/actions.json).
+// The engine's own words for the work a yes can cover (its contracts/actions.json), and pages.plan, for which it has none.
 const APPROVAL_ACTION_WORDS: Record<string, string> = {
   'page.build': 'Build one landing page',
   'page.build_version_b': 'Build version B of a page as one named idea',
@@ -711,6 +711,7 @@ const APPROVAL_ACTION_WORDS: Record<string, string> = {
   'page.publish': 'Make a page live',
   'page.put_back': "Put an earlier version's code back on the page, block by block",
   'page.restore': 'Put the last good page back live, and prove it',
+  'pages.plan': 'Build one main page, and a page in two versions for every group of people',
   'page_set.build': 'Build a funnel of several steps',
   'full_funnel.start': 'Start a whole funnel as one order of work',
   'convert_flow.split_step': "Start or finish Convert & Flow's own split",

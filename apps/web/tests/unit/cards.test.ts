@@ -1033,6 +1033,7 @@ test('CHATLIVE: an approval says what it covers in plain words, and the amount a
   assert.equal(approvalTargetWords(ask({ kind: 'campaign', id: 'run-2' })), 'Campaign run-2', 'another campaign is named');
   assert.equal(approvalTargetWords(ask({ kind: 'page', id: 'run-1:solo:B', revision: 3 })), 'Page solo, version B, revision 3');
   assert.equal(approvalActionWords(ask({ kind: 'campaign', id: 'run-1' })), 'Build one landing page');
+  assert.equal(approvalActionWords(ask({ kind: 'campaign', id: 'run-1' }, 'pages.plan')), 'Build one main page, and a page in two versions for every group of people');
   assert.equal(approvalActionWords(ask({ kind: 'campaign', id: 'run-1' }, 'ad_words.set_up')), 'Ad words set up');
   assert.equal(moneyWords({ amount_minor: 5000, currency: 'USD' }), '$50.00 USD');
   assert.equal(moneyWords({ amount_minor: 5000, currency: 'JPY' }), '¥5,000 JPY', 'yen has no cents');

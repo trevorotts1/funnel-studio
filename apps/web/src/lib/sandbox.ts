@@ -889,6 +889,11 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
       }
       return { state: 'running' };
     }
+    // At its limit Vercel ends the command (143, or 137 when it did not go) a little before the computer itself.
+    if ([143, 137].includes(command.exitCode) && ctx.now().getTime() >= Date.parse(computer.started_at) + limitMs) {
+      await end(computer).catch(() => undefined);
+      return { state: 'queued', reason: REASON_PICKED_UP };
+    }
     const failed = ![0, SIGN_IN_OVER_EXIT_CODE].includes(command.exitCode);
     const reason = failed ? await whyItFailed(job, command) : '';
     await end(computer).catch(() => undefined); // Vercel ends it at its limit if this did not

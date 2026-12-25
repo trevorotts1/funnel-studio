@@ -168,6 +168,17 @@ class PageWriter(unittest.TestCase):
         self.answers(offer_name="Evening Bread Class", audience="Grandparents who bake with children")
         self.assertEqual(self.build()[1], FILES, "other answers are another page")
 
+    def test_nine_pictures_get_a_layout_that_shows_nine(self):
+        if "pictures_short" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned engine chooses the layout without counting the pictures yet")
+        nine = "\n".join(page_author.ANSWERS["page_pictures"].splitlines()[:9])
+        # These readers get the Bold Stage direction, whose usual layout, Spotlight, shows ten.
+        self.answers(audience="Ambitious speakers and performers who sell on stage at a conference, a summit or a workshop", page_pictures=nine)
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        record = json.loads((self.folder / "responsive-html/design-record.json").read_text())
+        self.assertEqual((record["direction"], record["layout"]), ("bold-stage", "cover-story"), "Skill 71's own builder takes the layout with room")
+
     def test_a_page_is_asked_about_before_it_is_written(self):
         self.offer({})
         answer = self.adapter.handle(self.command)
@@ -175,7 +186,7 @@ class PageWriter(unittest.TestCase):
         self.assertEqual((answer["state"], asked), ("refused", list(page_author.ANSWERS)))
         self.answers(checkout_price="$197")
         self.assertIn("They must be the same", self.build()[0])
-        self.answers(page_pictures="\n".join(f"https://www.example.com/somebody{n}.png A picture" for n in range(9)))
+        self.answers(page_pictures="\n".join(f"https://www.example.com/somebody{n}.png A picture" for n in range(10)))
         self.assertIn("not in your own Convert & Flow media library", self.build()[0])
         self.answers()
         with mock.patch.dict(os.environ, {"UFA_LOOK_CONNECTION": ""}):
@@ -211,6 +222,27 @@ class PageWriter(unittest.TestCase):
         self.assertIn("Section 1", repairs[0])
         self.assertIn("promise scored 6", repairs[1])
         self.assertEqual(len(self.reviews()), 2)
+
+    def test_words_refused_by_the_review_are_written_and_reviewed_anew_when_the_owner_tries_again(self):
+        from ufa.adapters.skill71 import adapter
+        if not hasattr(adapter, "REVIEW_FAILED"):
+            self.skipTest("the pinned engine keeps the old review yet")
+        self.answers()
+        note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
+
+        def play(messages):
+            if messages in self.reviews():
+                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("the writing of the page refused"), said)
+        self.assertEqual(len(self.reviews()), 2, "one return, as before")
+        self.play = lambda messages: None
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertEqual(len(self.reviews()), 1, "the new words have a review of their own")
+        self.assertIn("promise scored 6", self.wanted_with("What is wrong with the files now")[0])
 
     def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
         """The copy check asked a real writer for a button to a form, the page's builder refused that one, and the build ended."""
