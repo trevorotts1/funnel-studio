@@ -78,11 +78,11 @@ class Played(BaseHTTPRequestHandler):
     def log_message(self, *args):
         return
 
-    def say(self, body, kind="application/json", status=200):
+    def say(self, body, kind="application/json", status=200, **more):
         data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
         self.send_response(status)
         for name, value in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Access-Control-Allow-Origin", "*"),
-                            ("Access-Control-Allow-Headers", "*")):
+                            ("Access-Control-Allow-Headers", "*"), *((name.replace("_", "-"), value) for name, value in more.items())):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
@@ -111,11 +111,13 @@ class Played(BaseHTTPRequestHandler):
             return self.app(path, json.loads(body) if body else None)
         if host in (PREVIEW, AGENCY_LINKS):
             return self.preview(test.state["pages"][path.rsplit("/", 1)[1]])
+        if host == LIVE and test.shielded:  # whether a page is there or not
+            return self.say("<p>Performing security verification</p>", "text/html", 403, cf_mitigated="challenge")
         if host == LIVE:  # a visitor gets a page here once the owner has clicked Publish
             page = next((p for p in test.state["pages"].values() if p["id"] in test.clicked and p["seo"].get("canonical") == f"https://{LIVE}{path}"), None)
             return self.preview(page) if page else self.say("<p>Not here.</p>", "text/html", 404)
         if host == SERVICES and path == "/funnels/funnel/list":  # a new funnel has no domain
-            rows = [{"_id": one["id"], "name": one["name"], "domainId": "", "steps": [{"pages": [page]} for page in one["pages"]]}
+            rows = [{"_id": one["id"], "name": one["name"], "domainId": "domain-1" if test.shielded else "", "steps": [{"pages": [page]} for page in one["pages"]]}
                     for one in test.state["funnels"].values()]
             return self.say({"funnels": rows, "count": len(rows)})
         if host == SERVICES:  # the one thing Skill 44 writes here: a tag on a contact
@@ -318,7 +320,7 @@ class RealPublish(join.Engine):
 
     def setUp(self):
         super().setUp()
-        self.asked, self.tags, self.clicked = [], [], set()
+        self.asked, self.tags, self.clicked, self.shielded = [], [], set(), False
         self.aliases, self.links_asked = {AGENCY_LINKS: ["brand.ludicrous.cloud"]}, []
         binding = self.store.find(self.company, "binding")[0]
         self.state = {"location_id": "location-a", "location_name": binding["location_name"], "preview_host": PREVIEW, "funnels": {}, "pages": {}}
@@ -421,10 +423,10 @@ class RealPublish(join.Engine):
         self.assertEqual(answer["state"], wanted, answer)
         return answer if wanted == "failed" else answer["details"]
 
-    def yes(self, run_id, kind, action, target, key, more_kind="page"):
+    def yes(self, run_id, kind, action, target, key, more_kind="page", plan="Do this one thing."):
         """The owner's yes, asked for by the engine and given in the app."""
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        request = {"kind": kind, "action": action, "object": {"kind": more_kind, "id": target, **({"revision": 1} if more_kind == "page" else {})}, "plan": "Do this one thing.",
+        request = {"kind": kind, "action": action, "object": {"kind": more_kind, "id": target, **({"revision": 1} if more_kind == "page" else {})}, "plan": plan,
                    "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
         asked = self.ask(self.engine_command(run_id, "approval.ask", {"request": request}, target, key, kind=more_kind))
         self.assertEqual(asked["state"], "done", asked)
@@ -458,6 +460,34 @@ class RealPublish(join.Engine):
         self.assertIn(f"/page-builder/{a['page_id']} and click Publish", answer["recovery_action"], answer)
         self.skill_6s_gate(run_id, approval_id, a, b)
         self.the_owners_click(run_id, approval_id, page, a["page_id"])
+
+    def test_a_page_behind_a_bot_check_is_kept_as_seen_by_the_owner_and_only_on_that_word(self):
+        from ufa.adapters.skill06 import guards
+        if not hasattr(guards, "seen_there"):
+            self.skipTest("the pinned engine does not know a bot check yet")
+        run_id = self.start()
+        made = self.install(run_id, "A")
+        page, inputs = f"{run_id}:solo:A", {"page_key": "solo", "version": "A", "revision": 1, "page_id": made["page_id"]}
+        self.shielded = True  # the owner chose the domain, and it shows every program a bot check
+
+        def agent_sends(turn):
+            join.StandInModel.script[:] = [("page__publish", inputs), "Sent."]
+            self.turn(turn, "I published it.")
+            job_id, login, done = self.carry_out(run_id)
+            self.finish(job_id, login)
+            return self.answered("page.publish", done)
+
+        self.yes(run_id, "publish", "page.publish", page, "ask-publish")
+        told = agent_sends("turn-1")
+        says = f"I opened https://{LIVE}/solo-a in a private browser window and saw version A of solo there, the same as its preview."
+        self.assertEqual((told["state"], told["details"].get("plan")), ("refused", says), told)
+        again = agent_sends("turn-2")
+        self.assertEqual(again["state"], "refused", "the first yes alone never makes it live")
+        approval_id = self.yes(run_id, "publish", "page.publish", page, "ask-seen", plan=told["details"]["plan"])
+        live = agent_sends("turn-3")
+        self.assertEqual((live["state"], live["details"].get("read_back_at")), ("done", None), live)
+        kept = self.store.get(self.company, "skill06_publish", f"{page}:r1")["body"]
+        self.assertEqual((kept["published"], kept["approval_id"], kept["seen_by_owner_at"]), (True, approval_id, live["details"]["seen_by_owner_at"]))
 
     def test_the_same_where_the_agency_gives_preview_links_at_its_own_address(self):
         self.state["preview_host"] = AGENCY_LINKS

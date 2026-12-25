@@ -29,6 +29,10 @@ NOT_PUBLIC = "That address is not on the public internet, so I did not read it."
 OTHER_SITE = "That page sends its visitors to another site, so I did not read it. Send me the address of the page itself."
 
 
+class BotCheck(Exception):
+    """Cloudflare answered with its own "are you a person" page, and says so itself. Nobody goes round it, so the page stays unread."""
+
+
 def request_of(address: str) -> Optional[Tuple[str, str]]:
     """The host and the path this address asks for, or None for anything but plain https."""
     try:
@@ -99,6 +103,8 @@ def read(host: str, path: str, seconds: float, most: int) -> Any:
                     raise Refusal(OTHER_SITE)
                 host, path = following
                 continue
+            if answer.headers.get("cf-mitigated") == "challenge":
+                raise BotCheck(answer.status)
             if answer.status != 200 or not (any_type or kind in PAGE_TYPES):
                 return website.Answer(answer.status, kind, "")
             body = answer.read(most)
@@ -146,7 +152,10 @@ def page_reader(owner_words: Callable[[str], Iterable[str]]) -> Callable[..., An
         # The engine asks a site's robots file before its page.
         if asked not in typed and asked not in {(host, "/robots.txt") for host, _ in typed}:
             raise Refusal(NOT_TYPED)
-        return read_in_time(asked, website.REQUEST_TIMEOUT, website.MAX_BYTES)
+        try:
+            return read_in_time(asked, website.REQUEST_TIMEOUT, website.MAX_BYTES)
+        except BotCheck as why:
+            return website.Answer(why.args[0], "text/html", "")
 
     return fetch
 
@@ -166,7 +175,11 @@ def own_page_reader(own_domains: Callable[[], Iterable[str]]) -> Callable[[str],
         if not form and asked[0].removeprefix("www.") not in {domain.removeprefix("www.") for domain in own_domains()}:
             raise Refusal(NOT_OWN)
         started = time.monotonic()
-        answer = read_in_time(asked, TIME_LIMIT, OWN_PAGE_BYTES)
+        try:
+            answer = read_in_time(asked, TIME_LIMIT, OWN_PAGE_BYTES)
+        except BotCheck as why:  # told apart from a missing page: only the owner can say what stands behind it
+            return {"ok": False, "status": why.args[0], "seconds": time.monotonic() - started, "body": "",
+                    "error": f"HTTP {why.args[0]}", "address": url, "bot_check": True}
         ok = 200 <= answer.status < 300
         return {"ok": ok, "status": answer.status, "seconds": time.monotonic() - started, "body": answer.text,
                 "error": None if ok else f"HTTP {answer.status}", "address": url}
