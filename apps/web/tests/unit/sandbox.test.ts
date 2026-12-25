@@ -609,6 +609,62 @@ test('F101-A4: a sandbox over its time limit is destroyed and the keeper takes t
   assert.deepEqual([finished.state, finished.attempts, finished.lease_expires_at], ['done', 2, null]);
 });
 
+test('F101-A4: a job past its time limit never starts a second computer while its old one cannot be ended', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedHeavy(store, 'req_f101_overdue_stop', 'run_f101_overdue_stop');
+  let nowSeconds = 0;
+  const cap = makeFactory(worksOn);
+  const runner = createSandboxJobRunner({
+    addresses: ADDRESSES, readJobSecrets: () => JOB_SECRETS, createSandbox: cap.factory, ...cap.kept, keepComputer: keptIn(store),
+  });
+  await minute(store, runner, () => at(nowSeconds));
+  assert.equal(cap.creates.length, 1);
+  const stop = cap.sandboxes[0].stop.bind(cap.sandboxes[0]);
+  cap.sandboxes[0].stop = async () => { throw new Error('no answer'); };
+
+  // More than a minute past the limit the old computer still cannot be ended: the job stays running and nothing starts beside it.
+  nowSeconds = 31 * 60 + 1;
+  const overdue = await minute(store, runner, () => at(nowSeconds));
+  const still = (await store.getJob(job.job_id)) as JobRow;
+  assert.deepEqual(overdue.started, []);
+  assert.deepEqual([still.state, still.attempts, cap.creates.length, cap.sandboxes[0].status], ['running', 1, 1, 'running']);
+
+  // Once it can be ended, the next keeper takes the job back and starts one new computer.
+  cap.sandboxes[0].stop = stop;
+  nowSeconds += 60;
+  const next = await minute(store, runner, () => at(nowSeconds));
+  assert.deepEqual(next.started.map((entry) => [entry.job_id, entry.state]), [[job.job_id, 'running']]);
+  assert.equal(cap.creates.length, 2);
+  assert.equal(cap.sandboxes[0].status, 'stopped');
+});
+
+test('F101-A4: a job picked up after a restart past its limit ends its old computer or starts none', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedHeavy(store, 'req_f101_restart_stop', 'run_f101_restart_stop');
+  let nowSeconds = 0;
+  const cap = makeFactory(worksOn);
+  const runner = createSandboxJobRunner({
+    addresses: ADDRESSES, readJobSecrets: () => JOB_SECRETS, createSandbox: cap.factory, ...cap.kept, keepComputer: keptIn(store),
+  });
+  await minute(store, runner, () => at(nowSeconds));
+  assert.equal(cap.creates.length, 1);
+  const stop = cap.sandboxes[0].stop.bind(cap.sandboxes[0]);
+  cap.sandboxes[0].stop = async () => { throw new Error('no answer'); };
+
+  // After a restart the lease is long gone and the job is picked up again more than a minute past its limit.
+  nowSeconds = 31 * 60 + 1;
+  await store.transition(job.job_id, { state: 'running' }, { lease_expires_at: utcSeconds(at(nowSeconds - 1)) });
+  await keeperRun(keeper(store, runner, () => at(nowSeconds)));
+  const still = (await store.getJob(job.job_id)) as JobRow;
+  assert.deepEqual([still.state, cap.creates.length, cap.sandboxes[0].status], ['running', 1, 'running']);
+
+  // Once the old computer can be ended, the next keeper ends it before starting the new one.
+  cap.sandboxes[0].stop = stop;
+  nowSeconds += 60;
+  await keeperRun(keeper(store, runner, () => at(nowSeconds)));
+  assert.deepEqual([cap.creates.length, cap.sandboxes[0].status], [2, 'stopped']);
+});
+
 test('F101-A4: a job Vercel ended at its limit goes on in a new computer, one killed before it fails, and a stopped one stays stopped', async () => {
   for (const exitCode of [143, 137, 65]) {
     for (const [endsAt, stop, state, computers] of [[30 * 60, false, 'done', 2], [20 * 60, false, 'failed', 1], [30 * 60, true, 'stopped', 1]] as const) {
