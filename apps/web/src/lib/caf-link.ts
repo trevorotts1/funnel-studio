@@ -5,6 +5,7 @@ import { canonicalJson, idSchema, lineSchema, timeSchema } from './contract/comm
 import { parseEd25519PublicKey, verifyEd25519Signature } from './auth/keys';
 import type { AuthStore } from './auth/store';
 import { callEngine } from './engine';
+import { opensConvertAndFlow } from './jobs';
 import {
   CAF_SIGNIN_DONE_LINE,
   CAF_SIGNIN_IDLE_LINE,
@@ -129,9 +130,10 @@ function contractTime(value: unknown): string {
   return toUtcSeconds(parsed);
 }
 
-export function linkWaitingLine(record: CafLinkRecord | null): string | null {
+// Work that writes pages is given the account's id and key and no sign-in, so a dead sign-in does not hold it.
+export function linkWaitingLine(record: CafLinkRecord | null, withSignIn = true): string | null {
   if (!record || record.state === 'not_linked') return CAF_NOT_LINKED_LINE;
-  if (record.state === 'needs_attention') return record.note ?? CAF_NEEDS_SIGN_IN_LINE;
+  if (record.state === 'needs_attention' && withSignIn) return record.note ?? CAF_NEEDS_SIGN_IN_LINE;
   return null;
 }
 
@@ -356,6 +358,8 @@ export class MemoryCafLinkStore implements CafLinkStore {
       if (job.company_id !== companyId) continue;
       if (job.kind !== 'heavy') continue;
       if (job.state !== 'queued' && job.state !== 'running') continue;
+      const deadSignIn = this.connectionRow(companyId)?.state === 'needs_attention';
+      if (deadSignIn && !opensConvertAndFlow({ payload: (job.payload ?? {}) as Record<string, unknown> })) continue;
       job.state = 'waiting';
       job.waiting_on = 'sign-in';
       job.reason = line;
@@ -742,9 +746,9 @@ export class CafLinkService {
     };
   }
 
-  async browserJobGate(companyId: string): Promise<CafBrowserJobGate> {
+  async browserJobGate(companyId: string, withSignIn = true): Promise<CafBrowserJobGate> {
     const record = await this.store.getRecord(companyId);
-    const line = linkWaitingLine(record);
+    const line = linkWaitingLine(record, withSignIn);
     if (line === null) return { allowed: true, waiting_on: null, line: null };
     return { allowed: false, waiting_on: 'sign-in', line };
   }
@@ -758,7 +762,7 @@ export class CafLinkService {
     withSignIn = true,
   ): Promise<Record<string, string>> {
     const record = await this.store.getRecord(job.company_id);
-    const line = linkWaitingLine(record);
+    const line = linkWaitingLine(record, withSignIn);
     if (line !== null) throw new CafWaiting(line);
     const env: Record<string, string> = {};
     for (const name of CAF_SECRET_NAMES) {

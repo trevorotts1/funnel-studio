@@ -24,6 +24,7 @@ import {
   keeperRun,
   requestJobStop,
   resumeWaitingJob,
+  WORKS_WITHOUT_SIGN_IN,
   timedEngineRequestKey,
   toJobState,
   utcSeconds,
@@ -377,7 +378,7 @@ test('F98-A3: second heavy job waits for the first, and a turn is answered while
   assert.equal((await store.getJob(secondHeavy.job_id))?.attempts, 1);
 });
 
-test('F98-A3: a heavy job waiting on approval still holds its company slot', async () => {
+test('F98-A3: a heavy job that waits on the owner holds no slot, and taken up again it stands in line', async () => {
   const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
   const first = await seedQueued(store, A, 'heavy', 'req_f98_appr_1', 0);
   const run1 = await keeperRun(
@@ -387,22 +388,20 @@ test('F98-A3: a heavy job waiting on approval still holds its company slot', asy
   assert.equal((await store.getJob(first.job_id))?.state, 'waiting');
 
   const second = await seedQueued(store, A, 'heavy', 'req_f98_appr_2', 2);
-  const run2 = await keeperRun(keeper(store, doneRunner(), {}, 5));
-  assert.deepEqual(run2.started, []);
-  assert.equal((await store.getJob(second.job_id))?.reason, REASON_FIRST_HEAVY);
+  const run2 = await keeperRun(keeper(store, async () => ({ state: 'running' }), {}, 5));
+  assert.deepEqual(run2.started.map((entry) => entry.job_id), [second.job_id], 'nothing runs, so the second starts');
 
-  // When the first is resumed (approval decided), it queues and starts first.
+  // When the first is resumed (approval decided), it queues; the second still runs, and two never run at once.
   const resumed = await resumeWaitingJob(store, first.job_id, A, at(10));
   assert.equal(resumed?.state, 'queued');
   assert.equal(resumed?.waiting_on, null);
-  const run3 = await keeperRun(
-    keeper(store, async (job) => (job.job_id === first.job_id ? { state: 'running' } : { state: 'done' }), {}, 15),
-  );
-  assert.deepEqual(run3.started.map((entry) => entry.job_id), [first.job_id]);
-  assert.equal((await store.getJob(second.job_id))?.reason, REASON_FIRST_HEAVY, 'the second heavy still waits');
-  await finishJob(store, first.job_id, A, 2, { state: 'done' }, { now: () => at(20) });
+  const run3 = await keeperRun(keeper(store, doneRunner(), {}, 15));
+  assert.deepEqual(run3.started, []);
+  assert.equal((await store.getJob(first.job_id))?.reason, REASON_FIRST_HEAVY);
+  assert.equal(await store.claimQueued(first.job_id, A, 1, at(16).toISOString(), at(99).toISOString(), null), null, 'the store refuses it too');
+  await finishJob(store, second.job_id, A, 1, { state: 'done' }, { now: () => at(20) });
   const run4 = await keeperRun(keeper(store, doneRunner(), {}, 25));
-  assert.deepEqual(run4.started.map((entry) => entry.job_id), [second.job_id]);
+  assert.deepEqual(run4.started.map((entry) => entry.job_id), [first.job_id]);
 });
 
 // ---------------------------------------------------------------------------
@@ -1093,6 +1092,10 @@ test('0003_jobs.sql: every new table has company_id, row rules and a company pol
     /create unique index if not exists jobs_one_heavy_per_company\s+on public\.jobs \(company_id\)\s+where kind = 'heavy' and state in \('running', 'waiting'\);/,
     'the database holds the one-heavy-job-per-company rule',
   );
+  const oneRunning = readFileSync(join(repoRoot, 'supabase/migrations/0029_one_running_build.sql'), 'utf8');
+  assert.match(oneRunning, /create unique index jobs_one_heavy_per_company on public\.jobs \(company_id\) where kind = 'heavy' and state = 'running';/);
+  const named = [...oneRunning.slice(oneRunning.indexOf('"--action"')).matchAll(/[a-z_]+\\\.[a-z_]+/g)].map(([name]) => name.replace('\\', ''));
+  assert.deepEqual(named.sort(), [...WORKS_WITHOUT_SIGN_IN].sort(), 'both name the same work that is given no sign-in');
   const wallCall = 'select public.app_apply_walls();';
   const wallAt = migrationSql.indexOf(wallCall);
   assert.ok(

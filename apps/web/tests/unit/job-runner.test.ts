@@ -24,7 +24,9 @@ import {
   type InMemoryJobStore,
   type JobKind,
   type JobRow,
+  type KeeperDeps,
 } from '../../src/lib/jobs';
+import { companyDailyLimits, toDailyCaps } from '../../src/lib/limits';
 import { answerWriteGate, approvalsPass, planSha256, signJobPass } from '../../src/lib/launch-approvals';
 import { PREVIEW_ASK_PATH, type JobSandbox, type SandboxCommand, type SandboxCreateParams } from '../../src/lib/sandbox';
 import { SupabaseDoorStore } from '../../src/lib/doors';
@@ -257,11 +259,11 @@ function harness(answer: (body: Row) => unknown, companies = [A]) {
       },
     });
   // As the keeper route does it: first the waiting jobs that can go on, then the run.
-  const keep = async (timedEngine?: false) => {
+  const keep = async (timedEngine?: false, dailyCaps?: KeeperDeps['dailyCaps']) => {
     await wakeWaitingJobs({ ...outside, events });
     const runner = makeRunner();
     assert.ok(runner, 'the settings are there, so there is a runner');
-    return keeperRun({ store: jobs, runner, timedEngine, now: () => new Date(clock) });
+    return keeperRun({ store: jobs, runner, timedEngine, now: () => new Date(clock), dailyCaps });
   };
   return {
     db, jobs, calls, sandboxes, computers, files, makeRunner, keep, events, told, preview,
@@ -1225,6 +1227,28 @@ test('F104-A5: a dead sign-in token flips the link, the job waits and no keeper 
   assert.equal(link.state, 'linked');
 });
 
+test('a dead sign-in holds only the work that opens Convert & Flow: a page is built meanwhile, and the held one goes on after the sign-in', async () => {
+  const h = harness(() => ({}));
+  const [link] = h.db.tables.caf_connections;
+  const install = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand('page.install'), { run_id: RUN });
+  h.sandboxEndsWith(77);
+  await h.keep(false);
+  assert.deepEqual([link.state, (await h.jobs.getJob(install.job_id))?.state], ['needs_attention', 'waiting']);
+
+  h.sandboxEndsWith(0);
+  const pages = [];
+  for (const action of ['page.build_version_b', 'page.build']) pages.push(await queue(h.jobs, 'heavy', `heavy_${action}`, heavyCommand(action), { run_id: RUN }));
+  // One that an earlier version of the app put to wait for a sign-in it is never given.
+  await h.jobs.transition(pages[1].job_id, { company_id: A }, { state: 'waiting', waiting_on: 'sign-in', reason: link.note });
+  await h.keep(false);
+  for (const page of pages) assert.equal((await h.jobs.getJob(page.job_id))?.state, 'done');
+  assert.deepEqual([link.state, (await h.jobs.getJob(install.job_id))?.waiting_on, h.sandboxes.length], ['needs_attention', 'sign-in', 3]);
+
+  Object.assign(link, { state: 'linked', note: null });
+  await h.keep(false);
+  assert.equal((await h.jobs.getJob(install.job_id))?.state, 'done');
+});
+
 test('with no sign-in stored a page is still written, and only its install asks the owner to sign in', async () => {
   const h = harness(() => ({}));
   const name = `${A}|caf_signin_token`;
@@ -1247,9 +1271,11 @@ test('with no sign-in stored a page is still written, and only its install asks 
   assert.equal((await h.jobs.getJob(install.job_id))?.state, 'done');
   const readBy = (job: JobRow) => h.db.rpcs.filter((call) => call.fn === 'caf_hand_over_secret' && call.args.p_job_id === job.job_id).map((call) => call.args.p_secret_name);
   assert.ok(readBy(install).includes('caf_signin_token'));
-  const second = await queue(h.jobs, 'heavy', 'heavy_3', heavyCommand('page.build'), { run_id: RUN });
-  await h.keep(false);
-  assert.deepEqual(readBy(second), ['caf_location_id', 'caf_private_token'], 'a page is written without the sign-in');
+  for (const action of ['page.build', 'pages.plan', 'page_set.build']) {
+    const second = await queue(h.jobs, 'heavy', `heavy_${action}`, heavyCommand(action), { run_id: RUN });
+    await h.keep(false);
+    assert.deepEqual(readBy(second), ['caf_location_id', 'caf_private_token'], `${action} writes pages without the sign-in`);
+  }
 });
 
 test('a page build of 25 minutes ends in the one computer it was started in, watched by 25 keepers, counted once', async () => {
@@ -1271,6 +1297,25 @@ test('a page build of 25 minutes ends in the one computer it was started in, wat
   assert.ok(used.sandbox_seconds >= 1500 && used.sandbox_seconds < 1620);
   assert.equal(h.db.rpcs.filter((call) => call.fn === 'app_open_job_login').length, 1);
   assert.equal(h.db.rpcs.at(-1)?.fn, 'app_close_job_logins', 'and its login ends with it');
+});
+
+test('a job that reaches its limit again and again is held by the minutes of the day, and goes on the next day', async () => {
+  const h = harness(() => ({}));
+  h.worksFor(30 * 60_000);
+  h.sandboxEndsWith(143);
+  const { job_id } = await queue(h.jobs, 'heavy', 'heavy_1', heavyCommand('page.build'), { run_id: RUN });
+  const dailyCaps = async (company: string) => toDailyCaps(await companyDailyLimits(h.jobs, company)); // as the keeper route does; the console set none
+  const day = easternDay(h.now());
+  while (easternDay(h.now()) === day) {
+    await h.keep(false, dailyCaps);
+    h.later(60_000);
+  }
+  const held = await h.jobs.getJob(job_id);
+  assert.deepEqual([held?.state, held?.reason, h.sandboxes.length], ['queued', DAILY_LIMIT_LINE, 4], 'four times 30 minutes are the 120 of the day');
+  const used = await h.jobs.getDailyUsage(A, day);
+  assert.deepEqual([used.jobs_started, used.sandbox_seconds], [4, 120 * 60]);
+  await h.keep(false, dailyCaps);
+  assert.equal(h.sandboxes.length, 5, 'the next day has its own minutes');
 });
 
 test('a stop is carried out by the next keeper, and a computer that is gone gives the job back', async () => {

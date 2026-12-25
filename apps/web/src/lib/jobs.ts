@@ -491,6 +491,18 @@ export function makesPicture(job: JobRow): boolean {
   return job.kind === 'heavy' && Array.isArray(command) && command[command.indexOf('--action') + 1] === 'picture.make';
 }
 
+// These write and look at pages or pictures, so they are given no sign-in and never fail for one; every other
+// heavy command opens Convert & Flow itself. 0029_one_running_build.sql holds the same names.
+export const WORKS_WITHOUT_SIGN_IN = new Set([
+  'page.build', 'page.build_version_b', 'page.change_by_asking', 'page.change_text', 'page.check', 'page.picture',
+  'page_set.build', 'pages.plan', 'picture.make', 'picture.collect', 'picture.store',
+]);
+
+export function opensConvertAndFlow(job: Pick<JobRow, 'payload'>): boolean {
+  const command = job.payload.command;
+  return !(Array.isArray(command) && WORKS_WITHOUT_SIGN_IN.has(String(command[command.indexOf('--action') + 1])));
+}
+
 // The keeper. Check the kill switch first, then queue due timed engine work,
 // take back expired leases, and start queued jobs in order under the caps.
 export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
@@ -593,9 +605,10 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
 
   // 3. Start queued jobs in order, respecting the one-heavy-per-company rule,
   // the global sandbox cap, and any daily caps for the company.
-  const activeHeavy = await store.listJobs({ states: ['running', 'waiting'], kind: 'heavy' });
+  // A job that waits on its owner holds no place: taken up again, it stands in line like the others.
+  const activeHeavy = await store.listJobs({ states: ['running'], kind: 'heavy' });
   const companyHeavy = new Set(activeHeavy.map((job) => job.company_id));
-  let runningHeavy = activeHeavy.filter((job) => job.state === 'running').length;
+  let runningHeavy = activeHeavy.length;
   const queued = await store.listJobs({ states: ['queued'] });
   const capsCache = new Map<string, DailyCaps | null>();
   const usageCache = new Map<string, DailyUsageRow>();
@@ -748,7 +761,7 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
       }
       if (claimed.kind === 'heavy' && finalState !== 'running') {
         runningHeavy = Math.max(0, runningHeavy - 1);
-        if (finalState !== 'waiting' && finalState !== 'queued') companyHeavy.delete(claimed.company_id);
+        if (finalState !== 'queued') companyHeavy.delete(claimed.company_id);
       }
       result.started.push({ job_id: claimed.job_id, kind: claimed.kind, state: finalState });
     } catch (error) {
@@ -895,7 +908,7 @@ export class InMemoryJobStore implements JobStore {
           other.job_id !== jobId &&
           other.company_id === companyId &&
           other.kind === 'heavy' &&
-          (other.state === 'running' || other.state === 'waiting')
+          other.state === 'running'
         ) {
           return null;
         }

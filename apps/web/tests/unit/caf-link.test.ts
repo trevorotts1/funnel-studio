@@ -200,6 +200,7 @@ function seedJob(
     lease_expires_at?: string | null;
     kind?: string;
     needs_browser?: boolean;
+    payload?: Record<string, unknown>;
   },
 ): void {
   store.tables.jobs.push({
@@ -209,7 +210,7 @@ function seedJob(
     state: input.state ?? 'running',
     attempts: input.attempts ?? 1,
     lease_expires_at: input.lease_expires_at === undefined ? iso(T0 + 300_000) : input.lease_expires_at,
-    payload: { needs_browser: input.needs_browser ?? true },
+    payload: input.payload ?? { needs_browser: input.needs_browser ?? true },
     updated_at: iso(T0),
   });
 }
@@ -674,9 +675,13 @@ test('F104-A5: a dead token flips the state to needs you to sign in again and no
   const h = makeHarness();
   await linkA(h);
   seedJob(h.store, { id: JOB_A, company_id: COMPANY_A, state: 'running', attempts: 1 });
+  const build = { command: ['python3', '-m', 'engine.host.compose', '--action', 'page.build'] };
+  seedJob(h.store, { id: JOB_OTHER_A, company_id: COMPANY_A, state: 'queued', payload: build });
 
   assert.equal(SKILL6_REVOKED_EXIT_CODE, 3);
   const first = await h.service.handleSkill6Exit(COMPANY_A, 3);
+  assert.equal(h.store.tables.jobs.find((row) => row.id === JOB_OTHER_A)?.state, 'queued', 'a page is written without the sign-in');
+  assert.equal((await h.service.browserJobGate(COMPANY_A, false)).allowed, true);
   assert.equal(first.dead_token, true);
   assert.equal(first.retry, false);
   assert.equal(first.attempts_added, 0);

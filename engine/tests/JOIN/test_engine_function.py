@@ -1070,6 +1070,40 @@ class Engine(unittest.TestCase):
                  "'done', '{}')", self.company, run_id, json.dumps({"action": "page.publish", "approval_refs": [approval_id]}))
         self.assertEqual(agent_sends(), jobs)
 
+    def test_a_yes_to_one_page_is_none_to_the_pages_of_every_group(self):
+        from ufa.campaign.commands import ideas
+        from ufa.core.contracts import records
+        if not hasattr(ideas, "page_count"):
+            self.skipTest("the pinned engine does not count the pages yet")
+        from ufa.campaign.personas.module import _set_id
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.store.put("audience_set", records.new(
+            "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="audience_set",
+            record_id=_set_id(run_id), revision=1, body={"status": "confirmed", "audiences": [{"tag": tag} for tag in ("solo", "teams", "makers")]}))
+        words = "This builds 7 pages: one main page, and for each of the 3 groups of people a page in two versions, A and B."
+        one = "Build one sales page, version A."
+
+        def agent(turn, *sends):
+            StandInModel.script[:] = [*sends, "Done."]
+            return self.turn(turn)[1], json.dumps(StandInModel.asked[-1]["messages"][-1])
+
+        self.page_yes(run_id, "apr_one", plan=one)
+        told = agent("turn-plan", ("pages__plan", {"promise_id": "promise-1"}))[1]
+        self.assertIn("there is no unused yes from the owner to this page plan for pages.plan", told)
+        plan = self.page_plan(run_id, action="pages.plan", plan=one)
+        told = agent("turn-ask", ("approval__ask", {"request": plan}))[1]
+        self.assertIn("The owner cannot see how many pages this builds. One page the owner asked for is page.build.", told)
+        self.assertIn(words, told)
+        self.assertEqual(self.sql("SELECT approval_id FROM public.approvals WHERE company_id = %s", self.company), [("apr_one",)], "no card is shown")
+        self.page_yes(run_id, "apr_vague", action="pages.plan", plan=one)  # a yes from before the number was shown
+        told = agent("turn-vague", ("pages__plan", {"promise_id": "promise-1"}))[1]
+        self.assertIn("The owner's yes was not to these pages.", told)
+        self.assertEqual(self.heavy_jobs(), [])
+
+        self.page_yes(run_id, "apr_all", action="pages.plan", plan=f"A page for everybody. {words}")
+        self.assertEqual([agent("turn-all", ("pages__plan", {"promise_id": "promise-1"}))[0]["long_job_id"]], [job[0] for job in self.heavy_jobs()])
+
     def test_a_yes_to_something_else_builds_nothing(self):
         from ufa.core.contracts import tables
         run_id = self.start()
