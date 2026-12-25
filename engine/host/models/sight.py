@@ -47,10 +47,14 @@ def check_code_word(code_word: str) -> str:
     return code_word
 
 
-def make_code_word(length: int = 6) -> str:
+def make_code_word(length: int = 7) -> str:
+    """Never the same letter twice in a row: a model that sees can read the two as one."""
     if not isinstance(length, int) or isinstance(length, bool) or not (4 <= length <= 12):
         raise InvalidInput("a code word is 4 to 12 characters long")
-    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(length))
+    word = ""
+    while len(word) < length:
+        word += secrets.choice([char for char in CODE_ALPHABET if char != word[-1:]])
+    return word
 
 
 def _chunk(kind: bytes, data: bytes) -> bytes:

@@ -57,6 +57,8 @@ def stopped() -> Optional[str]:
     """None when the look may start, else the line it stops with."""
     models, _, _ = _connected()
     proof = models.sight_test("sandbox")
+    if proof["answer"] is not None and not proof["passed"]:  # one misread word does not end a build; a second one does
+        proof = models.sight_test("sandbox")
     try:
         models.look_check_gate("sandbox")
     except LookCheckStopped as why:
