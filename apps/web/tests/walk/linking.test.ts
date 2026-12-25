@@ -186,7 +186,7 @@ test('LINKING: one client on the real screens', async (t) => {
       for (const page of [settings, second]) assert.match(await look(page, 'count'), /This box holds 2 campaigns\..*0 pages and 1 quiz\./);
     });
     await step('a move that cannot start says why', async () => {
-      assert.match(await moveThem(settings, 'move-refused'), /has a job running/);
+      assert.match(await moveThem(settings, 'move-refused'), /work running on this box, so nothing was moved/);
       assert.match(await stack.onBox(a, '-c', STOP_THE_JOB), /job-1/);
     });
     await step('the same button again moves both campaigns; a second press elsewhere moves nothing again', async () => {
