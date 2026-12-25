@@ -689,7 +689,7 @@ def _review(route: Route, brief: Dict[str, Any], material: str,
         if not isinstance(note, str) or len(note.strip()) < 40:
             raise ItemFailed(f"review criterion {name!r} has no evidence note of 40 characters or more")
         clean[name.strip()] = {"score": score, "note": note.strip()}
-    if short_texts and SHORT_TEXTS not in {re.sub(r"[\W_]+", "_", name.lower()) for name in clean}:
+    if short_texts and not any(SHORT_TEXTS in re.sub(r"[\W_]+", "_", name.lower()) for name in clean):
         raise ItemFailed(f"the review did not score {SHORT_TEXTS}, so nobody judged the page's short texts")
     verdict = scores.get("verdict")
     if verdict not in ("pass", "fail"):

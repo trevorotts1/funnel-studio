@@ -287,6 +287,21 @@ class PageWriter(unittest.TestCase):
         self.assertEqual((wanted, len(self.reviews())), (FILES, 2), "the reviewer is asked once more, the writer is not")
         self.assertIn("One of its criteria is named finished_words.", self.reviews()[0][-1]["content"])
 
+    def test_a_review_with_a_longer_name_for_the_short_texts_did_score_them(self):
+        if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not ask for this criterion yet")
+        self.answers()
+
+        def play(messages):
+            if messages in self.reviews():
+                note = "Every line under a button and every headline is a finished sentence for a visitor."
+                return json.dumps({"criteria": {"Finished Words (the short texts)": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertEqual(len(self.reviews()), 1, "the review counts, so it is not asked for again")
+
     def test_a_page_the_look_sent_back_is_not_lost_over_what_the_writer_does_not_choose(self):
         """The copy check asked a real writer for a button to a form, the page's builder refused that one, and the build ended."""
         if "def settle" not in (self.pack / DESK).read_text(encoding="utf-8"):
