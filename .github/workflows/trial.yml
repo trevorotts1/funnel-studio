@@ -1,32 +1,57 @@
-name: engine-pin
-
-# F95: the engine-pin check (A1 to A5).
-#
-# Runs on every pull request into main and on main, with no path filter, so a
-# pull request that moves engine/pin.json cannot merge until rows A1 to A4
-# pass: the pinned archive is rebuilt from the pinned onboarding commit and
-# checked against the pin; the pack's own store tests and the company-wall test
-# then run through the cloud connection against a throwaway PostgreSQL inside
-# the runner. No live service, key, browser or Docker is used.
+name: Trial, never merged
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
-
+    branches: [OPUS-STOP-AND-IDEA-RUN]
 permissions:
   contents: read
-
 jobs:
-  engine-pin:
-    name: Engine pin test (pack fetch, cloud connection and wall)
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [new, red]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: cd apps/web && npm ci --no-audit --no-fund
+      - if: matrix.code == 'new'
+        run: |
+          cd apps/web && npm run typecheck && npm run test:unit > /tmp/l 2>&1; r=$?
+          grep -E "^(not ok|# (tests|pass|fail))|^. (tests|pass|fail)" /tmp/l | tail -20; [ $r = 0 ] || grep -B2 -A25 "^not ok\|^✖" /tmp/l | head -150; exit $r
+        shell: bash {0}
+      - if: matrix.code == 'new'
+        run: |
+          cd apps/web && npm run build > /tmp/b 2>&1 || { tail -40 /tmp/b; exit 1; }
+          node node_modules/@playwright/test/cli.js install --with-deps chromium > /dev/null
+          node node_modules/@playwright/test/cli.js test -c playwright.config.ts
+      - if: matrix.code == 'red'
+        shell: bash {0}
+        run: |
+          git checkout edc10e1eebfff5304a9c18db63f5a9440baec75a -- apps/web/src
+          cd apps/web && node --import tsx --test --test-name-pattern="F75-A3" tests/unit/thread.test.ts tests/unit/job-runner.test.ts > /tmp/l 2>&1; r=$?
+          grep -E "✖|✔|not ok|^ok|AssertionError|(expected|actual):" /tmp/l | head -40; [ $r != 0 ] && echo "RED WITHOUT, as it should be"
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: pinned, code: new}
+          - {engine: new, code: new}
+          - {engine: new, code: red}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       UFA_ENVIRONMENT: checks
       CI: 'true'
+      UFA_CLOUD_TEST_DSN: postgresql://worker@127.0.0.1:55432/ufa_pin_test
+      UFA_CLOUD_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:55432/ufa_pin_test
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
 
       - uses: actions/setup-python@v5
         with:
@@ -64,6 +89,13 @@ jobs:
             "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U postgres -d ufa_pin_test -v ON_ERROR_STOP=1 -f "$f"
           done
 
+      - name: The engine of this trial
+        if: matrix.engine == 'new'
+        run: |
+          python3 - <<'P'
+          import json
+          json.dump({"version": "1.0.9", "commit": "6ad28038f9f80061ea9cd2b099e3f10dc5f58c99", "sha256": "0" * 64}, open("engine/pin.json", "w"))
+          P
       - name: Build the pinned pack from the pinned onboarding commit
         env:
           PACK_TOKEN: ${{ secrets.UFA_PACK_TOKEN }} # empty while the onboarding repository is public
@@ -83,54 +115,25 @@ jobs:
           test -f "$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz"
           echo "UFA_PACK_ARCHIVE=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
 
-      - name: F95 pin, fetch, cloud connection, command entry and workflow tests
-        env:
-          UFA_CLOUD_TEST_DSN: postgresql://worker@127.0.0.1:55432/ufa_pin_test
-          UFA_CLOUD_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:55432/ufa_pin_test
-        run: python3 -m pytest -q engine/tests/F95
-
-      - name: The app's engine function and the page worker on the pinned pack and the cloud connection
-        env:
-          UFA_CLOUD_TEST_DSN: postgresql://worker@127.0.0.1:55432/ufa_pin_test
-          UFA_CLOUD_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:55432/ufa_pin_test
+      - name: Seal the trial's own pin
+        if: matrix.engine == 'new'
         run: |
-          python3 -m pytest -q -rs engine/tests/JOIN engine/tests/F102
-          python3 -m pytest -q -rs engine/tests/PAGEWRITER # on its own: it loads the engine out of its own copy of the pack
-
+          python3 - <<'P'
+          import hashlib, json, os
+          pin = json.load(open("engine/pin.json")); pin["sha256"] = hashlib.sha256(open(os.environ["UFA_PACK_ARCHIVE"], "rb").read()).hexdigest()
+          json.dump(pin, open("engine/pin.json", "w"))
+          P
       - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-
-      - name: F93 one campaign through the box door, the app and the door again, on the pinned engine
-        working-directory: apps/web
-        env:
-          POSTGREST_SHA256: b71a3d14938c9539d04080d14ecfb21bf2ee010feb8f20261abd38eabcaf2fac # as in walls.yml
+        with: {node-version: '22'}
+      - if: matrix.code == 'new'
+        shell: bash {0}
         run: |
-          set -euo pipefail
-          npm ci --no-audit --no-fund
-          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz -o "$RUNNER_TEMP/postgrest.tar.xz"
-          echo "$POSTGREST_SHA256  $RUNNER_TEMP/postgrest.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/postgrest.tar.xz" -C "$RUNNER_TEMP"
-          DB_PG_BIN="$PG_BIN" DB_POSTGREST="$RUNNER_TEMP/postgrest" node --import tsx --test --test-name-pattern=F93-A3 tests/database/real-database.test.ts
-
-      - name: Run the pinned pack's own store tests and the engine wall through the cloud connection
+          bad=0
+          for d in engine/tests/*/; do echo "=== $d"; python3 -m pytest -q --tb=short "$d" > /tmp/l 2>&1; r=$?
+            [ $r = 0 ] || [ $r = 5 ] || { bad=1; grep -E "^(FAILED|ERROR|SUBFAIL|E  )" /tmp/l | cut -c1-300 | head -40; }; tail -1 /tmp/l; done
+          exit $bad
+      - if: matrix.code == 'red'
+        shell: bash {0}
         run: |
-          python3 -I engine/tests/F95/pack_checks.py \
-            --pin engine/pin.json \
-            --source "$UFA_PACK_ARCHIVE" \
-            --dsn "postgresql://worker@127.0.0.1:$PG_PORT/ufa_pin_test" \
-            --admin-dsn "postgresql://postgres@127.0.0.1:$PG_PORT/ufa_pin_test"
-
-      - name: Show PostgreSQL log on failure
-        if: failure()
-        run: tail -n 200 "$RUNNER_TEMP/postgres.log" || true
-
-      - name: Stop throwaway PostgreSQL
-        if: always()
-        run: |
-          if [ -n "${PG_BIN:-}" ] && [ -d "$RUNNER_TEMP/pgdata" ]; then
-            "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pgdata" -m immediate stop || true
-          fi
-          rm -rf "$RUNNER_TEMP/pgdata"
+          git checkout edc10e1eebfff5304a9c18db63f5a9440baec75a -- engine/host
+          python3 -m pytest -q --tb=short engine/tests/JOIN -k "written_stop or stopped_version_b" 2>&1 | grep -E "^(FAILED|E  )|passed|failed" | cut -c1-300
