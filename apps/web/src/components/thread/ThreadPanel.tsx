@@ -428,6 +428,16 @@ export function ThreadPanel({
     }
   }
 
+  async function tryAgain() {
+    if (!transport || !chatId) return;
+    try {
+      const result = await transport.tryAgain(chatId);
+      setStopMessage(result.queued ? 'The agent tries again. It starts within a minute.' : 'The agent is not waiting on the model any more.');
+    } catch (error) {
+      setStopMessage(error instanceof Error ? error.message : 'Try again could not be asked.');
+    }
+  }
+
   // Folded away, the box is not on the screen: words for it open the agent first.
   const hidesBox = variant === 'docked' && folded;
   useEffect(() => {
@@ -680,6 +690,11 @@ export function ThreadPanel({
         {view.working && chatId ? (
           <div className="fs-thread-meta">
             <span>The agent is working. Messages you send are added to the queue.</span>
+            {view.active_job?.waiting_on === 'model' ? (
+              <button type="button" className="fs-btn" onClick={() => void tryAgain()}>
+                Try again
+              </button>
+            ) : null}
             {view.active_job && !view.active_job_stop_requested ? (
               <button type="button" className="fs-btn" onClick={() => void stopAgent()}>
                 Stop

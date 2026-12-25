@@ -382,6 +382,12 @@ class TestTurnRunsCommands(ConductorTestCase):
 
 
 class TestToolListAndUnknownTool(ConductorTestCase):
+    def test_a_thinking_model_gets_the_room_the_page_writer_has(self):
+        model = FakeModel([{"state": "done", "text": "Done.", "tool_calls": []}])
+        make_conductor = Conductor(model=model, engine=FakeEngine([], None), emit=lambda event: None)
+        self.assertEqual(make_conductor.run_turn(self.request())["state"], "done")
+        self.assertEqual(model.calls[0]["max_tokens"], 65536, "4,096 cut the thoughts off before the first word")
+
     def test_a2_tool_list_equals_registry_and_invented_name_is_refused_with_nothing_written(self):
         registry = [
             cmd("page.create", "Create a page", ("page_key",)),

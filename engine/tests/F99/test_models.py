@@ -363,7 +363,7 @@ class TestMaxTokens(unittest.TestCase):
                         self.assertEqual(ask()["text"], "Done.")
                     self.assertEqual([one["body"]["max_tokens"] for one in server.requests], rooms)
 
-    def test_turn_max_tokens_reaches_both_wire_formats_and_defaults_to_4096(self):
+    def test_turn_max_tokens_reaches_both_wire_formats_and_leaves_room_to_think(self):
         cases = (
             ("9router_style", "ROUTER_KEY", "Example router", openai_text("Done.")),
             ("provider_style", "PROVIDER_KEY", "Example provider", anthropic_text("Done.")),
@@ -390,7 +390,7 @@ class TestMaxTokens(unittest.TestCase):
                     "company-a", "agent", [{"role": "user", "content": "Hello."}], TOOLS
                 )
                 self.assertEqual(default_result["state"], "done")
-                self.assertEqual(server.request(1)["body"]["max_tokens"], 4096)
+                self.assertEqual(server.request(1)["body"]["max_tokens"], 65536)
 
     def test_turn_max_tokens_reaches_the_owner_allowed_fallback(self):
         chosen_server = StandIn((500, {"error": "down"}))

@@ -43,7 +43,9 @@ CHAT_REF = re.compile(r"^studio:([0-9a-fA-F-]{36})$")
 WORDS_FILE = re.compile(r"\b(draft_file|scores_file)=([\w./-]+)(?: inside the run folder\.)?\s*$")  # how the engine names a session's one file
 NO_MODEL = "No AI model is chosen yet, or it cannot write pages. Choose one in Connections."
 WIRE_FORMATS = {"9router_style": "openai_chat", "provider_style": "anthropic_messages"}
-OWNER_ONLY = ("approval.act",)  # the agent never decides an approval, so it is never offered the command
+# Never offered to the agent: it decides no approval, and an owner who writes here is in the app already, where opening the
+# campaign only starts a cloud computer to say that the app is not turned on.
+NOT_OFFERED = ("approval.act", "campaign.open_workspace")
 PLAN_BUILDS = ("page.build", "pages.plan", "page_set.build")  # these make pages of a plan, so the agent needs the owner's yes to it
 JOB_LINE = "This takes a while, so it is being worked on now."
 WORK_FOR_THE_AGENT = "Ask the agent to do it with this yes."  # the engine's own words (own_actions.py), known to lib/job-runner.ts too
@@ -460,7 +462,7 @@ class EngineBridge:
     def registry(self) -> List[Dict[str, Any]]:
         d = self.dispatcher
         tools = [{"name": name, "description": d.words(name), "input_schema": _plain_schema(d._inputs[name], "actions.json")}
-                 for name in d._handlers if name not in OWNER_ONLY]
+                 for name in d._handlers if name not in NOT_OFFERED]
         for tool in tools:
             named = tool["input_schema"].get("properties", {})
             if tool["name"] == "offer.answer":
@@ -586,11 +588,13 @@ class EngineBridge:
             self.run_id = self.new_run
         inputs = dict(inputs)
         asked = digest(self.run_id, name, inputs)
-        self.asked[asked] = self.asked.get(asked, 0) + 1
-        request_key = "turn:" + digest(*self.turn, asked, self.asked[asked])
-        # A turn cut off after the command and before its Result was kept asks again under the same key.
-        earlier = self.store.result_of(self.company_id, request_key)
-        if earlier and earlier["state"] not in ("refused", "waiting_on_owner"):  # these may have the owner's yes by now
+        earlier = {"state": "refused"}
+        while earlier and earlier["state"] == "refused":  # a turn that goes on counts from 1 again, and a refused command did nothing
+            self.asked[asked] = self.asked.get(asked, 0) + 1
+            request_key = "turn:" + digest(*self.turn, asked, self.asked[asked])
+            # A turn cut off after the command and before its Result was kept asks again under the same key.
+            earlier = self.store.result_of(self.company_id, request_key)
+        if earlier and earlier["state"] != "waiting_on_owner":  # this one may have the owner's yes by now
             return earlier
         try:
             wrong = self.wrong_page(name, inputs)
@@ -713,7 +717,7 @@ def connect_account(dispatcher: Any, company_id: str, account: Mapping[str, Any]
 class AgentModel(ModelConnections):
     """F99's connections, with the engine's dotted command names in the form every provider accepts."""
 
-    def turn(self, company_id, role, messages, tools=(), *, max_tokens=4096):
+    def turn(self, company_id, role, messages, tools=(), *, max_tokens=65536):
         names = {tool["name"].replace(".", "__"): tool["name"] for tool in tools}
         said = [{**m, "tool_calls": [{**c, "name": c["name"].replace(".", "__")} for c in m["tool_calls"]]}
                 if m.get("tool_calls") else m for m in messages]

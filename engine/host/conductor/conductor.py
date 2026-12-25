@@ -73,7 +73,7 @@ class ModelTurns(Protocol):
         messages: Any,
         tools: Any = (),
         *,
-        max_tokens: int = 4096,
+        max_tokens: int = 65536,
     ) -> Mapping[str, Any]:
         ...
 
@@ -368,7 +368,7 @@ def _validate_request(request: Any) -> Dict[str, Any]:
     if not isinstance(max_model_calls, int) or isinstance(max_model_calls, bool) or not 1 <= max_model_calls <= 400:
         raise TurnRequestError("max_model_calls must be a whole number from 1 to 400")
 
-    max_tokens = request.get("max_tokens", 4096)
+    max_tokens = request.get("max_tokens", 65536)  # a model that thinks writes its thoughts into the same room
     if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 1:
         raise TurnRequestError("max_tokens must be a positive whole number")
 

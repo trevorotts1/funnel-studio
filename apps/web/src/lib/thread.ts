@@ -32,6 +32,7 @@ import {
   createJob,
   createSupabaseJobStore,
   requestJobStop,
+  resumeWaitingJob,
   toJobState,
   utcSeconds,
   type JobRow,
@@ -1913,6 +1914,19 @@ export async function stopTurn(
     );
   }
   return { stopped: true, already, job: { ...toJobState(updated), stop_requested: updated.stop_requested } };
+}
+
+// The model did not answer: the owner's "Try again" puts the same turn back in line now, and it goes on from its kept steps.
+export async function tryTurnAgain(deps: ThreadDeps, ctx: ThreadContext, chatId: string): Promise<{ queued: boolean }> {
+  requireWriter(ctx);
+  const companyId = requireId(ctx.companyId, 'company_id');
+  requireId(ctx.userId, 'user_id');
+  const id = requireId(chatId, 'chat_id');
+  await requireChat(deps, companyId, id);
+  const active = activeTurnJob(await chatJobs(deps, companyId, id));
+  if (active?.waiting_on !== 'model') return { queued: false };
+  const job = await resumeWaitingJob(deps.jobs, active.job_id, companyId, clockOf(deps)());
+  return { queued: job?.state === 'queued' };
 }
 
 // ---------------------------------------------------------------------------
