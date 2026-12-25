@@ -22,6 +22,7 @@ import {
   type UndoRevisionView,
 } from './view';
 import { ThreadApprovals } from '../approvals/ThreadApprovals';
+import { StoppedBody } from '../cards/DetailCards';
 import { PUT_IN_BOX_EVENT, putInBox, screenBox } from '../../lib/box';
 import { openAppHref } from '../frame/open-app';
 import {
@@ -55,8 +56,6 @@ const THREAD_CSS = `
 .fs-thread-link-btn { color: var(--fs-accent); text-decoration: underline; }
 .fs-thread-notice { border: 1px solid var(--fs-amber); background-color: var(--fs-amber-soft); color: var(--fs-ink); border-radius: var(--fs-radius-small); padding: var(--fs-space-sm); margin: 0; }
 .fs-thread-stopped { border: 1px solid var(--fs-line); background-color: var(--fs-panel-raised); border-radius: var(--fs-radius-small); padding: var(--fs-space-sm); }
-.fs-thread-stopped h4 { margin: 0 0 var(--fs-space-xs); font-size: var(--fs-text-label); color: var(--fs-ink-muted); text-transform: uppercase; letter-spacing: 0.06em; }
-.fs-thread-stopped ul { margin: 0 0 var(--fs-space-sm); padding-left: var(--fs-space-lg); }
 .fs-thread-queued { border: 1px dashed var(--fs-line); border-radius: var(--fs-radius-small); padding: var(--fs-space-xs) var(--fs-space-sm); color: var(--fs-ink-muted); }
 .fs-thread-edit { display: flex; flex-direction: column; gap: var(--fs-space-xs); margin-top: var(--fs-space-xs); max-width: 100%; }
 .fs-thread-edit textarea { width: 100%; min-height: 64px; background-color: var(--fs-panel-raised); border: 1px solid var(--fs-line); border-radius: var(--fs-radius-small); padding: var(--fs-space-xs); color: var(--fs-ink); }
@@ -151,18 +150,7 @@ function StoppedSummary({ events }: { events: readonly ThreadEvent[] }) {
     <>
       {cards.map(({ event_id, card }) => (
         <section key={event_id} className="fs-thread-stopped" aria-label="What the stop did">
-          <h4>Stopped</h4>
-          <ul>
-            {card.stopped.length > 0 ? card.stopped.map((line, index) => <li key={index}>{line}</li>) : <li>None</li>}
-          </ul>
-          <h4>Finished</h4>
-          <ul>
-            {card.finished.length > 0 ? card.finished.map((line, index) => <li key={index}>{line}</li>) : <li>None</li>}
-          </ul>
-          <h4>Could not be stopped</h4>
-          <ul>
-            {card.could_not_stop.length > 0 ? card.could_not_stop.map((line, index) => <li key={index}>{line}</li>) : <li>None</li>}
-          </ul>
+          <StoppedBody payload={card} />
         </section>
       ))}
     </>

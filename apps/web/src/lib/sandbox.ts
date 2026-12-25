@@ -20,8 +20,9 @@ import { REASON_PICKED_UP, utcSeconds, type JobOutcome, type JobRow, type JobRun
 export const DEFAULT_SANDBOX_IMAGE = 'ufa-worker:latest';
 export const DEFAULT_SANDBOX_VCPUS = 2;
 export const DEFAULT_JOB_TIME_LIMIT_SECONDS = 30 * 60;
-// A page build measured on 25 December 2026 took 27 minutes with one return, and each further return about 19: 65 with every one
-// allowed. It is a ceiling, the computer ends with its job; a full 90 minutes costs at most about half a dollar at Vercel.
+// Page builds measured on 25 December 2026 took 27 and 49 minutes with one return (the words of the second took 26), and a further
+// return takes about 19. With the words at the full 30 minutes Skill 71 gives them, and every return allowed, that is about 72.
+// It is a ceiling, the computer ends with its job; a full 90 minutes costs at most about half a dollar at Vercel.
 export const PAGE_BUILD_TIME_LIMIT_SECONDS = 90 * 60; // no longer than app_open_job_login allows (0030_page_build_login.sql)
 export const DEFAULT_SIGNIN_TIME_LIMIT_MS = 10 * 60 * 1000;
 export const MAX_SANDBOX_TIME_LIMIT_MS = 24 * 60 * 60 * 1000;

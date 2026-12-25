@@ -373,19 +373,25 @@ class ExitLanes(PageWorkerTestBase):
 
         from engine.host.pageworker import worker
 
-        clock, asked, checks = [0.0], [], iter([["too long"], ["too long"], ["too long"]])
-        out = self.run_dir / "copy.md"
+        clock, asked, out = [0.0], [], self.run_dir / "copy.md"
 
         def work(route, brief, material, max_tokens, timeout, outputs=None):
             asked.append(round(timeout))
-            clock[0] += 300
+            clock[0] += 300 if len(asked) > 1 else draft
             return {"copy.md": "words"}, None
 
         guard = SimpleNamespace(outputs={"copy.md": out}, run_dir=self.run_dir, write_outputs=lambda files, partial: out.write_text("words"))
-        with mock.patch.object(worker, "_work", work), mock.patch.object(worker, "_failures", lambda *_: next(checks)), \
-                mock.patch.object(worker.time, "monotonic", lambda: clock[0]), self.assertRaises(worker.ItemFailed):
-            worker._work_checked(None, {"text": "Write it."}, "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
-        self.assertEqual(asked, [300, 300, 280], "the third starts at 600 seconds and must end by 880")
+        # Skill 71's runner says how long the session has; one from before 1.3.54 says nothing and gives 900 seconds.
+        # A real draft was home after 847: no repair of it fits into 900, and every one fits into 1800.
+        for told, draft, expected in ((None, 300, [300, 300, 280]), ("900", 300, [300, 300, 280]), ("900", 847, [300]),
+                                      ("1800", 847, [300, 300, 300, 300])):
+            with self.subTest(told=told, draft=draft), mock.patch.dict(os.environ, {"SKILL71_WORKER_SECONDS": told} if told else {}), \
+                    mock.patch.object(worker, "_work", work), mock.patch.object(worker, "_failures", lambda *_: ["too long"]), \
+                    mock.patch.object(worker.time, "monotonic", lambda: clock[0]), self.assertRaises(worker.ItemFailed):
+                clock[0] = 0.0
+                asked.clear(), out.unlink(missing_ok=True)
+                worker._work_checked(None, {"text": "Write it."}, "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
+            self.assertEqual(asked, expected)
 
     def test_a2_model_cannot_make_the_item_exits_3(self):
         bad = self.serve(openai_answer("I cannot make this page or prompt."))

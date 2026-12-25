@@ -1255,6 +1255,24 @@ class Engine(unittest.TestCase):
         self.assertEqual([state[one] for one in mine], [("running", True), ("stopped", True), ("done", False)])
         self.assertEqual([state[one] for one in others], [("queued", False)] * 2)
 
+    def test_the_stop_card_names_the_build_that_was_told_to_stop_and_none_that_is_over(self):
+        from ufa.core.contracts import tables
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.page_yes(run_id, "apr_yes")
+        StandInModel.script[:] = [("page__build", inputs)]
+        job = self.turn("turn-build", "build it")[1]["long_job_id"]
+        for nth, (state, named) in enumerate((("done", 0), ("failed", 0), ("running", 1), ("stopped", 1))):
+            with self.subTest(state):
+                self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", state, self.company, job)
+                StandInModel.script[:] = [("campaign__stop", {"run_id": run_id}), "Stopped."]
+                self.assertEqual(self.turn(f"turn-stop-{nth}", "stop it")[1]["final_text"], "Stopped.")
+                text, = self.sql("SELECT result_text FROM ufa.commands WHERE client_id = %s AND command_text::jsonb ->> 'action' = 'campaign.stop' "
+                                 "ORDER BY seq DESC LIMIT 1", self.company)[0]
+                details = json.loads(text)["details"]
+                self.assertEqual(len(details["to_reconcile"]), named, details)
+
     def test_version_b_is_the_idea_on_the_card_or_nothing_is_built(self):
         from ufa.core.contracts import tables
         try:

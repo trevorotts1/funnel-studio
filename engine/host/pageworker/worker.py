@@ -52,9 +52,10 @@ SHORT_TEXTS = "finished_words"  # the criterion the engine's desk asks a copy re
 NAMED_CRITERIA = re.compile(r"^Criteria the review must score: (.+)$", re.M)  # the names desk.py criteria() gives, the one above among them
 LOWEST_SCORE = 8  # Skill 71's stage contract, for the copy
 MAX_REPAIRS = 3  # the copy guides' own limit
-SESSION_SECONDS = 880  # Skill 71's runner ends a writer after 900 seconds
+SESSION_SECONDS = 900  # when Skill 71's runner ends a writer; a runner that gives a stage another time says so (SKILL71_WORKER_SECONDS)
 REVIEW_SECONDS = 580  # and a reviewer after 600
-LAST_ASK_SECONDS = 650  # the longest answer of a model that thinks took 190 seconds, so a repair asked for by now still ends in time
+END_SECONDS = 20  # the last answer is home this long before the session's end
+ASK_SECONDS = 250  # the longest answer of a model that thinks took 190 seconds: with less than this left, no repair is asked for
 RETURNED = "The reviewer failed this item. Defects:"  # the runner's own words when a review sends an item back
 DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TIMEOUT = 60.0
@@ -626,6 +627,7 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
     """Make every output that is not there yet, then have the writer repair what the checks or a reviewer refused.
     Answers the outputs and the writer's own notes."""
     started, notes = time.monotonic(), []
+    session = float(os.environ.get("SKILL71_WORKER_SECONDS") or SESSION_SECONDS)
 
     def on_disk() -> Dict[str, str]:
         found = {key: path.read_text(encoding="utf-8") for key, path in guard.outputs.items() if path.is_file()}
@@ -645,12 +647,12 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
     _, returned, defects = brief["text"].partition(RETURNED)
     failures = [defects.split("\n\n")[0].strip()] if returned else _failures(desk, skill_root, guard.run_dir, stage)
     for _ in range(MAX_REPAIRS):
-        if not failures or time.monotonic() - started > LAST_ASK_SECONDS:
+        if not failures or time.monotonic() - started > session - ASK_SECONDS:
             break
         asked = {**brief, "text": brief["text"] + "\n\n## What is wrong with the files now\n\n" + "\n".join(f"- {one}" for one in failures)
                  + "\n\nReturn every file that has to change, whole, and no other. Change only what these lines name, "
                  "and carry a changed sentence into every file that holds it."}
-        files, note = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, SESSION_SECONDS - (time.monotonic() - started)))
+        files, note = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, session - END_SECONDS - (time.monotonic() - started)))
         notes.append(note)
         guard.write_outputs(files, partial=True)
         failures = _failures(desk, skill_root, guard.run_dir, stage)

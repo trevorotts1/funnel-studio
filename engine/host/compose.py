@@ -307,6 +307,7 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
     dispatcher.engine = engine  # it holds the scheduler, which the timed work asks
     host.begun = note_begun(engine.store)
     files_before_the_record(host, engine.store)
+    only_work_that_is_not_over(host, engine.store)
     host.composed = True  # from here on a call for a skill comes from a command
     match_page = dispatcher._handlers["ads.match_page"]
 
@@ -452,6 +453,22 @@ def files_before_the_record(host: Any, store: Any) -> None:
         return put(kind, record)
 
     store.transaction, store.put = files_first, put_a_page_last
+
+
+def only_work_that_is_not_over(host: Any, store: Any) -> None:
+    """The sandbox answers under a key of its own, so a command whose job is over still reads `running`, and the owner's Stop card named
+    pages that were finished long before."""
+    if host.sandbox:  # a job's own login does not read the list of jobs
+        return
+    open_commands = store.open_commands
+
+    def not_over(client_id: str, run_id: str) -> List[Any]:
+        over = {key for (key,) in rows(host, "SELECT c.request_key FROM commands c JOIN public.jobs j ON j.company_id::text = c.client_id "
+                                             "AND j.id::text = c.result_text::jsonb -> 'details' ->> 'job_id' WHERE c.client_id = %s "
+                                             "AND c.run_id = %s AND c.result_state = 'running' AND j.state IN ('done', 'failed')", (client_id, run_id))}
+        return [command for command in open_commands(client_id, run_id) if command["request_key"] not in over]
+
+    store.open_commands = not_over
 
 
 def note_begun(store: Any) -> List[Any]:

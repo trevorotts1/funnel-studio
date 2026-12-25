@@ -637,6 +637,21 @@ test('F75-A3: stop asks the job to stop once and the screen shows the stored sto
   const secondHtml = renderPanel(secondView);
   assert.ok(secondHtml.includes('Another thing stopped'));
   assert.ok(!secondHtml.includes('Stopped: writing the headline'));
+
+  // A stop that worked says nothing of one that failed: a real card read "Could not be stopped" and "None".
+  h.events.list.length = 0;
+  h.events.add({
+    event_id: 'event_stop_card_3',
+    chat_id: chatId,
+    turn_id: sent.json.turn.turn_id,
+    kind: 'card',
+    card_kind: 'stopped',
+    card: { stopped: ['Told to stop: the page'], finished: [], could_not_stop: [] },
+    created_at: '2026-12-23T08:00:14Z',
+  });
+  const worked = renderPanel((await get(h.route, TOKEN_OWNER_A, { chat_id: chatId })).json.view as ThreadView);
+  assert.ok(worked.includes('Told to stop: the page'));
+  assert.doesNotMatch(worked, /could not be stopped|already finished|>None</i);
 });
 
 test('F75-A3: stop also stops the long jobs of this chat, with a turn at work and without one, and nobody else\'s', async () => {
