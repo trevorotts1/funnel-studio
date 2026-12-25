@@ -78,11 +78,11 @@ class Played(BaseHTTPRequestHandler):
     def log_message(self, *args):
         return
 
-    def say(self, body, kind="application/json", status=200):
+    def say(self, body, kind="application/json", status=200, **more):
         data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
         self.send_response(status)
         for name, value in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Access-Control-Allow-Origin", "*"),
-                            ("Access-Control-Allow-Headers", "*")):
+                            ("Access-Control-Allow-Headers", "*"), *((name.replace("_", "-"), value) for name, value in more.items())):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
@@ -111,9 +111,15 @@ class Played(BaseHTTPRequestHandler):
             return self.app(path, json.loads(body) if body else None)
         if host in (PREVIEW, AGENCY_LINKS):
             return self.preview(test.state["pages"][path.rsplit("/", 1)[1]])
+        if host == LIVE and test.state.get("shielded"):  # whether a page is there or not
+            return self.say("<p>Performing security verification</p>", "text/html", 403, cf_mitigated="challenge")
         if host == LIVE:  # a visitor gets a page here once the owner has clicked Publish
             page = next((p for p in test.state["pages"].values() if p["id"] in test.clicked and p["seo"].get("canonical") == f"https://{LIVE}{path}"), None)
             return self.preview(page) if page else self.say("<p>Not here.</p>", "text/html", 404)
+        if host == SERVICES and path == "/funnels/funnel/list":  # a new funnel has no domain
+            rows = [{"_id": one["id"], "name": one["name"], "domainId": "domain-1" if test.state.get("shielded") else "", "steps": [{"pages": [page]} for page in one["pages"]]}
+                    for one in test.state["funnels"].values()]
+            return self.say({"funnels": rows, "count": len(rows)})
         if host == SERVICES:  # the one thing Skill 44 writes here: a tag on a contact
             if self.command == "POST":
                 test.tags += json.loads(body)["tags"]
@@ -409,7 +415,7 @@ class RealPublish(join.Engine):
 
     def install(self, run_id, version, funnel_id=None, wanted="done"):
         page = self.save_version(run_id, version)
-        inputs = {"page_key": "solo", "version": version, "revision": 1, "funnel_id": funnel_id, "funnel_name": None if funnel_id else "Solo owners",
+        inputs = {"page_key": "solo", "version": version, "revision": 1, "funnel_id": funnel_id, "funnel_name": None if funnel_id else f"Solo owners {version}",
                   "page_id": None, "page_name": f"Solo {version}", "path": f"/solo-{version.lower()}", "chooser_file": None, "seo": {
                       "title": f"Planning morning {version}", "description": "A quiet planning morning for solo owners.", "author": "Example Owner",
                       "keywords": ["planning morning", "solo owners", "calendar"], "canonical": f"https://www.example.com/solo-{version.lower()}"}}
@@ -417,10 +423,10 @@ class RealPublish(join.Engine):
         self.assertEqual(answer["state"], wanted, answer)
         return answer if wanted == "failed" else answer["details"]
 
-    def yes(self, run_id, kind, action, target, key, more_kind="page"):
+    def yes(self, run_id, kind, action, target, key, more_kind="page", plan="Do this one thing."):
         """The owner's yes, asked for by the engine and given in the app."""
         soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        request = {"kind": kind, "action": action, "object": {"kind": more_kind, "id": target, **({"revision": 1} if more_kind == "page" else {})}, "plan": "Do this one thing.",
+        request = {"kind": kind, "action": action, "object": {"kind": more_kind, "id": target, **({"revision": 1} if more_kind == "page" else {})}, "plan": plan,
                    "audience": "Solo owners", "amount": None, "expires_at": soon, "undo": "It can be put back."}
         asked = self.ask(self.engine_command(run_id, "approval.ask", {"request": request}, target, key, kind=more_kind))
         self.assertEqual(asked["state"], "done", asked)
@@ -437,7 +443,8 @@ class RealPublish(join.Engine):
             version["page_id"] = None  # no install writes it: the yes must find the page by what Skill 6 made
         self.store.put("destination", destination)
         a = self.install(run_id, "A")
-        b = self.install(run_id, "B", funnel_id=a["funnel_id"])
+        b = self.install(run_id, "B")  # in a funnel of its own: the domain of A's opens every page there
+        self.assertNotEqual(a["funnel_id"], b["funnel_id"])
         self.assertEqual([p["name"] for p in self.state["pages"].values()], ["Solo A", "Solo B"])
         for version, made in (("A", a), ("B", b)):
             self.assertIn(f"Start today, version {version}", self.state["pages"][made["page_id"]]["blocks"][0]["html"])
@@ -454,6 +461,37 @@ class RealPublish(join.Engine):
         self.skill_6s_gate(run_id, approval_id, a, b)
         self.the_owners_click(run_id, approval_id, page, a["page_id"])
 
+    def test_a_page_behind_a_bot_check_is_kept_as_seen_by_the_owner_and_only_on_that_word(self):
+        from ufa.adapters.skill06 import guards
+        if not hasattr(guards, "seen_there"):
+            self.skipTest("the pinned engine does not know a bot check yet")
+        run_id = self.start()
+        from ufa.core.contracts import contract_tests
+        self.store.put("destination", contract_tests.example("destination", client_id=self.company, run_id=run_id))
+        made = self.install(run_id, "A")
+        page, inputs = f"{run_id}:solo:A", {"page_key": "solo", "version": "A", "revision": 1, "page_id": made["page_id"]}
+        self.state["shielded"] = True  # the owner chose the domain, and it shows every program a bot check
+
+        def act(approval_id):
+            return self.result(self.engine_command(run_id, "approval.act", {"approval_id": approval_id}, run_id, f"act-{approval_id}", kind="campaign"), run_id)
+
+        first = act(self.yes(run_id, "publish", "page.publish", page, "ask-publish"))
+        self.assertEqual((first["state"], first["failure_code"]), ("refused", "unavailable"), first)
+        join.StandInModel.script[:] = [("page__publish", inputs), "Sent."]
+        self.turn("turn-looked", "I published it.")
+        job_id, login, done = self.carry_out(run_id)
+        self.finish(job_id, login)
+        told = self.answered("page.publish", done)
+        says = f"I opened https://{LIVE}/solo-a in a private browser window and saw version A of solo there, the same as its preview."
+        self.assertEqual((told["state"], told["details"].get("plan")), ("refused", says), told)
+        self.assertIsNone(self.store.get(self.company, "skill06_publish", f"{page}:r1"), "the first yes alone never makes it live")
+        approval_id = self.yes(run_id, "publish", "page.publish", page, "ask-seen", plan=told["details"]["plan"])
+        live = act(approval_id)
+        self.assertEqual(live["state"], "done", live)
+        kept = self.store.get(self.company, "skill06_publish", f"{page}:r1")["body"]
+        self.assertEqual((kept["published"], kept["approval_id"], kept["read_back_at"]), (True, approval_id, None))
+        self.assertTrue(kept["seen_by_owner_at"])
+
     def test_the_same_where_the_agency_gives_preview_links_at_its_own_address(self):
         self.state["preview_host"] = AGENCY_LINKS
         self.test_two_versions_go_in_and_skill_6s_publish_gate_reads_the_owners_yes()
@@ -463,9 +501,9 @@ class RealPublish(join.Engine):
     def test_a_preview_link_convert_and_flow_does_not_serve_stays_shut_and_the_job_says_so(self):
         self.state["preview_host"], self.aliases = AGENCY_LINKS, {}
         answer = self.install(self.start(), "A", wanted="failed")
-        why = ("Block solo-b01 failed: The page is saved as a draft in Convert & Flow but was not checked, because its Preview link points to "
-               f"{AGENCY_LINKS}, which could not be confirmed as Convert & Flow's own.")
-        self.assertEqual((answer["message"], self.job_said), (why, why))
+        self.assertEqual(answer["message"], self.job_said)
+        self.assertRegex(answer["message"], "^Block solo-b01 failed: The page is saved (as a draft in Convert & Flow|in Convert & Flow, not published,) but was not checked, "
+                         f"because its Preview link points to {re.escape(AGENCY_LINKS)}, which could not be confirmed as Convert & Flow's own\\.$")
         self.assertEqual(answer["details"]["page_id"], "page-1")
         self.assertNotIn("preview_host", self.store.find(self.company, "binding")[0])
         self.assertFalse([host for _, host, _ in self.asked if host == AGENCY_LINKS])

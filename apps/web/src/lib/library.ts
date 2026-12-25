@@ -73,8 +73,8 @@ export const ABILITIES: readonly AbilityDefinition[] = [
   {
     ability_id: 'install_it',
     name: 'Install it',
-    purpose: 'Put a page into Convert & Flow as a draft, then live on your yes.',
-    ready_sentence: 'Install my page in Convert & Flow as a draft.',
+    purpose: 'Put a page into Convert & Flow, then on your web address after your yes.',
+    ready_sentence: 'Install my page in Convert & Flow without publishing it.',
     operations: ['page.install', 'page.publish'],
     skills: ['06-ghl-install-pages'],
     needs_domain: true,

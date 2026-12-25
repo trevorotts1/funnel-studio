@@ -328,6 +328,10 @@ class WebPages(unittest.TestCase):
         Site.pages["www.example.com", "/class"] = (200, HTML, b"x" * (self.website.MAX_BYTES + 5000))
         self.assertEqual(len(fetch("https://www.example.com/class").text), self.website.MAX_BYTES)
 
+    def test_a_web_page_behind_a_bot_check_is_not_read(self):
+        Site.pages["www.example.com", "/class"] = (403, {**HTML, "cf-mitigated": "challenge"}, b"Performing security verification")
+        self.assertEqual(self.scan()["refused"], "The page answered 403, so nothing was read.")
+
     def test_a_page_that_drips_is_given_up_at_the_time_limit(self):
         def drip():
             for _ in range(30):
@@ -397,6 +401,16 @@ class OwnPages(unittest.TestCase):
                 for address in ("https://other.example.net/", "https://www.example.com.other.example.net/", "http://www.example.com/class",
                                 "https://www.example.com:8443/class"):
                     self.assertEqual((part._read(address)["ok"], self.connected), (False, []), address)
+
+    def test_a_bot_check_is_told_apart_from_a_page_that_refuses_and_is_asked_once(self):
+        Site.pages["www.example.com", "/class"] = (403, {**HTML, "cf-mitigated": "challenge"}, b"Performing security verification")
+        Site.pages["www.example.com", "/shut"] = (403, HTML, b"Forbidden")
+        read = self.engine.finish.http_get
+        checked, shut, gone = (read(f"https://www.example.com/{path}") for path in ("class", "shut", "gone"))
+        self.assertEqual((checked["ok"], checked["status"], checked["body"], checked.get("bot_check")), (False, 403, "", True))
+        self.assertEqual((shut["status"], shut.get("bot_check"), gone["status"], gone.get("bot_check")), (403, None, 404, None))
+        self.assertEqual(len(Site.asked), 3, "nobody tries again in another guise")
+        self.assertIn("UltimateFunnelBot", Site.asked[0][2]["User-Agent"])
 
     def test_the_installer_reads_a_forms_own_public_page_and_nothing_else_there(self):
         host = "api.leadconnectorhq.com"

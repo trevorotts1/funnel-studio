@@ -170,7 +170,7 @@ class Toolbox:
                 "embed_refused": embed_refused,
                 "method": method,
                 "message": clip_plain(prefix + f"Installed {len(blocks)} code block(s) in Convert & Flow "
-                                       "in section order as a draft."),
+                                       "in section order."),
                 "blocks": copy.deepcopy(blocks),
                 "engine_result": result,
                 "engine_called": True,
