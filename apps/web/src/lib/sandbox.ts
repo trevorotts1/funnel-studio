@@ -725,9 +725,10 @@ async function outputText(result: SandboxCommand): Promise<string> {
 }
 
 // Vercel's client sends a start again when its answer is lost, so the same start can arrive twice. The second
-// starts nothing: it waits for the first and ends as the first did.
+// starts nothing: it waits for the first and ends as the first did. The shell makes the mark itself (set -C):
+// the mkdir of some systems (Ubuntu 26.04) looks first and makes after, and then both starts win.
 export const RUN_ONCE = `
-if mkdir "$0.once" 2>/dev/null; then "$@" 2>"$0.said"; echo $? >"$0.code"; fi
+if (set -C; : >"$0.once") 2>/dev/null; then "$@" 2>"$0.said"; echo $? >"$0.code"; fi
 until [ -s "$0.code" ]; do sleep 1; done
 cat "$0.said" >&2
 exit "$(cat "$0.code")"`;
