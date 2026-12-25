@@ -64,8 +64,12 @@ jobs:
         if: matrix.engine == 'new'
         run: |
           python3 - <<'P'
+          p = "engine/tests/JOIN/test_engine_function.py"; t = open(p).read()
+          t = t.replace("""        self.store.put("offer", records.new(\n            "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",\n            record_id=run_id""", """        told = {"deliverables": "a jar; a card; a class; a recording; a plan", "page_pictures": "\\n".join(f"https://www.example.com/{number}.jpg A picture" for number in range(9))}\n        self.store.put("offer", records.new(\n            "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",\n            record_id=run_id""", 1)
+          assert "told = {" in t
+          t = t.replace('"value": "said", "source"', '"value": told.get(name, "said"), "source"', 1); open(p, "w").write(t)
           import json
-          json.dump({"version": "1.0.9", "commit": "32032ae97a54ef9efa65b36514828e3b2af07df8", "sha256": "0" * 64}, open("engine/pin.json", "w"))
+          json.dump({"version": "1.0.9", "commit": "a51370f84144cb867f99b389ab7021a29f5bc2b3", "sha256": "0" * 64}, open("engine/pin.json", "w"))
           P
       - name: Build the pinned pack from the pinned onboarding commit
         env:
@@ -100,8 +104,8 @@ jobs:
         shell: bash {0}
         run: |
           bad=0
-          for d in engine/tests/JOIN/ engine/tests/F102/ engine/tests/F107/; do echo "=== $d"; python3 -m pytest -q --tb=short "$d" > /tmp/l 2>&1; r=$?
-            [ $r = 0 ] || [ $r = 5 ] || { bad=1; grep -E "^(FAILED|ERROR|SUBFAIL|E  )" /tmp/l | cut -c1-3000 | head -40; }; tail -1 /tmp/l; done
+          for d in engine/tests/*/; do echo "=== $d"; python3 -m pytest -q --tb=short "$d" > /tmp/l 2>&1; r=$?
+            [ $r = 0 ] || [ $r = 5 ] || { bad=1; grep -E "^(FAILED|ERROR|SUBFAIL|E  )" /tmp/l | cut -c1-300 | head -40; }; tail -1 /tmp/l; done
           exit $bad
       - if: matrix.code == 'red'
         shell: bash {0}

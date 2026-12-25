@@ -101,6 +101,7 @@ class Look(unittest.TestCase):
         self.assertEqual(shown((1440, 18553), (1440, 900)), (1440, 900))
         self.assertEqual(shown((780, 9000), (390, 844)), (780, 1688), "a picture at twice the page's width")
         self.assertEqual(shown((390, 700), (390, 844)), (390, 700), "a page shorter than the screen")
+        self.assertEqual([shown((390, 844), (390, 844)), shown((780, 1688), (390, 844))], [(390, 844), (780, 1688)], "Skill 71 cut it already")
         self.assertEqual(shown((390, 21864)), (36, 2000))
 
     @unittest.skipUnless(ARCHIVE and importlib.util.find_spec("PIL"), "needs the pinned pack and Pillow")
