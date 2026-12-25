@@ -598,6 +598,11 @@ def _work(route: Route, brief: Dict[str, Any], material: str,
     else:
         files = data
         extra_note = None
+    if isinstance(files, dict) and "note" in files and "note" not in brief["outputs"]:
+        # Many models put the note the brief asks for among the files. Only this one key; every other unnamed file is refused.
+        files = dict(files)
+        misplaced = files.pop("note")
+        extra_note = extra_note or (misplaced if isinstance(misplaced, str) else None)
     return files, extra_note
 
 
@@ -614,9 +619,10 @@ def _failures(desk: Path, skill_root: Path, run: Path, stage: str) -> List[str]:
 
 
 def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: WriteGuard, desk: Path, skill_root: Path,
-                  stage: str, max_tokens: int, timeout: float) -> List[Path]:
-    """Make every output that is not there yet, then have the writer repair what the checks or a reviewer refused."""
-    started = time.monotonic()
+                  stage: str, max_tokens: int, timeout: float) -> Tuple[List[Path], str]:
+    """Make every output that is not there yet, then have the writer repair what the checks or a reviewer refused.
+    Answers the outputs and the writer's own notes."""
+    started, notes = time.monotonic(), []
 
     def on_disk() -> Dict[str, str]:
         found = {key: path.read_text(encoding="utf-8") for key, path in guard.outputs.items() if path.is_file()}
@@ -630,7 +636,8 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
         if key in made:
             continue
         # The first file is written from the guides, the others from the files before them.
-        files, _ = _work(route, brief, shown(made) or material, max_tokens, timeout, [key])
+        files, note = _work(route, brief, shown(made) or material, max_tokens, timeout, [key])
+        notes.append(note)
         guard.write_outputs({name: text for name, text in files.items() if name == key} or files, partial=True)
     _, returned, defects = brief["text"].partition(RETURNED)
     failures = [defects.split("\n\n")[0].strip()] if returned else _failures(desk, skill_root, guard.run_dir, stage)
@@ -640,12 +647,13 @@ def _work_checked(route: Route, brief: Dict[str, Any], material: str, guard: Wri
         asked = {**brief, "text": brief["text"] + "\n\n## What is wrong with the files now\n\n" + "\n".join(f"- {one}" for one in failures)
                  + "\n\nReturn every file that has to change, whole, and no other. Change only what these lines name, "
                  "and carry a changed sentence into every file that holds it."}
-        files, _ = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, SESSION_SECONDS - (time.monotonic() - started)))
+        files, note = _work(route, asked, shown(on_disk()), max_tokens, min(timeout, SESSION_SECONDS - (time.monotonic() - started)))
+        notes.append(note)
         guard.write_outputs(files, partial=True)
         failures = _failures(desk, skill_root, guard.run_dir, stage)
     if failures:
         raise ItemFailed("; ".join(failures))
-    return list(guard.outputs.values())
+    return list(guard.outputs.values()), "\n\n".join(filter(None, notes))
 
 
 def _review(route: Route, brief: Dict[str, Any], material: str,
@@ -802,7 +810,7 @@ def run_item(
     try:
         if kind == "work":
             if desk is not None:
-                written, model_note = _work_checked(route, brief, material, write_guard, desk, skill_root, stage, max_tokens, timeout), None
+                written, model_note = _work_checked(route, brief, material, write_guard, desk, skill_root, stage, max_tokens, timeout)
             else:
                 files, model_note = _work(route, brief, material, max_tokens, timeout)
                 written = write_guard.write_outputs(files)

@@ -444,6 +444,41 @@ class PathGuards(PageWorkerTestBase):
             with self.assertRaises(PathRefused):
                 guard.write_text(self.run_dir / target, "no")
 
+    def test_a_note_among_the_files_is_the_note_and_nothing_else_is_let_through(self):
+        words = {"copy/public-copy.md": "# Copy\n"}
+        note = note_for(self.run_dir, "copy", "stage", "work")
+        brief = work_brief(self.run_dir, note, "Stage copy, item stage.", ["copy/public-copy.md"])
+        for answer in ({"files": {**words, "note": "The price is left out."}}, {**words, "note": "The price is left out."}):
+            self.route_file(self.serve(openai_answer(json.dumps(answer))))
+            result = self.runner.start("copy", "stage", "work", brief)
+            self.assertEqual(result["exit"], EXIT_OK, result["stderr"])
+            self.assertIn("The price is left out.", note.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(path.relative_to(self.run_dir).as_posix() for path in self.run_dir.rglob("*")
+                                    if path.is_file() and "briefs" not in path.parts),
+                             ["copy/public-copy.md", "private/notes/copy-stage-work.md"])
+            (self.run_dir / "copy" / "public-copy.md").unlink()
+        for other in ("note.md", "Note", "./note", "notes", "copy/note", "private/notes/note"):
+            self.route_file(self.serve(openai_answer(json.dumps({"files": {**words, other: "words"}}))))
+            result = self.runner.start("copy", "stage", "work", brief)
+            self.assertEqual(result["exit"], EXIT_ITEM_FAILED, other)
+            self.assertIn("write outside the named outputs", result["stderr"])
+            self.assertFalse((self.run_dir / "copy" / "public-copy.md").exists(), other)
+
+    def test_a_note_among_the_files_of_a_checked_item_reaches_the_note_file(self):
+        from unittest import mock
+
+        from engine.host.pageworker import worker
+
+        note = note_for(self.run_dir, "copy", "stage", "work")
+        note.parent.mkdir(parents=True)
+        guard = WriteGuard(self.run_dir, self.skill_root, ["copy/public-copy.md"], note)
+        said = [json.dumps({"files": {"copy/public-copy.md": text, "note": f"About {text}."}}) for text in ("one", "two")]
+        checks = iter([["too short"], []])
+        with mock.patch.object(worker, "_complete", lambda *_: said.pop(0)), mock.patch.object(worker, "_failures", lambda *_: next(checks)):
+            paths, notes = worker._work_checked(None, {"text": "Write it.", "objective": "", "path": note, "outputs": ["copy/public-copy.md"]},
+                                                "", guard, Path("desk.py"), self.skill_root, "copy", 65536, 300)
+        self.assertEqual((paths[0].read_text(), notes), ("two", "About one.\n\nAbout two."))
+
     def test_a3_reads_outside_the_brief_are_refused(self):
         (self.run_dir / "copy").mkdir()
         (self.run_dir / "copy" / "input.md").write_text("named input\n")
