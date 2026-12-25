@@ -1071,16 +1071,17 @@ class Engine(unittest.TestCase):
         self.assertEqual(agent_sends(), jobs)
 
     def test_a_yes_to_one_page_is_none_to_the_pages_of_every_group(self):
-        from ufa.campaign.commands import ideas
+        from ufa.campaign.personas.module import _bounded_id
         from ufa.core.contracts import records
-        if not hasattr(ideas, "page_count"):
+        try:
+            from ufa.campaign.commands.ideas import page_count  # noqa: F401
+        except ImportError:
             self.skipTest("the pinned engine does not count the pages yet")
-        from ufa.campaign.personas.module import _set_id
         run_id = self.start()
         self.offer_answered(run_id)
         self.store.put("audience_set", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="audience_set",
-            record_id=_set_id(run_id), revision=1, body={"status": "confirmed", "audiences": [{"tag": tag} for tag in ("solo", "teams", "makers")]}))
+            record_id=_bounded_id(run_id, "audiences", prefix="set"), revision=1, body={"status": "confirmed", "audiences": [{"tag": tag} for tag in ("solo", "teams", "makers")]}))
         words = "This builds 7 pages: one main page, and for each of the 3 groups of people a page in two versions, A and B."
         one = "Build one sales page, version A."
 
