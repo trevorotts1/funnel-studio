@@ -88,6 +88,21 @@ class Look(unittest.TestCase):
             self.assertEqual(look._ask(connection, model, [{"type": "text", "text": "Look."}]), "I see words but no picture.")
         self.assertEqual(rooms, [(65536, 300), (32768, 300)])
 
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
+    def test_an_open_form_is_shown_at_its_own_size_and_a_whole_page_as_before(self):
+        """The form stands over the first screen of a page many screens tall: scaled whole, it was 36 and 155 pixels wide."""
+        from PIL import Image
+
+        def shown(size, first_screen=None):
+            Image.new("RGB", size, "white").save(self.root / "page.png")
+            return Image.open(io.BytesIO(base64.b64decode(look._picture(self.root / "page.png", first_screen)["data"]))).size
+
+        self.assertEqual(shown((390, 21864), (390, 844)), (390, 844))
+        self.assertEqual(shown((1440, 18553), (1440, 900)), (1440, 900))
+        self.assertEqual(shown((780, 9000), (390, 844)), (780, 1688), "a picture at twice the page's width")
+        self.assertEqual(shown((390, 700), (390, 844)), (390, 700), "a page shorter than the screen")
+        self.assertEqual(shown((390, 21864)), (36, 2000))
+
     @unittest.skipUnless(ARCHIVE and importlib.util.find_spec("PIL"), "needs the pinned pack and Pillow")
     def test_a_model_that_sees_takes_both_looks_with_the_real_skill_71(self):
         from PIL import Image
@@ -96,7 +111,7 @@ class Look(unittest.TestCase):
             pack.extractall(self.root / "pack", filter="data")
         skill = next((self.root / "pack").rglob("visual_check.py")).parents[1]
         letters = json.loads((skill / "assets/visual-standards/sight-test/letters.json").read_text(encoding="utf-8"))
-        shown = []
+        shown, sizes = [], []
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -110,6 +125,8 @@ class Look(unittest.TestCase):
             if content[-1].get("text", "").startswith("You gave these scores: "):
                 return json.dumps({line: NOTE for line in json.loads(content[-1]["text"].split("\n\n")[1].split("refused: ", 1)[1])})
             shown.append(len(pictures))
+            roles = [part["text"][8:-1] for part in content if part["type"] == "text" and part["text"].startswith("Picture ")]
+            sizes.append({role: Image.open(io.BytesIO(base64.b64decode(one))).size for role, one in zip(roles, pictures, strict=True)})
             brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
             scores = {line: {"score": 9, "note": NOTE} for line in brief["lines_to_score"]}
             scores[brief["lines_to_score"][0]]["note"] = "The heading and the button line up and every word is easy to read."  # it names no place
@@ -122,7 +139,7 @@ class Look(unittest.TestCase):
             Image.new("RGB", (width, 2600), "white").save(self.look / f"{width}.png")
         writer, _ = host._page_worker()
         self.assertGreaterEqual(int(writer[writer.index("--max-tokens") + 1]), 65536, "a model that thinks used up to 56,821 for one file")
-        named = [f"--picture=full-{width}={width}.png" for width in (390, 1440)]
+        named = [f"--picture={kind}-{width}={width}.png" for kind in ("full", "form") for width in (390, 1440)]
         script = str(skill / "scripts/visual_check.py")
         result = self.look / "private/visual-check/look-only/result.json"
 
@@ -139,6 +156,9 @@ class Look(unittest.TestCase):
         self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["status"], "passed")
         self.assertEqual(len(shown), 4, "two looks each time")
         self.assertGreater(min(shown), 4, "every picture of the packet is shown")
+        for size in sizes:
+            self.assertEqual((size["form-390"], size["form-1440"]), ((390, 844), (1440, 900)), "the open form's own screen, not the whole page")
+            self.assertEqual(size["full-390"], (300, 2000), "the whole page as before")
 
 
 if __name__ == "__main__":
