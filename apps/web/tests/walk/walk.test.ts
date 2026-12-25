@@ -239,7 +239,7 @@ test('WALK: one client from start to finish', async (t) => {
   const holdsTheOwnersAnswers = (html: string, headline: string) => {
     const { business_name, offer_name, checkout_url, page_pictures, price } = stack.ownersAnswers;
     const library = page_pictures.slice(0, page_pictures.indexOf('/media/')).replace('https://', '');
-    for (const words of [headline, business_name, offer_name, checkout_url, library]) assert.ok(html.includes(words), `the page does not hold: ${words}`);
+    for (const words of [headline, business_name, offer_name, checkout_url, library]) assert.ok(html.replace(/&nbsp;|\u00a0/g, ' ').includes(words), `the page does not hold: ${words}`);
     assert.ok(!html.includes(price), 'the page shows the price');
   };
 

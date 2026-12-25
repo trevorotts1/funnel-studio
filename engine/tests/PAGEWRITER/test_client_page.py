@@ -163,7 +163,7 @@ class ClientPage(real.RealPublish):
                     "keywords": ["evening bread class", "starter jar", "recipe card"], "canonical": f"https://www.example.com/bread-{version.lower()}"}})
             made = self.store.get(self.company, "skill06_install", f"{run_id}:solo:{version}:r1")["body"]
             funnel = made["funnel_id"]
-            html = "".join(block["html"] for block in self.state["pages"][made["page_id"]]["blocks"])
+            html = "".join(block["html"] for block in self.state["pages"][made["page_id"]]["blocks"]).replace("\xa0", " ").replace("&nbsp;", " ")
             for one in (words, said["business_name"], said["offer_name"], said["checkout_url"], "msgsndr/location-a/media/bread", "msgsndr/location-a/media/logo"):
                 self.assertIn(one, html)
             self.assertNotIn(said["price"], html, "Skill 71 keeps the price on the checkout page")
