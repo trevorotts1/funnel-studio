@@ -257,6 +257,7 @@ class WebPages(unittest.TestCase):
         names = {line.split(":")[0].split(" ")[0] for line in told.splitlines()[1:]}
         asked = writing.QUESTIONS + writing.SALES_QUESTIONS + writing.OPTIONAL_QUESTIONS
         self.assertEqual({name for name, _ in asked} | {"page_pictures"}, names)
+        self.assertRegex(told, r"\npage_pictures: .*\b9 (different ones )?at least", "an owner is asked for no more pictures than the smallest page needs")
         self.assertNotIn("answers", str(self.dispatcher._inputs["offer.answer"]["properties"]["answers"].get("description", "")))  # the engine's own shape is untouched
 
     def test_an_address_the_owner_did_not_type_whole_is_not_asked(self):

@@ -168,6 +168,17 @@ class PageWriter(unittest.TestCase):
         self.answers(offer_name="Evening Bread Class", audience="Grandparents who bake with children")
         self.assertEqual(self.build()[1], FILES, "other answers are another page")
 
+    def test_nine_pictures_get_a_layout_that_shows_nine(self):
+        if "pictures_short" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned engine chooses the layout without counting the pictures yet")
+        nine = "\n".join(page_author.ANSWERS["page_pictures"].splitlines()[:9])
+        # These readers get the Bold Stage direction, whose usual layout, Spotlight, shows ten.
+        self.answers(audience="Ambitious speakers and performers who sell on stage at a conference, a summit or a workshop", page_pictures=nine)
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        record = json.loads((self.folder / "responsive-html/design-record.json").read_text())
+        self.assertEqual((record["direction"], record["layout"]), ("bold-stage", "cover-story"), "Skill 71's own builder takes the layout with room")
+
     def test_a_page_is_asked_about_before_it_is_written(self):
         self.offer({})
         answer = self.adapter.handle(self.command)
