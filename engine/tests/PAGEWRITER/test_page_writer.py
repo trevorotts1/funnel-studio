@@ -212,7 +212,7 @@ class PageWriter(unittest.TestCase):
                 return json.dumps({"files": {name: page_author.WRITERS[name](messages[-1]["content"]) for name in FILES[:3]}})
             if len(self.reviews()) == 1 and messages in self.reviews():
                 note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+                return page_author.review(messages, {"promise": {"score": 6, "note": note}})
 
         self.play = play
         said, _ = self.build()
@@ -232,7 +232,7 @@ class PageWriter(unittest.TestCase):
 
         def play(messages):
             if messages in self.reviews():
-                return json.dumps({"criteria": {"promise": {"score": 6, "note": note}, "finished_words": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+                return page_author.review(messages, {"promise": {"score": 6, "note": note}})
 
         self.play = play
         said, _ = self.build()
@@ -308,7 +308,25 @@ class PageWriter(unittest.TestCase):
         said, wanted = self.build()
         self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
         self.assertEqual((wanted, len(self.reviews())), (FILES, 2), "the reviewer is asked once more, the writer is not")
-        self.assertIn("One of its criteria is named finished_words.", self.reviews()[0][-1]["content"])
+        self.assertRegex(self.reviews()[0][-1]["content"], r"(One of its criteria is|Its criteria are) named .*finished_words\.$")
+
+    def test_a_criterion_left_out_is_asked_for_once_and_a_low_mark_stands(self):
+        """The three points that ended one try of a real page were not asked for in the next."""
+        if "def criteria" not in (self.pack / DESK).read_text(encoding="utf-8"):
+            self.skipTest("the pinned pack's desk does not name the criteria yet")
+        self.answers()
+        note = "The promise in section 1 is not the one the owner gave, so the reader is told something else."
+
+        def play(messages):
+            if messages in self.reviews() and len(self.reviews()) == 1:
+                return json.dumps({"criteria": {"opening_promise": {"score": 6, "note": note}}, "verdict": "pass", "defects": ""})
+
+        self.play = play
+        said, _ = self.build()
+        self.assertTrue(said.startswith("Skill 71's page checks refused"), said)
+        self.assertIn("These criteria have no score yet: felt_recognition, ", self.reviews()[1][-1]["content"])
+        self.assertIn("opening_promise scored 6", self.wanted_with("What is wrong with the files now")[0], "the second answer gave it a 9")
+        self.assertEqual(len(self.reviews()), 3, "the one return, and the review of the new words")
 
     def test_a_review_with_a_longer_name_for_the_short_texts_did_score_them(self):
         if "SMALL_TEXTS" not in (self.pack / DESK).read_text(encoding="utf-8"):
@@ -318,7 +336,9 @@ class PageWriter(unittest.TestCase):
         def play(messages):
             if messages in self.reviews():
                 note = "Every line under a button and every headline is a finished sentence for a visitor."
-                return json.dumps({"criteria": {"Finished Words (the short texts)": {"score": 9, "note": note}}, "verdict": "pass", "defects": ""})
+                scores = json.loads(page_author.review(messages, {"Finished Words (the short texts)": {"score": 9, "note": note}}))
+                del scores["criteria"]["finished_words"]
+                return json.dumps(scores)
 
         self.play = play
         said, _ = self.build()

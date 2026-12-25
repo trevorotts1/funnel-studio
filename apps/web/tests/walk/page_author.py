@@ -153,6 +153,14 @@ def manifest(brief):
     return json.dumps(made, indent=1)
 
 
+def review(messages, marks):
+    """A reviewer's answer with these marks and a 9 for every other criterion the brief names."""
+    note = "Read against the brief: the promise, the reader and the limits hold in the words on disk."
+    named = re.search(r"^Criteria the review must score: (.+)$", str(messages[1]["content"]), re.M)
+    wanted = named[1].split(", ") if named else ["finished_words"]
+    return json.dumps({"criteria": {**{name: {"score": 9, "note": note} for name in wanted}, **marks}, "verdict": "pass", "defects": ""})
+
+
 def fonts(brief):
     text = section(brief, "font-action-plan/font-map.json")
     for role, family in (("display", "Playfair Display"), ("body", "Source Sans 3"), ("accent", "Jost")):
@@ -248,8 +256,7 @@ def answer(messages, pack):
     system, asked = str(messages[0]["content"]), str(content)
     if system.startswith("You are the independent reviewer for Skill 71."):
         note = "Read against the brief: the promise, the reader and the limits hold in the words on disk."
-        return json.dumps({"criteria": {name: {"score": 9, "note": note} for name in ("clarity", "truth to the owner's answers", "voice", "finished_words")},
-                           "verdict": "pass", "defects": ""})
+        return review(messages, {name: {"score": 9, "note": note} for name in ("clarity", "truth to the owner's answers", "voice")})
     if not system.startswith("You are the page worker for Skill 71."):
         return None
     wanted = re.findall(r"^- (\S+)$", asked.rsplit("## Expected outputs", 1)[1], re.M)
