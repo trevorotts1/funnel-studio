@@ -4,10 +4,8 @@ name: One client from start to finish
 # Center's own routes and frame, in one browser. Only the model, Convert & Flow, Vercel's build computers, Supabase Auth
 # and Cloudflare Access are stood in for (apps/web/tests/walk/stack.ts). No live service, key or Docker is used.
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: ['OPUS-MOVE-BUTTON-RUN']
 
 permissions:
   contents: read
@@ -27,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: trevorotts1/blackceo-command-center
-          ref: ufa-app/build
+          ref: OPUS-MOVE-BUTTON
           path: command-center
 
       - uses: actions/setup-node@v4
@@ -55,9 +53,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/agent-browser.tgz" -C "$RUNNER_TEMP" package/bin/agent-browser-linux-x64
           echo "UFA_AGENT_BROWSER=$RUNNER_TEMP/package/bin/agent-browser-linux-x64" >> "$GITHUB_ENV"
           chmod +x "$RUNNER_TEMP/package/bin/agent-browser-linux-x64"
-          echo '127.0.0.1 studio.example.test data.example.test database.example.test model.example.test' | sudo tee -a /etc/hosts
+          echo '127.0.0.1 box-a.example.test box-b.example.test access.example.test studio.example.test data.example.test database.example.test model.example.test' | sudo tee -a /etc/hosts
           (cd apps/web && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
-          (cd command-center && npm ci --no-audit --no-fund)
+          (cd command-center && npm ci --no-audit --no-fund && npm run build > build.log 2>&1 || { tail -60 build.log; exit 1; })
 
       - name: PostgreSQL and Supabase's data service
         run: |
@@ -86,8 +84,44 @@ jobs:
             --repo-root "$RUNNER_TEMP/onboarding-src" --out "$RUNNER_TEMP/pack-dist" --commit "$PIN_COMMIT"
           echo "WALK_PACK=$RUNNER_TEMP/pack-dist/ultimate-funnel-pack-${PIN_VERSION}.tar.gz" >> "$GITHUB_ENV"
 
-      - name: Walk one client through the app
+      - name: The repairs' own tests, red without them and green with them
+        shell: bash {0}
+        run: |
+          bad=0; want() { echo "=== $1: exit $3, wanted $2"; [ "$2" = 0 ] && [ "$3" = 0 ] || { [ "$2" != 0 ] && [ "$3" != 0 ]; } || bad=1; }
+          say() { grep -E "^not ok|^# (pass|fail)|error:" "$1" | head -40; }
+          cd apps/web
+          node --import tsx --test tests/unit/support.test.ts > /tmp/l 2>&1; want "app with" 0 $?; say /tmp/l
+          git fetch -q --depth 1 origin OPUS-LINKING; git checkout -q FETCH_HEAD -- src/lib/support.ts
+          node --import tsx --test tests/unit/support.test.ts > /tmp/l 2>&1; want "app without" 1 $?; say /tmp/l
+          git checkout -q HEAD -- src/lib/support.ts
+          npx tsc --noEmit -p . | tail -5
+          mv ../../command-center "$RUNNER_TEMP/cc-aside"; npm run test:unit > /tmp/l 2>&1; want "app whole unit set" 0 $?; say /tmp/l; mv "$RUNNER_TEMP/cc-aside" ../../command-center
+          cd ../../command-center
+          L="--import tsx --import ./tests/setup/no-real-launchctl.ts --import ./tests/setup/no-owner-telegram.ts --import ./tests/setup/tmp-sandbox.ts --test"
+          T="tests/unit/funnel-studio-campaigns.test.ts"
+          node $L $T tests/unit/funnel-studio-*.test.ts > /tmp/l 2>&1; W=$?; want "Command Center with" 0 $W; say /tmp/l; [ $W = 0 ] || tail -80 /tmp/l
+          npx vitest run src/lib/__tests__/passthrough-write-scope.test.ts > /tmp/l 2>&1; want "write routes" 0 $?; tail -8 /tmp/l
+          npx tsc --noEmit -p . > /tmp/l; want "types" 0 $?; tail -5 /tmp/l
+          npx eslint src/components/settings src/lib/funnel-studio-campaigns.ts src/app/api/funnel-studio > /tmp/l 2>&1; want "lint" 0 $?; tail -8 /tmp/l
+          git fetch -q --depth 1 origin OPUS-LINKING; git checkout -q FETCH_HEAD -- src/app/api/funnel-studio src/components/settings
+          node $L $T > /tmp/l 2>&1; want "Command Center without" 1 $?; say /tmp/l; git checkout -q HEAD -- src
+          cd "$RUNNER_TEMP/onboarding-src/86-ultimate-funnel-ai"
+          python3 tests/F116/test_move_command.py > /tmp/l 2>&1; want "engine with" 0 $?; tail -5 /tmp/l
+          for f in tests/F116/test_f116_rows.py tests/F92/test_*.py; do python3 $f > /tmp/l 2>&1; want "engine $f" 0 $?; tail -3 /tmp/l; done
+          curl -fsSL https://raw.githubusercontent.com/trevorotts1/openclaw-onboarding/OPUS-REAL-RUN-FIX/86-ultimate-funnel-ai/ufa/campaign/commands/move.py -o /tmp/old.py
+          cp ufa/campaign/commands/move.py /tmp/new.py; cp /tmp/old.py ufa/campaign/commands/move.py
+          python3 tests/F116/test_move_command.py > /tmp/l 2>&1; want "engine without" 1 $?; tail -5 /tmp/l; cp /tmp/new.py ufa/campaign/commands/move.py
+          exit $bad
+      - name: Link both kinds of client on the real screens
+        if: always()
         working-directory: apps/web
         env:
           WALK_LOGS: '1'
-        run: node --import tsx --test tests/walk/walk.test.ts
+          WALK_SHOTS: ${{ runner.temp }}/shots
+        run: node --import tsx --test tests/walk/linking.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
+          retention-days: 3
