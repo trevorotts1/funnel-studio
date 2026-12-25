@@ -7,12 +7,14 @@ read a picture, before any page is looked at.  As a command it is one reviewer s
 
 It takes the packet's own sight test, looks at the pictures twice (a third time when Skill 71 asks for it) and
 writes its scores only through Skill 71's write_review.py.  Skill 71 applies the pass rule.  With SKILL71_REVIEWER_TASK
-"reasons" it writes only the reasons again that Skill 71 refused, and every score stays as it was given.  The session id
-comes in the environment, as Skill 71 sets it.  Exit 0: the looks are written; 1: they are not, and why.
+"reasons" it writes only the reasons again that Skill 71 refused, and every score stays as it was given.  A fresh reviewer
+that finds this packet's first look already written finishes only the missing second look, and the first marks stay.  The
+session id comes in the environment, as Skill 71 sets it.  Exit 0: the looks are written; 1: they are not, and why.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib
 import io
 import json
@@ -117,6 +119,8 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
     folder = run_dir / "private" / "visual-check" / stage
     packet = json.loads((folder / "packet.json").read_text(encoding="utf-8"))
     standard, flags = packet["standard"], STAGE_FLAGS[stage]
+    packet_rel = (folder / "packet.json").relative_to(run_dir).as_posix()
+    packet_sha = hashlib.sha256((folder / "packet.json").read_bytes()).hexdigest()
 
     def skill71(script: str, *argv: str, fine: Sequence[int] = (0,)) -> None:
         done = subprocess.run([sys.executable, str(scripts / script), *argv], cwd=run_dir, capture_output=True, text=True)
@@ -153,7 +157,7 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
 
     def keep(name: str, scores: Any, defects: Sequence[str], automatic: Sequence[str], done: str) -> None:
         skill71("write_review.py", str(run_dir), stage, name,
-                "--artifact", (folder / "packet.json").relative_to(run_dir).as_posix(),
+                "--artifact", packet_rel,
                 "--author-session", packet["builder_session"], "--scores", json.dumps(scores),
                 "--verdict", "fail" if defects else "pass", "--specific-defects", json.dumps(defects),
                 "--automatic-failures", json.dumps(automatic), "--performed-check", done,
@@ -197,8 +201,19 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
              f"Look {number}: the model was shown all {len(packet['pictures'])} pictures of the packet "
              f"and scored {len(packet['lines_to_score'])} lines against the written standard.")
 
+    def looked_already(number: int) -> bool:
+        """True when this packet already has that look's receipt: another reviewer session's marks stay as they are."""
+        path = run_dir / "private" / "reviews" / stage / f"visual-check-{number}.review.json"
+        try:
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(receipt, dict) and receipt.get("artifact") == packet_rel and receipt.get("artifact_sha256") == packet_sha
+
     if reasons_only:
         write_reasons_again()
+    elif looked_already(1) and not looked_already(2):  # a model that failed in the second look: a fresh reviewer finishes only that look
+        look(2)
     else:
         look(1)
         look(2)
