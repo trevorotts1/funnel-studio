@@ -19,6 +19,7 @@ from urllib.parse import urljoin, urlsplit
 TIME_LIMIT = 10  # seconds for one page, its name lookup and its redirects together
 MAX_REDIRECTS = 3
 OWN_PAGE_BYTES = 10_000_000  # the company's own page is compared with its whole stored code
+FORM_HOST, FORM_PATH = "api.leadconnectorhq.com", re.compile(r"/widget/form/[A-Za-z0-9_-]+")  # Convert & Flow's public form pages
 PAGE_TYPES = ("text/html", "application/xhtml+xml")
 WRITTEN = re.compile(r'https://[^\s<>"]+', re.I)
 NOT_TYPED = "I only read a web page whose address you typed yourself. Send me its full address, starting with https://."
@@ -152,7 +153,8 @@ def page_reader(owner_words: Callable[[str], Iterable[str]]) -> Callable[..., An
 
 def own_page_reader(own_domains: Callable[[], Iterable[str]]) -> Callable[[str], Dict[str, Any]]:
     """The engine's `page_read`: a published page read back live. The agent writes a page's address itself, so only
-    `own_domains()`, the page domain Convert & Flow named for this company, is asked, with or without www."""
+    `own_domains()`, the page domain Convert & Flow named for this company, is asked, with or without www. The one other
+    address is a form's own public page at Convert & Flow: a page is installed only when its form is there."""
 
     def read_back(url: str) -> Dict[str, Any]:
         from ufa.core.contracts.interfaces import Refusal  # type: ignore
@@ -160,7 +162,8 @@ def own_page_reader(own_domains: Callable[[], Iterable[str]]) -> Callable[[str],
         asked = request_of(url)
         if asked is None:
             raise Refusal(NOT_PLAIN)
-        if asked[0].removeprefix("www.") not in {domain.removeprefix("www.") for domain in own_domains()}:
+        form = asked[0] == FORM_HOST and FORM_PATH.fullmatch(asked[1])
+        if not form and asked[0].removeprefix("www.") not in {domain.removeprefix("www.") for domain in own_domains()}:
             raise Refusal(NOT_OWN)
         started = time.monotonic()
         answer = read_in_time(asked, TIME_LIMIT, OWN_PAGE_BYTES)
