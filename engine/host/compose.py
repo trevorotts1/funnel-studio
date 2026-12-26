@@ -348,6 +348,17 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
         return {**result, "message": YES_IS_KEPT, "details": {**result["details"], "by_hand": True, "why": result["message"]}}
 
     dispatcher._handlers["approval.act"] = act_or_leave_it_to_the_agent
+    answer_of = dispatcher._answer_of
+
+    def keep_the_by_hand_step(command: Mapping[str, Any], inner: Mapping[str, Any], message: Any, details: Any) -> Any:
+        """A yes whose action waits for the owner's own click is not a failure: the pack's dispatcher marks a refused step
+        whose `details.by_hand` is set as waiting (dispatcher._ended), and its `_answer_of` drops the inner details. Carry it back."""
+        result = answer_of(command, inner, message, details)
+        found = inner.get("details") if isinstance(inner, Mapping) else None
+        by_hand = found.get("by_hand") if isinstance(found, Mapping) and inner.get("state") == "refused" else None
+        return {**result, "details": {**result["details"], "by_hand": by_hand}} if by_hand and result["state"] == "refused" else result
+
+    dispatcher._answer_of = keep_the_by_hand_step
     save = dispatcher._handlers["destination.save"]
 
     def save_then_picture(command: Mapping[str, Any]) -> Any:
@@ -805,7 +816,8 @@ class EngineBridge:
         """The answer to page.check while the owner's yes to building that page stands unused: agents measured the page in
         place of building it, and the turn ended with nothing built. This starts nothing itself.
 
-        A yes that ever started a build is not pointed at: the owner is asked first."""
+        A yes that ever started a build, or that is older than a build of that page that was not refused, is not pointed at:
+        the owner is asked first."""
         key = str(page).removeprefix(f"{self.run_id}:").split(":")[0]
         for action, version in (("page.build", "A"), ("page.build_version_b", "B")):
             build = {**self.scope(self.run_id), "action": action, "inputs": None, "approval_refs": [],
@@ -813,9 +825,12 @@ class EngineBridge:
             for approval_id in self.with_yes(build)["approval_refs"]:
                 approval = self.dispatcher.modules["approvals"].read(self.company_id, approval_id)
                 if approval["request"]["kind"] != "plan_build" or rows(
-                        self.dispatcher.host, "SELECT 1 FROM commands WHERE client_id = %s AND run_id = %s "
-                        "AND command_text::jsonb -> 'approval_refs' @> to_jsonb(%s::text) AND result_state IS DISTINCT FROM 'refused'",
-                        (self.company_id, self.run_id, approval_id)):
+                        self.dispatcher.host,
+                        "SELECT 1 FROM commands c WHERE c.client_id = %s AND c.run_id = %s AND c.result_state IS DISTINCT FROM 'refused' AND ("
+                        "c.command_text::jsonb -> 'approval_refs' @> to_jsonb(%s::text) OR ("
+                        "c.command_text::jsonb ->> 'action' = %s AND c.command_text::jsonb -> 'target' ->> 'kind' = 'page' "
+                        "AND c.command_text::jsonb -> 'target' ->> 'id' = %s AND c.result_text::jsonb ->> 'observed_at' >= %s))",
+                        (self.company_id, self.run_id, approval_id, action, build["target"]["id"], approval["decided_at"])):
                     continue
                 return {"state": "refused", "failure_code": "missing_prerequisite", "details": {},
                         "message": f"Nothing was checked. The owner's yes to {action} is there and unused, and that build is not started yet.",
@@ -894,6 +909,15 @@ class EngineBridge:
                                            f"{self._page_words(name) if name in PAGE_BUILDS else 'this campaign'}, and the plan in plain "
                                            "words. After the owner's yes, send this command again."}
             result = self.store.result_of(self.company_id, command["request_key"]) or self.dispatcher.submit(command)
+            if name in PLAN_BUILDS and result["state"] == "running":
+                job_id = (result.get("details") or {}).get("job_id")
+                job = job_id and rows(self.dispatcher.host, "SELECT state FROM public.jobs WHERE company_id = %s::uuid AND id = %s::uuid",
+                                      (self.company_id, job_id))
+                if job and job[0][0] == "done":
+                    return {"state": "refused", "failure_code": "not_authorized", "details": {},
+                            "message": f"Nothing was started: {name} was already built with this yes. A yes works once, "
+                                       "and building it again needs a new yes from the owner.",
+                            "recovery_action": f"Tell the owner what is built. To send {name} again, ask with approval.ask for a new yes."}
             if result["failure_code"] != "not_authorized" or command is plain or name in PLAN_BUILDS:
                 return result
             # The yes was for other words, so it does not count here: the same command without it is a new question.

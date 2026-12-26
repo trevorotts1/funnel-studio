@@ -130,7 +130,7 @@ export const REASON_FREE_BUILDER = 'waiting for a free builder';
 export const REASON_PICKED_UP = 'picked up after a restart';
 export const REASON_DATABASE_BUSY = 'waiting for the database, which is busy';
 export const DAILY_LIMIT_LINE = "You have reached today's limit. It resets at midnight Eastern.";
-// A job that comes back picked up on three Eastern days is stopped on the third, and the owner told.
+// A job that comes back picked up on three Eastern days in a row is stopped on the third, and the owner told.
 const PICKED_UP_DAYS_KEY = 'picked_up_days';
 const PICKED_UP_DAY_LIMIT = 3;
 const PICKED_UP_TOO_LONG_LINE = 'This job ran out of its time three days in a row, so it has been stopped.';
@@ -241,6 +241,12 @@ export function easternDay(date: Date): string {
   const parts = easternDateFormatter().formatToParts(date);
   const value = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
   return `${value('year')}-${value('month')}-${value('day')}`;
+}
+
+// Step an Eastern calendar day as a UTC date, not by subtracting 24 hours, which skips a day across the spring clock change.
+function dayBefore(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, date) - 86_400_000).toISOString().slice(0, 10);
 }
 
 export function defaultTimedEngineSchedule(companies: CompanyAppFlag[], now: Date): TimedEngineDue[] {
@@ -685,25 +691,27 @@ export async function keeperRun(deps: KeeperDeps): Promise<KeeperResult> {
     const nowDate = clock();
     const today = easternDay(nowDate);
     const raw = job.payload[PICKED_UP_DAYS_KEY];
-    const days = Array.isArray(raw) ? raw.filter((day): day is string => typeof day === 'string') : [];
-    const seenToday = days.includes(today);
-    const next = seenToday ? days : [...days, today];
+    const days = new Set(Array.isArray(raw) ? raw.filter((day): day is string => typeof day === 'string') : []);
+    // Only the unbroken run of calendar days ending today counts: three days in a row, not three in all.
+    const streak = [today];
+    for (let day = dayBefore(today); days.has(day); day = dayBefore(day)) streak.unshift(day);
+    const sameDays = streak.length === days.size && streak.every((day) => days.has(day));
     const guard: JobGuard = { company_id: job.company_id, state: 'queued', attempts: job.attempts };
     const at = utcSeconds(nowDate);
-    if (next.length >= PICKED_UP_DAY_LIMIT) {
+    if (streak.length >= PICKED_UP_DAY_LIMIT) {
       await store.transition(job.job_id, guard, {
         state: 'failed',
         waiting_on: null,
         reason: PICKED_UP_TOO_LONG_LINE,
         lease_expires_at: null,
         updated_at: at,
-        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: next.slice(-PICKED_UP_DAY_LIMIT) },
+        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: streak.slice(-PICKED_UP_DAY_LIMIT) },
       });
       return true; // this copy is not started, whether this keeper or another ended it
     }
-    if (!seenToday) {
+    if (!sameDays) {
       const kept = await store.transition(job.job_id, guard, {
-        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: next },
+        payload: { ...job.payload, [PICKED_UP_DAYS_KEY]: streak },
         updated_at: at,
       });
       if (!kept) return true; // another keeper moved the job on; its copy decides

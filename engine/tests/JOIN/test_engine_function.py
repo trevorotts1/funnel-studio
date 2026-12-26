@@ -553,6 +553,40 @@ class OwnPages(unittest.TestCase):
         step = [event for event in self.store.events("company-1", run_id) if event["event_type"] == "step"][-1]
         self.assertEqual((step["state"], step["line"]), ("waiting", "You said yes, and the agent does this next."))
 
+    def test_a_yes_whose_action_waits_for_the_owners_own_click_is_not_a_failure_in_the_chat(self):
+        """A publish the engine leaves to the owner's own click (details.by_hand) waits on the owner's step, never 'Failed'."""
+        from engine.host import compose
+        from ufa.core.contracts import contract_tests, records, tables
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id, campaign = self.bridge.run_id, {"kind": "campaign", "id": self.bridge.run_id}
+        page, dispatcher = f"{run_id}:solo:A", self.bridge.dispatcher
+        self.store.put("destination", contract_tests.example("destination", client_id="company-1", run_id=run_id))
+        body = json.loads(json.dumps(tables.examples()["shapes"]["page_revision"]))
+        self.store.put("page_revision", records.new("stored_record", **self.bridge.scope(run_id), kind="page_revision",
+                                                    record_id=page, revision=1, body=body))
+        yes = {"approval_id": "apr_publish", "client_id": "company-1", "location_id": "location-a", "run_id": run_id,
+               "status": "approved", "decided_by": {"kind": "owner", "id": "owner-1"}, "decided_at": "2026-12-25T18:00:00Z",
+               "decided_in": "app", "request": {
+                   "kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": page, "revision": 1},
+                   "plan": "Publish version A.", "audience": "Solo owners", "amount": None,
+                   "expires_at": "2099-01-01T00:00:00Z", "undo": "Empty the Domain field."}}
+        message = "Your yes is good and every check passed. Version A of solo waits for your press of Publish."
+        by_hand = lambda command: records.result_for(command, "refused", message, records.time_text(datetime.now(timezone.utc)),
+                                                    failure_code="unavailable", retry="after_owner",
+                                                    recovery_action="Open the page editor and click Publish.", details={"by_hand": ["Click Publish."]})
+        with mock.patch.object(compose, "last_stop", return_value=""), \
+                mock.patch.dict(dispatcher._handlers, {"page.publish": by_hand}), \
+                mock.patch.object(dispatcher.modules["approvals"], "read", return_value=yes, create=True):
+            result = dispatcher.submit(records.new(
+                "command", **self.bridge.scope(run_id), command_id="command-act", request_key="act", source_channel="command_line",
+                principal={"kind": "owner", "id": "owner-1"}, binding_id="binding-a", action="approval.act", target=campaign,
+                expected_revision=self.store.get("company-1", "campaign", run_id)["revision"], inputs={"approval_id": "apr_publish"},
+                approval_refs=[], origin={"door": "app", "ref": "studio:chat-1"}))
+        self.assertEqual((result["state"], result["details"].get("by_hand")), ("refused", ["Click Publish."]), result)
+        steps = [event for event in self.store.events("company-1", run_id) if event["event_type"] == "step"]
+        self.assertEqual((steps[-1]["step"], steps[-1]["state"], steps[-1]["line"]), ("command.run", "waiting", message))
+        self.assertEqual([s for s in steps if s["state"] == "failed"], [])
+
     def test_the_agent_is_told_which_pages_are_live(self):
         self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
         self.assertIn("Live in this campaign now: nothing.", self.bridge.page_state())
@@ -1097,6 +1131,48 @@ class Engine(unittest.TestCase):
         self.assertIn("there is no unused yes", json.dumps(StandInModel.asked[-1]["messages"][-1]))
         self.assertEqual([job[0] for job in self.heavy_jobs()], made)
 
+    def test_the_same_yes_after_a_finished_build_does_not_answer_running_again(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        inputs = {**tables.actions()["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        self.page_yes(run_id, "apr_yes")
+        StandInModel.script[:] = [("page__build", inputs)]
+        built = self.turn("turn-build", "build it")[1]
+        self.assertTrue(built["long_job_id"], built)
+        job = built["long_job_id"]
+        self.assertEqual([one[0] for one in self.heavy_jobs()], [job])
+
+        for state in ("queued", "running"):
+            self.sql("UPDATE public.jobs SET state = %s WHERE company_id = %s AND id = %s", state, self.company, job)
+            StandInModel.script[:] = [("page__build", inputs)]
+            again = self.turn(f"turn-same-{state}", "build it")[1]
+            self.assertEqual(again["long_job_id"], job, state)
+            self.assertEqual(len(self.heavy_jobs()), 1, state)
+
+        self.sql("UPDATE public.jobs SET state = 'done' WHERE company_id = %s AND id = %s", self.company, job)
+        StandInModel.script[:] = [("page__build", inputs), "It is already built."]
+        done = self.turn("turn-same-done", "build it")[1]
+        self.assertEqual(done["final_text"], "It is already built.")
+        told = json.dumps(StandInModel.asked[-1]["messages"][-1])
+        self.assertIn("page.build was already built with this yes", told)
+        self.assertIn("needs a new yes", told)
+        self.assertIsNone(done["long_job_id"])
+        self.assertEqual(len(self.heavy_jobs()), 1)
+
+        self.sql("UPDATE public.jobs SET state = 'failed' WHERE company_id = %s AND id = %s", self.company, job)
+        StandInModel.script[:] = [("page__build", inputs)]
+        again = self.turn("turn-same-failed", "build it")[1]
+        self.assertNotEqual(again["long_job_id"], job)
+        self.assertEqual(len(self.heavy_jobs()), 2)
+
+        self.sql("UPDATE public.jobs SET state = 'stopped' WHERE company_id = %s AND id = %s", self.company, job)
+        StandInModel.script[:] = [("page__build", inputs), "I need your yes again."]
+        stopped = self.turn("turn-same-stopped", "build it")[1]
+        self.assertEqual(stopped["final_text"], "I need your yes again.")
+        self.assertIn("there is no unused yes", json.dumps(StandInModel.asked[-1]["messages"][-1]))
+        self.assertEqual(len(self.heavy_jobs()), 2)
+
     def test_after_the_owners_stop_every_action_needs_a_new_yes(self):
         from ufa.core.contracts import tables
         run_id = self.start()
@@ -1185,6 +1261,35 @@ class Engine(unittest.TestCase):
                 StandInModel.script[:] = [check]
                 done.append(self.turn(f"turn-after-{state}-{name}", "check the page")[1]["long_job_id"])
                 self.assertEqual([one[0] for one in self.heavy_jobs()], done)
+
+    def test_a_check_after_a_newer_yes_built_the_page_starts_the_check(self):
+        from ufa.core.contracts import tables
+        run_id = self.start()
+        self.offer_answered(run_id)
+        self.save_page(run_id)
+        actions = tables.actions()
+        check = ("page__check", actions["page.check"]["example"]["inputs"])
+        inputs = {**actions["page.build"]["example"]["inputs"], "form_id": "form-1"}
+        self.page_yes(run_id, "apr_old")
+        self.sql("UPDATE public.approvals SET created_at = now() - interval '2 minutes', decided_at = now() - interval '1 minute' "
+                 "WHERE company_id = %s AND approval_id = 'apr_old'", self.company)
+        self.page_yes(run_id, "apr_new")  # the newer yes
+        StandInModel.script[:] = [("page__build", inputs)]
+        built = self.turn("turn-build", "you have my yes")[1]
+        self.assertTrue(built["long_job_id"], built)
+        (job,) = self.heavy_jobs()
+        argv = job[1]["command"]
+        self.assertEqual((argv[argv.index("--action") + 1], argv[argv.index("--approval") + 1]), ("page.build", "apr_new"))
+        self.sql("UPDATE public.jobs SET state = 'done' WHERE company_id = %s AND id = %s", self.company, job[0])
+
+        # The newer yes built the page; the older yes from before that build is not pointed at for the check.
+        StandInModel.script[:] = [check, "I looked at the page."]
+        checked = self.turn("turn-check", "check the page")[1]
+        self.assertTrue(checked["long_job_id"], checked)
+        jobs = self.heavy_jobs()
+        self.assertEqual([one[0] for one in jobs], [job[0], checked["long_job_id"]])
+        argv = jobs[-1][1]["command"]
+        self.assertEqual(argv[argv.index("--action") + 1], "page.check")
 
     def test_a_page_whose_file_never_came_home_is_built_again_and_not_checked(self):
         from ufa.core.contracts import tables

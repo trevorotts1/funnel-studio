@@ -339,7 +339,7 @@ test('F80-A5: a page the engine placed but never made opens on Convert & Flow, w
     );
   await open([placed], async ({ find }) => {
     const action = find((entry) => attr(entry, 'data-convert-and-flow-action') === 'true');
-    assert.equal(attr(action, 'href'), 'https://app.convertandflow.com/v2/location/loc%201/page-builder/pg_1');
+    assert.equal(attr(action, 'href'), 'https://app.convertandflow.com/location/loc%201/page-builder/pg_1');
     assert.equal(action?.textContent, 'Open in Convert & Flow');
     assert.equal(find((entry) => ['iframe', 'button'].includes(entry.localName)), undefined);
   });

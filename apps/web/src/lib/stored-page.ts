@@ -19,7 +19,7 @@ const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? 
 export function pageBuilderUrl(locationId: unknown, pageId: unknown): string | null {
   const [location, page] = [word(locationId), word(pageId)];
   return location && page
-    ? `https://app.convertandflow.com/v2/location/${encodeURIComponent(location)}/page-builder/${encodeURIComponent(page)}`
+    ? `https://app.convertandflow.com/location/${encodeURIComponent(location)}/page-builder/${encodeURIComponent(page)}`
     : null;
 }
 

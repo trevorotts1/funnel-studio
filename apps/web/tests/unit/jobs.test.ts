@@ -1057,6 +1057,75 @@ test('a job picked up on three Eastern days is stopped on the third day and the 
   );
 });
 
+test('a job picked up on three Eastern days that are not in a row keeps going instead of stopping', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const payload = {
+    command: ['python3', '-m', 'engine.host.compose', '--action', 'page.build'],
+    computer: { command_id: 'cmd_1' },
+  };
+  const job = await seedQueued(store, A, 'heavy', 'req_picked_up_gaps', 0, { payload });
+  assert.ok(
+    await store.transition(
+      job.job_id,
+      { company_id: A, state: 'queued', attempts: 0 },
+      { reason: REASON_PICKED_UP, updated_at: utcSeconds(at(0)) },
+    ),
+  );
+  let starts = 0;
+  const pickedUp: JobRunner = async () => {
+    starts += 1;
+    return { state: 'queued', reason: REASON_PICKED_UP };
+  };
+  // Dec 23, Dec 28 and Jan 9 Eastern: three picked-up days, never three in a row.
+  await keeperRun(keeper(store, pickedUp, {}, 60));
+  assert.equal(starts, 1);
+  await keeperRun(keeper(store, pickedUp, {}, 432060));
+  assert.equal(starts, 2);
+  await keeperRun(keeper(store, pickedUp, {}, 1468860));
+  assert.equal(starts, 3, 'the third picked-up day is not three in a row, so the job starts again');
+  const afterGap = (await store.getJob(job.job_id)) as JobRow;
+  assert.equal(afterGap.state, 'queued', 'three separate days do not fail the job');
+  assert.deepEqual(afterGap.payload.picked_up_days, ['2027-01-09'], 'older days are dropped, only the run ending today is kept');
+  // Three days in a row after the gap still stop it.
+  await keeperRun(keeper(store, pickedUp, {}, 1555260));
+  assert.equal(starts, 4);
+  assert.deepEqual((await store.getJob(job.job_id))?.payload.picked_up_days, ['2027-01-09', '2027-01-10']);
+  const third = await keeperRun(keeper(store, pickedUp, {}, 1641660));
+  assert.equal(starts, 4, 'the third day in a row starts nothing');
+  assert.deepEqual(third.started, []);
+  const stopped = (await store.getJob(job.job_id)) as JobRow;
+  assert.equal(stopped.state, 'failed');
+  assert.equal(stopped.reason, 'This job ran out of its time three days in a row, so it has been stopped.');
+  assert.deepEqual(stopped.payload.picked_up_days, ['2027-01-09', '2027-01-10', '2027-01-11']);
+});
+
+test('three picked-up Eastern days in a row across the spring clock change stop the job', async () => {
+  const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
+  const job = await seedQueued(store, A, 'heavy', 'req_picked_up_dst', 0, {
+    payload: { command: ['python3'], picked_up_days: ['2027-03-13', '2027-03-14'] },
+  });
+  assert.ok(
+    await store.transition(
+      job.job_id,
+      { company_id: A, state: 'queued', attempts: 0 },
+      { reason: REASON_PICKED_UP, updated_at: utcSeconds(at(0)) },
+    ),
+  );
+  let starts = 0;
+  const pickedUp: JobRunner = async () => {
+    starts += 1;
+    return { state: 'queued', reason: REASON_PICKED_UP };
+  };
+  // March 14, 2027 is the spring clock change: 00:01 Eastern is 05:01Z on the 13th and 14th, 04:01Z on the 15th.
+  const run = await keeperRun(keeper(store, pickedUp, { now: () => new Date('2027-03-15T04:01:00Z') }, 0));
+  assert.equal(starts, 0, 'no third start');
+  assert.deepEqual(run.started, []);
+  const stopped = (await store.getJob(job.job_id)) as JobRow;
+  assert.equal(stopped.state, 'failed');
+  assert.equal(stopped.reason, 'This job ran out of its time three days in a row, so it has been stopped.');
+  assert.deepEqual(stopped.payload.picked_up_days, ['2027-03-13', '2027-03-14', '2027-03-15']);
+});
+
 test('a job payload refuses secret-like keys, non-JSON values and oversize contents', async () => {
   const store = createInMemoryJobStore({ companies: [{ company_id: A, app_on: false }] });
   await assert.rejects(
