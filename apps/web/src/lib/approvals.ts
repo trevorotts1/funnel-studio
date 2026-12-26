@@ -616,10 +616,41 @@ export function decidedTurnState(state: Record<string, unknown>, approval: Appro
 export interface ApprovalTurnStates {
   // Gives the decision to every turn that stopped on this approval; answers their turn ids.
   decided(approval: ApprovalRecord, now: Date): Promise<string[]>;
+  // The same company's chat that asked for this approval, from its stored ask event; null when none did.
+  chatOf?(approval: ApprovalRecord): Promise<string | null>;
 }
 
 export class SupabaseApprovalTurnStates implements ApprovalTurnStates {
   constructor(private readonly client: SupabaseClient) {}
+
+  async chatOf(approval: ApprovalRecord): Promise<string | null> {
+    // The engine's approval event keeps the origin of the ask: only the chat it names, when it is one of this company's
+    // chats, counts. A yes asked outside a chat has no chat to carry.
+    const eventId = `approval:${createHash('sha256').update(approval.approval_id, 'utf8').digest('hex').slice(0, 32)}`;
+    const { data, error } = await this.client
+      .schema(ENGINE_SCHEMA).from('events')
+      .select('text')
+      .eq('client_id', approval.company_id)
+      .eq('event_id', eventId)
+      .maybeSingle();
+    if (error || !isObject(data)) return null;
+    let event: unknown;
+    try {
+      event = JSON.parse(String(data.text));
+    } catch {
+      return null;
+    }
+    const ref = isObject(event) && isObject(event.origin) && typeof event.origin.ref === 'string' ? event.origin.ref : '';
+    const found = /^studio:([0-9a-fA-F-]{36})$/.exec(ref);
+    if (!found) return null;
+    const chat = await this.client
+      .from('chats')
+      .select('id')
+      .eq('id', found[1])
+      .eq('company_id', approval.company_id)
+      .maybeSingle();
+    return chat.error || !isObject(chat.data) ? null : found[1];
+  }
 
   async decided(approval: ApprovalRecord, now: Date): Promise<string[]> {
     const { data, error } = await this.client
@@ -657,12 +688,19 @@ export function makeApprovalActionRunner(
     const approved = approval.status === 'approved';
     const turnIds = await turns.decided(approval, now());
     if (approved) {
+      let chatId: string | null = null;
+      try {
+        chatId = turns.chatOf ? await turns.chatOf(approval) : null;
+      } catch {
+        chatId = null; // the yes still runs: only the chat's own Stop and lines need the chat
+      }
       await createJob(
         jobs,
         {
           company_id: approval.company_id,
           kind: 'light',
           request_key: approvalActionRequestKey(approval.approval_id),
+          chat_id: chatId,
           run_id: approval.run_id,
           payload: {
             action: APPROVAL_ACTION_JOB_ACTION,

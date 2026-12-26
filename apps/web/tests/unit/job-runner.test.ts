@@ -583,6 +583,44 @@ test('a yes asked from a screen whose waking failed is set going by the keeper, 
   assert.equal(light[0].attempts, 1);
 });
 
+test('the approved action keeps the same-company chat that asked for the yes, so that chat can stop it and see its outcome; one asked outside chat keeps none', async () => {
+  const h = harness((body) => {
+    if (body.op !== 'records') return { state: 'done', message: 'Published.' };
+    const campaign = { client_id: A, run_id: RUN, revision: 7, workspace_id: 'ws_1', location_id: 'loc_1' };
+    return { records: body.kinds[0] === 'campaign' ? [campaign] : [{ client_id: A, binding_id: 'binding_1', location_id: 'loc_1' }] };
+  });
+  const eventId = (approvalId: string) => `approval:${createHash('sha256').update(approvalId).digest('hex').slice(0, 32)}`;
+  const approvalEvent = (approvalId: string, origin: Row) => ({
+    client_id: A, event_id: eventId(approvalId), run_id: RUN, seq: 9, kind: 'approval',
+    text: JSON.stringify({ event_id: eventId(approvalId), event_type: 'approval', origin, body: { approval: { approval_id: approvalId, status: 'pending' } } }),
+  });
+  const OTHER_CHAT = '99999999-9999-4999-8999-999999999999';
+  h.db.tables.chats.push({ id: OTHER_CHAT, company_id: B, title: 'Other', state: 'idle', last_activity_at: T, hidden: false, created_at: T, updated_at: T });
+  h.db.tables.approvals = [
+    { company_id: A, ...APPROVAL, ...YES }, // asked in this chat
+    { company_id: A, ...APPROVAL, ...YES, approval_id: 'approval_plain' }, // asked outside any chat
+    { company_id: A, ...APPROVAL, ...YES, approval_id: 'approval_other' }, // its event names another company's chat
+  ];
+  h.db.tables.events.push(
+    approvalEvent('approval_1', { door: 'app', ref: `studio:${CHAT}` }),
+    approvalEvent('approval_plain', { door: 'app' }),
+    approvalEvent('approval_other', { door: 'app', ref: `studio:${OTHER_CHAT}` }),
+  );
+  await h.keep(false);
+  const light = await h.jobs.listJobs({ company_id: A, kind: 'light' });
+  const chatOf = (approvalId: string) => light.find((job) => job.payload.approval_id === approvalId)?.chat_id;
+  assert.deepEqual(
+    [chatOf('approval_1'), chatOf('approval_plain'), chatOf('approval_other')],
+    [CHAT, null, null],
+    'only the same company chat that asked for the yes is kept on the approval job',
+  );
+  const sent = h.calls.filter((call) => call.body.op === 'command').map((call) => call.body.command as Row);
+  const originOf = (approvalId: string) => sent.find((command) => (command.inputs as Row).approval_id === approvalId)?.origin;
+  assert.deepEqual(originOf('approval_1'), { door: 'app', ref: `studio:${CHAT}` }, 'approval.act carries the chat as its origin ref');
+  assert.deepEqual(originOf('approval_plain'), { door: 'app' });
+  assert.deepEqual(originOf('approval_other'), { door: 'app' });
+});
+
 test('the door finds the question a turn stopped at, with its choices, until it is answered', async () => {
   const h = harness(() => ({ state: 'waiting', waiting_on: 'owner', reason: 'Which class?', question_id: 'q_1', choices: ['Morning', 'Evening'] }));
   await queueTurn(h.jobs);

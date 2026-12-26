@@ -772,7 +772,7 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
 
   const start = async (job: JobRow, ctx: JobRunContext): Promise<JobOutcome | JobComputer> => {
     const before = jobComputer(job);
-    if (before && !isOver(before, ctx.now())) {
+    if (before) {
       try {
         await end(before); // an earlier attempt's: one job never works in two sandboxes
       } catch {
@@ -876,9 +876,7 @@ export function createSandboxJobRunner(options: SandboxJobRunnerOptions): JobRun
     const over = isOver(computer, ctx.now());
     const stop = await ctx.shouldStop();
     if (over || stop) {
-      await end(computer).catch((error) => {
-        if (!over) throw error; // it may still be at work: the next keeper stops it
-      });
+      await end(computer); // it may still be at work: the next keeper stops it
       return stop ? { state: 'stopped' } : { state: 'queued', reason: REASON_PICKED_UP };
     }
     const sandbox = await working(computer);

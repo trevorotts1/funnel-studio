@@ -31,7 +31,7 @@ import { createSupabaseAdminClient, readSupabaseAdminEnv } from './auth/supabase
 import { notesForBackground, type MemoryNote } from './brain';
 import { CAF_SIGN_IN_FIRST_LINE, CAF_SKILL6_ENV_NAMES, CafLinkService, createSupabaseCafLinkStore, SKILL6_REVOKED_EXIT_CODE } from './caf-link';
 import type { ModelConnectionRecord } from './connect';
-import { parseHeaderLine } from './contract';
+import { originTagForChat, parseHeaderLine } from './contract';
 import { callEngine, EngineRefusal } from './engine';
 import { readEngineRecords } from './engine-records';
 import { ENGINE_SCHEMA } from './engine-store';
@@ -405,7 +405,7 @@ async function approvedActionCommand(rt: Runtime, job: JobRow): Promise<Answer |
     expected_revision: campaign.revision,
     inputs: { approval_id: approvalId },
     approval_refs: [],
-    origin: { door: 'app' },
+    origin: job.chat_id ? { door: 'app', ref: originTagForChat(job.chat_id) } : { door: 'app' },
   };
 }
 

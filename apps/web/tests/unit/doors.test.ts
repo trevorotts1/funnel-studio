@@ -1624,6 +1624,14 @@ test('transfer_campaign exports and imports a company move file with its digest,
   assert.equal(r.res.status, 403);
   assert.equal(r.json?.refusal, 'door_move_file_company');
 
+  // A campaign record that names no company is refused too: stored, it would make every read of the company fail.
+  const namelessRecord = campaignRecord(COMPANY_A, 'run_nameless_1');
+  delete namelessRecord.client_id;
+  const nameless = buildMove('box', 'app', COMPANY_A, [namelessRecord]);
+  r = await callA(h, { ...importCall, request_key: 'req_import_nameless', run_id: 'run_nameless_1', move_file: nameless });
+  assert.equal(r.res.status, 403);
+  assert.equal(r.json?.refusal, 'door_move_file_company');
+
   r = await callA(h, { ...importCall, request_key: 'req_import_run_mismatch', run_id: 'run_not_in_file', move_file: incoming });
   assert.equal(r.res.status, 400);
   assert.equal(r.json?.refusal, 'door_campaign_not_found');
