@@ -553,6 +553,40 @@ class OwnPages(unittest.TestCase):
         step = [event for event in self.store.events("company-1", run_id) if event["event_type"] == "step"][-1]
         self.assertEqual((step["state"], step["line"]), ("waiting", "You said yes, and the agent does this next."))
 
+    def test_a_yes_whose_action_waits_for_the_owners_own_click_is_not_a_failure_in_the_chat(self):
+        """A publish the engine leaves to the owner's own click (details.by_hand) waits on the owner's step, never 'Failed'."""
+        from engine.host import compose
+        from ufa.core.contracts import contract_tests, records, tables
+        self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
+        run_id, campaign = self.bridge.run_id, {"kind": "campaign", "id": self.bridge.run_id}
+        page, dispatcher = f"{run_id}:solo:A", self.bridge.dispatcher
+        self.store.put("destination", contract_tests.example("destination", client_id="company-1", run_id=run_id))
+        body = json.loads(json.dumps(tables.examples()["shapes"]["page_revision"]))
+        self.store.put("page_revision", records.new("stored_record", **self.bridge.scope(run_id), kind="page_revision",
+                                                    record_id=page, revision=1, body=body))
+        yes = {"approval_id": "apr_publish", "client_id": "company-1", "location_id": "location-a", "run_id": run_id,
+               "status": "approved", "decided_by": {"kind": "owner", "id": "owner-1"}, "decided_at": "2026-12-25T18:00:00Z",
+               "decided_in": "app", "request": {
+                   "kind": "publish", "action": "page.publish", "object": {"kind": "page", "id": page, "revision": 1},
+                   "plan": "Publish version A.", "audience": "Solo owners", "amount": None,
+                   "expires_at": "2099-01-01T00:00:00Z", "undo": "Empty the Domain field."}}
+        message = "Your yes is good and every check passed. Version A of solo waits for your press of Publish."
+        by_hand = lambda command: records.result_for(command, "refused", message, records.time_text(datetime.now(timezone.utc)),
+                                                    failure_code="unavailable", retry="after_owner",
+                                                    recovery_action="Open the page editor and click Publish.", details={"by_hand": ["Click Publish."]})
+        with mock.patch.object(compose, "last_stop", return_value=""), \
+                mock.patch.dict(dispatcher._handlers, {"page.publish": by_hand}), \
+                mock.patch.object(dispatcher.modules["approvals"], "read", return_value=yes, create=True):
+            result = dispatcher.submit(records.new(
+                "command", **self.bridge.scope(run_id), command_id="command-act", request_key="act", source_channel="command_line",
+                principal={"kind": "owner", "id": "owner-1"}, binding_id="binding-a", action="approval.act", target=campaign,
+                expected_revision=self.store.get("company-1", "campaign", run_id)["revision"], inputs={"approval_id": "apr_publish"},
+                approval_refs=[], origin={"door": "app", "ref": "studio:chat-1"}))
+        self.assertEqual((result["state"], result["details"].get("by_hand")), ("refused", ["Click Publish."]), result)
+        steps = [event for event in self.store.events("company-1", run_id) if event["event_type"] == "step"]
+        self.assertEqual((steps[-1]["step"], steps[-1]["state"], steps[-1]["line"]), ("command.run", "waiting", message))
+        self.assertEqual([s for s in steps if s["state"] == "failed"], [])
+
     def test_the_agent_is_told_which_pages_are_live(self):
         self.agent_asks("campaign.start", {"goal": "Sign up solo owners"})
         self.assertIn("Live in this campaign now: nothing.", self.bridge.page_state())

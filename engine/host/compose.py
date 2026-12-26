@@ -348,6 +348,17 @@ def composed_dispatcher(host: Any, clock: Any) -> Any:
         return {**result, "message": YES_IS_KEPT, "details": {**result["details"], "by_hand": True, "why": result["message"]}}
 
     dispatcher._handlers["approval.act"] = act_or_leave_it_to_the_agent
+    answer_of = dispatcher._answer_of
+
+    def keep_the_by_hand_step(command: Mapping[str, Any], inner: Mapping[str, Any], message: Any, details: Any) -> Any:
+        """A yes whose action waits for the owner's own click is not a failure: the pack's dispatcher marks a refused step
+        whose `details.by_hand` is set as waiting (dispatcher._ended), and its `_answer_of` drops the inner details. Carry it back."""
+        result = answer_of(command, inner, message, details)
+        found = inner.get("details") if isinstance(inner, Mapping) else None
+        by_hand = found.get("by_hand") if isinstance(found, Mapping) and inner.get("state") == "refused" else None
+        return {**result, "details": {**result["details"], "by_hand": by_hand}} if by_hand and result["state"] == "refused" else result
+
+    dispatcher._answer_of = keep_the_by_hand_step
     save = dispatcher._handlers["destination.save"]
 
     def save_then_picture(command: Mapping[str, Any]) -> Any:
