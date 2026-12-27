@@ -453,7 +453,7 @@ export async function startStack(replyAsModel: (call: ModelCall) => ModelReply) 
       wrote: async () => (await (await fetch(`http://${HOST}:${vercel}/walk/wrote`)).json()) as { wrote: string[][]; thinking: boolean; computers: string[] },
       // What the owner tells the agent when it asks what the page needs (page_author.py), with the company's own pictures.
       ownersAnswers: JSON.parse(
-        execFileSync(setting('WALK_PYTHON'), ['-c', 'import json, page_author; print(json.dumps(page_author.ANSWERS))'], { cwd: HERE, encoding: 'utf8' })
+        execFileSync(setting('WALK_PYTHON'), ['-c', 'import json, page_author; print(json.dumps({**page_author.ANSWERS, **page_author.EXTRA_ANSWERS}))'], { cwd: HERE, encoding: 'utf8' })
           .replaceAll('{location}', CAF_ON_THE_BOX.GOHIGHLEVEL_LOCATION_ID),
       ) as Record<string, string>,
       // What the Convert & Flow stand-in holds: the pages a job made there.
