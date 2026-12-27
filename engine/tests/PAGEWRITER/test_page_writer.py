@@ -124,7 +124,8 @@ class PageWriter(unittest.TestCase):
                 for messages in self.asked if messages[0]["content"].startswith("You are the page worker")]
 
     def answers(self, **other):
-        self.offer({name: value.format(location=self.command["location_id"]) for name, value in {**page_author.ANSWERS, **other}.items() if value})
+        self.offer({name: value.format(location=self.command["location_id"])
+                    for name, value in {**page_author.ANSWERS, **page_author.EXTRA_ANSWERS, **other}.items() if value})
 
     def build(self):
         """page.build up to the page checks: the message of whatever stopped it, and the files asked for on the way."""

@@ -968,9 +968,11 @@ class Engine(unittest.TestCase):
         """The offer with everything a page asks its owner first (an engine that writes pages asks before any yes)."""
         from ufa.core.contracts import records
         names = ("business_name offer_name offer_description audience offer_transformation pains deliverables funnel_shape logo_colors design_style price "
-                 "checkout_url checkout_price page_pictures").split()
+                 "checkout_url checkout_price page_pictures form_reassurance").split()
         told = {"deliverables": "a jar; a card; a class; a recording; a plan",  # an engine since 1.0.6 asks for five things and as many pictures as the page can show
-                "page_pictures": "\n".join(f"https://www.example.com/{number}.jpg A picture" for number in range(15))}
+                "page_pictures": "\n".join(f"https://www.example.com/{number}.jpg A picture" for number in range(15)),
+                # an engine since 1.0.21 asks what a sign-up form tells the visitor before a sign-up page can be written
+                "form_reassurance": "We email you the class details and how to join, and never share your details."}
         self.store.put("offer", records.new(
             "stored_record", client_id=self.company, workspace_id="workspace-a", location_id="location-a", run_id=run_id, kind="offer",
             record_id=run_id, revision=1, body={

@@ -533,7 +533,9 @@ class PathGuards(PageWorkerTestBase):
 class Reviews(PageWorkerTestBase):
     def _scores(self, **over):
         data = {
-            "criteria": {"quality": {"score": 9, "note": LONG_NOTE}},
+            "criteria": {"quality": {"score": 9, "note": LONG_NOTE},
+                         # a pack since 1.0.21 names the short texts rule in the review brief, and the worker asks the reviewer to score it
+                         "finished_words": {"score": 9, "note": LONG_NOTE}},
             "verdict": "pass",
         }
         data.update(over)
