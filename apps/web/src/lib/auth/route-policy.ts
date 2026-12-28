@@ -4,6 +4,8 @@
 export const PUBLIC_API_METHODS: Record<string, readonly string[]> = {
   '/api/session': ['POST'],
   '/api/pair': ['POST'],
+  '/api/auth/google': ['GET'],
+  '/api/auth/google/callback': ['GET'],
 };
 
 export const PUBLIC_PAGE_PATHS: readonly string[] = ['/sign-in', '/embed'];

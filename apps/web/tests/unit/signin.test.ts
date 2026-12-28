@@ -194,8 +194,13 @@ test('F93-A1: every route under apps/web/src/app/api/ refuses a caller with no s
   assert.ok(seen.has('GET /api/files/sample'), 'walk covers the file-link route');
   assert.ok(seen.has('POST /api/v1/doors'), 'walk covers the signed door route');
 
-  // Only /api/session POST and /api/pair POST are public entry points.
-  assert.deepEqual([...publicOnly].sort(), ['POST /api/pair', 'POST /api/session']);
+  // Public entry points: session POST, pair POST, and the two Google sign-in GETs.
+  assert.deepEqual([...publicOnly].sort(), [
+    'GET /api/auth/google',
+    'GET /api/auth/google/callback',
+    'POST /api/pair',
+    'POST /api/session',
+  ]);
 
   // Every API route is passed through by middleware, never redirected and
   // never given a cookie read there: the handler itself refuses first.

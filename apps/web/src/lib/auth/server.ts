@@ -1,6 +1,7 @@
 import { parseAdminAccounts } from '../support';
 import { normalizedAddress } from './address';
 import type { AuthDeps } from './deps';
+import { createSupabaseGoogleOAuth } from './google-supabase';
 import { createSupabaseAdminClient, readSupabaseAdminEnv } from './supabase';
 import { SupabaseAuthStore, SupabaseSessionIssuer, SupabaseSessionVerifier } from './supabase-store';
 
@@ -21,5 +22,6 @@ export function getAuthDeps(): AuthDeps | null {
     verifier: new SupabaseSessionVerifier(client),
     appAddress,
     namedAccounts: parseAdminAccounts(process.env.BLACKCEO_SUPPORT_ACCOUNTS),
+    google: createSupabaseGoogleOAuth() ?? undefined,
   };
 }
