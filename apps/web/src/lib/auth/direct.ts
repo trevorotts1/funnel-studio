@@ -89,7 +89,7 @@ export async function requestSignInCode(
   return { ok: true, message: GENERIC_CODE_SENT };
 }
 
-function pickMembership(memberships: MembershipRow[], companyId: string | null): MembershipRow | null {
+export function pickMembership(memberships: MembershipRow[], companyId: string | null): MembershipRow | null {
   if (memberships.length === 0) return null;
   if (companyId) return memberships.find((row) => row.company_id === companyId) ?? null;
   if (memberships.length === 1) return memberships[0];

@@ -31,6 +31,7 @@ import {
   type SessionClaims,
 } from '../../src/lib/auth/session';
 import { appBasePath, makeSessionRoute } from '../../src/lib/auth/session-route';
+import { makeGoogleCallbackRoute, makeGoogleRoute } from '../../src/lib/auth/google-route';
 import { frameSessionAnswerSchema, sessionAnswerSchema } from '../../src/lib/auth/session-answer';
 import { MemoryAuthStore } from '../../src/lib/auth/store';
 import { decideRequest, hasSessionTokenFor, isPublicApiMethod, isPublicPagePath, requiresPageSession } from '../../src/lib/auth/route-policy';
@@ -235,6 +236,8 @@ function makeHarness() {
     deps,
     sessionRoute: makeSessionRoute(() => deps),
     pairRoute: makePairRoute(() => deps),
+    googleRoute: makeGoogleRoute(() => deps),
+    googleCallback: makeGoogleCallbackRoute(() => deps),
   };
 }
 
@@ -1163,12 +1166,14 @@ test('F96-A7: no route in the app answers with company data to a caller with no 
   assert.equal(requiresPageSession('/embed/team'), false);
   assert.equal(decideRequest({ pathname: '/embed/team', method: 'GET', hasSessionToken: false }).kind, 'next');
 
-  // The route policy covers every API route: only the two public entry points.
+  // The route policy covers every API route: only the entry points named here are public.
   for (const entry of seen) {
     const [method, routePath] = entry.split(' ');
     const isPublic = isPublicApiMethod(routePath, method);
     if (routePath === '/api/session' && method === 'POST') assert.equal(isPublic, true);
     else if (routePath === '/api/pair' && method === 'POST') assert.equal(isPublic, true);
+    else if (routePath === '/api/auth/google' && method === 'GET') assert.equal(isPublic, true);
+    else if (routePath === '/api/auth/google/callback' && method === 'GET') assert.equal(isPublic, true);
     else assert.equal(isPublic, false, `${entry} is not public`);
   }
 
@@ -1590,7 +1595,7 @@ test('F96H-D1 sign-in page draws in the shared Card with BrandMark, a title head
   assert.match(html, /<label[^>]*class="fs-label"[^>]*>Email address<\/label>/);
 
   const source = readFileSync(join(appDir, 'sign-in/sign-in-form.tsx'), 'utf8');
-  assert.equal((source.match(/<Button\b/g) ?? []).length, 3, 'Send my code, Sign in and Continue all use the shared Button');
+  assert.equal((source.match(/<Button\b/g) ?? []).length, 4, 'Send my code, Sign in with Google, Sign in and Continue all use the shared Button');
   assert.equal(/<button\b/.test(source), false, 'no raw button markup');
   assert.match(source, />\s*Sign in\s*</);
   assert.equal(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\s*\(/.test(source), false, 'no colour is written in the page');
@@ -1629,6 +1634,97 @@ test('F96H-D1 after the email code step the top page cookie opens GET /api/sessi
   const parsed = parseFrameSession(await g.json());
   assert.equal(parsed?.company?.company_id, 'company_a');
   assert.equal(parsed?.company?.app_on, true);
+});
+
+test('Google sign-in adapter starts Supabase OAuth and keeps PKCE verifier cookies server-side', async () => {
+  const { createSupabaseGoogleOAuth } = await import('../../src/lib/auth/google-supabase');
+  const calls: Record<string, unknown>[] = [];
+  const client = {
+    auth: {
+      async signInWithOAuth(input: Record<string, unknown>) {
+        calls.push(input);
+        return { data: { provider: 'google', url: 'https://project.supabase.test/auth/v1/authorize?provider=google' }, error: null };
+      },
+    },
+  };
+  const adapter = createSupabaseGoogleOAuth(
+    { url: 'https://project.supabase.test', key: 'publishable-test' },
+    ((_url: string, _key: string, options: Record<string, unknown>) => {
+      const cookies = (options.cookies as { setAll: (items: { name: string; value: string; options: Record<string, unknown> }[]) => void }).setAll;
+      cookies([
+        { name: 'sb-project-auth-token-code-verifier', value: 'verifier-value', options: { path: '/' } },
+        { name: 'sb-project-auth-token', value: 'session-value', options: { path: '/' } },
+      ]);
+      return client as never;
+    }) as never,
+  );
+  assert.ok(adapter);
+  const started = await adapter.start({
+    callbackUrl: 'https://app.example.com/api/auth/google/callback',
+    request: new Request('https://app.example.com/api/auth/google'),
+  });
+  assert.equal(started.ok, true);
+  if (started.ok) {
+    assert.equal(calls[0].provider, 'google');
+    assert.equal((calls[0].options as { redirectTo: string }).redirectTo, 'https://app.example.com/api/auth/google/callback');
+    assert.equal((calls[0].options as { skipBrowserRedirect: boolean }).skipBrowserRedirect, true);
+    assert.equal(started.setCookies.length, 1);
+    assert.match(started.setCookies[0], /code-verifier=verifier-value/);
+    assert.equal(started.setCookies.some((cookie) => cookie.includes('session-value')), false, 'a Supabase session never becomes a browser cookie');
+  }
+});
+
+test('Google sign-in admits only an existing account and never creates one', async () => {
+  const h = makeHarness();
+  seedBoxes(h);
+  const identities: Record<string, { userId: string; email: string }> = {
+    good: { userId: 'owner_a', email: 'owner_a@example.test' },
+    stranger: { userId: 'stranger_1', email: 'new@example.test' },
+    support: { userId: 'support_a', email: 'support@example.test' },
+  };
+  let codeFor: keyof typeof identities = 'good';
+  h.deps.google = {
+    async start({ callbackUrl }) {
+      return { ok: true, url: `https://provider.test/auth?redirect_to=${encodeURIComponent(callbackUrl)}`, setCookies: [] };
+    },
+    async exchange() {
+      return { ok: true, identity: identities[codeFor], setCookies: [] };
+    },
+  };
+
+  const started = await h.googleRoute.GET(new Request(`${APP}/api/auth/google`));
+  assert.equal(started.status, 303);
+  assert.match(String(started.headers.get('location')), /provider\.test\/auth/);
+  assert.ok(String(started.headers.get('location')).includes(encodeURIComponent(`${APP}/api/auth/google/callback`)));
+
+  const done = await h.googleCallback.GET(new Request(`${APP}/api/auth/google/callback?code=one`));
+  assert.equal(done.status, 303);
+  assert.equal(done.headers.get('location'), '/');
+  assert.match(String(done.headers.get('set-cookie')), new RegExp(`^${SESSION_COOKIE}=`));
+  assert.ok(h.issuer.chosen.get('owner_a') === 'company_a', 'Google sign-in uses the existing account company');
+
+  codeFor = 'stranger';
+  const refused = await h.googleCallback.GET(new Request(`${APP}/api/auth/google/callback?code=two`));
+  assert.equal(refused.status, 303);
+  assert.equal(refused.headers.get('location'), '/sign-in?google=not_member');
+  assertNoSetCookie(refused, 'Google account with no app user');
+
+  codeFor = 'support';
+  h.issuer.addAccount('support_a', 'support@example.test', 'company_a', 'owner');
+  h.store.addUser('support@example.test', 'support_a');
+  h.store.addMembership('company_a', 'support_a', 'owner');
+  h.deps.namedAccounts = ['support_a'];
+  const second = await h.googleCallback.GET(new Request(`${APP}/api/auth/google/callback?code=three`));
+  assert.equal(second.headers.get('location'), '/sign-in?google=second_step_required');
+  assertNoSetCookie(second, 'named support account needs the second step');
+  assert.equal(h.issuer.verifyCalls, 0, 'Google sign-in never mints through email codes');
+});
+
+test('Google sign-in is unavailable when its Supabase settings are missing', async () => {
+  const h = makeHarness();
+  const response = await h.googleRoute.GET(new Request(`${APP}/api/auth/google`));
+  assert.equal(response.status, 503);
+  assert.equal((await readJson(response))?.refusal, 'google_unavailable');
 });
 
 test('F96-FIX-4b a pass from an unpaired origin is refused wrong_origin and makes no session', async () => {

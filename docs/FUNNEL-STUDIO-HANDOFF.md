@@ -353,6 +353,11 @@ this section must be settled. If one is not, stop there.
 5. **Finish the Supabase settings (technical person).** In the Test project:
    - Authentication, Hooks: turn on the Custom Access Token hook and choose
      `public.custom_access_token_hook`. Without it, nobody belongs to a company.
+   - Authentication, Hooks: turn on the Before User Created hook and choose
+     `public.hook_reject_google_signups`, so Google sign-in never makes a new account.
+   - Authentication, Providers: turn on Google with BlackCEO's Google OAuth
+     client and add the app's `/api/auth/google/callback` address to Supabase's
+     redirect URLs.
    - Data API settings, Exposed schemas: add `ufa`. Without it, the screens stay
      empty.
    - Integrations: check that Vault is on. It keeps the owners' keys locked.
