@@ -941,6 +941,33 @@ class TestResumeAfterCutOff(ConductorTestCase):
                     self.request(turn_id="turn_decided", owner_message="Make the solo page."))
                 self.assertEqual([sent["action"] for sent in engine.submitted], ran)
 
+    def test_offer_answer_refusal_is_said_when_the_model_omits_it(self):
+        registry = [cmd("offer.answer", "Answer a question about the offer", ("name", "value"))]
+        refused = make_result(
+            "offer.answer",
+            "The price answer is needed and cannot be cleared. Give it a value, or change it.",
+            state="refused",
+        )
+        engine = FakeEngine(registry, lambda name, args, origin, index: refused)
+        for case, final in (("said", "Saved."), ("empty", "")):
+            with self.subTest(case):
+                model = FakeModel(
+                    [
+                        {"state": "done", "text": "", "tool_calls": [
+                            {"id": "c1", "name": "offer.answer", "arguments": {"name": "price", "value": "none"}}]},
+                        {"state": "done", "text": final, "tool_calls": []},
+                    ]
+                )
+                events: List[Dict[str, Any]] = []
+                outcome = Conductor(
+                    model=model, engine=engine, emit=events.append, state_store=MemoryTurnStateStore(), clock=FixedClock()
+                ).run_turn(self.request(turn_id=f"turn_offer_refused_{case}", owner_message="The price is none."))
+                self.assertEqual(outcome["state"], "done")
+                self.assertIn("Your offer answer was not saved", outcome["final_text"])
+                self.assertIn("cannot be cleared", outcome["final_text"])
+                texts = [event["text"] for event in events if event.get("kind") == "message"]
+                self.assertTrue(any("not saved" in text and "cannot be cleared" in text for text in texts))
+
     def test_a6_after_the_yes_the_model_gets_its_own_answers_back_unchanged_with_its_thinking(self):
         """As the providers ask: every earlier message as it was, thinking included, and an answer to every call."""
         waiting = make_result("page.create", "I need your yes.", state="waiting_on_owner", details={"approval_id": "apr_1", "status": "pending"})
