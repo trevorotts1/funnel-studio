@@ -108,6 +108,14 @@ def automatic_defects(automatic: Sequence[str], notes: Any) -> List[str]:
     return [f"automatic fail: {fail}" + (f": {' '.join(str(seen[fail]).split())[:300]}" if seen.get(fail) else "") for fail in automatic]
 
 
+def automatic_names(automatic: Sequence[Any], standard: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """(the names that are ids of standard.automatic_fails, the names that are not)."""
+    known = {one.get("id") for one in standard.get("automatic_fails") or [] if isinstance(one, dict)}
+    good = [name for name in automatic if isinstance(name, str) and name in known]
+    bad = [str(name) for name in automatic if not (isinstance(name, str) and name in known)]
+    return list(dict.fromkeys(good)), list(dict.fromkeys(bad))
+
+
 def _ask(connection: Mapping[str, Any], model: str, content: List[dict]) -> str:
     # A model that thinks was cut off at 16,384 in 8 of 10 answers; one that allows less is asked again with less (wire.py).
     return wire.complete_turn(connection, model, [{"role": "user", "content": content}], (), timeout=TIMEOUT, max_tokens=65536)["text"]
@@ -178,6 +186,22 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
         scores, automatic, notes = said.get("scores"), said.get("automatic_failures"), said.get("automatic_notes")
         if not isinstance(automatic, list):
             raise ItemFailed("the model left out its list of automatic failures")
+        automatic, unknown = automatic_names(automatic, standard)
+        if unknown:
+            said_again = _json_answer(lambda: _ask(connection, model, [*content, {"type": "text", "text": (
+                f"Your answer named automatic failures not in standard.automatic_failures "
+                f"({', '.join(one['id'] for one in standard['automatic_fails'])}): {', '.join(unknown)}. "
+                "Name only the ids you saw, or leave the list empty when you saw none. The page has not changed. "
+                "Answer once more with the whole JSON object.")}]), "look")
+            if not isinstance(said_again.get("automatic_failures"), list):
+                raise ItemFailed("the model left out its list of automatic failures")
+            again_good, again_unknown = automatic_names(said_again["automatic_failures"], standard)
+            if again_unknown:
+                raise ItemFailed(f"the model named an automatic failure that is not in the standard: {', '.join(again_unknown)}")
+            scores = said_again.get("scores")
+            automatic = list(dict.fromkeys([*automatic, *again_good]))
+            notes = {**(notes if isinstance(notes, dict) else {}), **(said_again.get("automatic_notes") or {})}
+            said = said_again
         wanted = set(packet["lines_to_score"])
         try:
             if wanted < set(scores):  # one more ask, whole: a line that is missing is never asked for again
@@ -188,8 +212,11 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
                 scores = again.get("scores")
                 if not isinstance(again.get("automatic_failures"), list):
                     raise ItemFailed("the model left out its list of automatic failures")
+                retry_good, retry_bad = automatic_names(again["automatic_failures"], standard)
+                if retry_bad:
+                    raise ItemFailed(f"the model named an automatic failure that is not in the standard: {', '.join(retry_bad)}")
                 # What was seen once was seen: an automatic fail of the first answer still counts.
-                automatic = list(dict.fromkeys([*automatic, *again["automatic_failures"]]))
+                automatic = list(dict.fromkeys([*automatic, *retry_good]))
                 notes = {**(notes if isinstance(notes, dict) else {}), **(again.get("automatic_notes") or {})}
             refused = {line: problem for line in packet["lines_to_score"]
                        if (problem := rules.reason_problem(scores[line]["note"], standard["places"]))}

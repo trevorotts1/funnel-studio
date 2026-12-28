@@ -135,6 +135,7 @@ class Look(unittest.TestCase):
         self.extra = self.missing = self.garbled = ()
         self.said, self.slips, self.reasons_asked = "{}", 0, 0
         self.cut_looks, self.no_list = (), ()
+        self.unknown, self.auto_fix, self.auto_asked = {}, [], 0
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -155,6 +156,12 @@ class Look(unittest.TestCase):
             if content[-1].get("text", "").startswith("You answered: "):
                 self.assertIn("missing: none; not asked for: ad_match.", content[-1]["text"])
                 told.append(content[-1]["text"])
+            if content[-1].get("text", "").startswith("Your answer named automatic failures not in "):
+                self.auto_asked += 1
+                brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
+                fixed = {line: {"score": self.score, "note": NOTE} for line in brief["lines_to_score"]}
+                fixed[brief["lines_to_score"][0]]["note"] = "The heading and the button line up and every word is easy to read."
+                return json.dumps({"scores": fixed, "automatic_failures": self.auto_fix, "automatic_notes": {}})
             if len(shown) + 1 in self.cut_looks:
                 raise Cut()
             shown.append(len(pictures))
@@ -167,7 +174,7 @@ class Look(unittest.TestCase):
                 scores["ad_match"] = {"score": 10, "note": NOTE}
             if len(shown) in self.missing:
                 scores.pop("one_action")
-            seen = ["garbled_word"] if len(shown) in self.garbled else []
+            seen = self.unknown.get(len(shown), ["garbled_word"] if len(shown) in self.garbled else [])
             answer = {"scores": scores, "automatic_notes": dict.fromkeys(seen, "Section 2 says 'loaff'.")}
             if len(shown) not in self.no_list:
                 answer["automatic_failures"] = seen
@@ -330,6 +337,25 @@ class Look(unittest.TestCase):
         self.assertEqual(said["exit_code"], 1, said)
         self.assertIn("the model did not score every line of the look", said["error_output"])
         self.missing = ()
+
+        # An automatic fail under a name that is not in the standard is asked again, and a name repeated is refused.
+        self.slips, self.extra, self.missing, self.no_list = 0, (), (), ()
+        for self.unknown, self.auto_fix, expected in (
+                ({1: ["none"]}, [], 0), ({1: ["none"]}, ["none"], 1)):
+            self.auto_asked = 0
+            for old in reviews.glob("visual-check-*.review.json"):
+                old.unlink()
+            shown.clear()
+            packet = host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+            self.assertEqual(packet["exit_code"], 0, packet)
+            said = take("look-unknown-name")
+            self.assertEqual((said["exit_code"], self.auto_asked), (expected, 1), said)
+            if expected == 0:
+                self.assertEqual(json.loads((reviews / "visual-check-1.review.json").read_text(encoding="utf-8"))["automatic_failures"], [])
+                self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["status"], "passed")
+            else:
+                self.assertIn("the model named an automatic failure that is not in the standard: none", said["error_output"])
+        self.unknown, self.auto_fix = {}, []
 
         # The average is Skill 71's to judge, over the whole page: the reviewer refuses no page for it, and Skill 71 still does.
         self.score = 8
