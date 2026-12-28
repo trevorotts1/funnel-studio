@@ -6,20 +6,29 @@ box: change both together, and only after a measurement.
 """
 from __future__ import annotations
 
+import re
 from typing import Optional, Tuple
 
 PROVEN = "deepseek-flash"  # December 24, 2026: written, checked and passed by the look
+_FAMILY = re.compile(r"^deepseek-v[\d.]+-(flash|pro)$")  # a provider version tag: deepseek-v4.1-flash -> deepseek-flash
 CANNOT = {  # measured the same day
     "deepseek-chat": "in 12 tries its words never passed the page checks",
-    "deepseek-v4-pro": "it writes the words, but it cannot see pictures, and every page is looked at before you get it",
+    "deepseek-pro": "it writes the words, but it cannot see pictures, and every page is looked at before you get it",
 }
+
+
+def _family(name: str) -> str:
+    """The measured family of a model id: drop a :tag suffix and a v<digits>. version, keep flash or pro."""
+    base = name.split(":", 1)[0]
+    match = _FAMILY.match(base)
+    return "deepseek-" + match.group(1) if match else base
 
 
 def words_for(model: Optional[str]) -> Tuple[bool, Optional[str]]:
     """(may start, the plain words for the owner). No words for the proven model, or when no model is known here."""
     if not model:
         return True, None
-    name = model.strip().split("/")[-1].lower()  # a router writes the provider before it
+    name = _family(model.strip().split("/")[-1].lower())  # a router writes the provider before it
     if name == PROVEN:
         return True, None
     if name in CANNOT:
