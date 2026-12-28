@@ -107,6 +107,13 @@ export function SignInForm() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
+  React.useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get('google');
+    if (reason === 'not_member') setMessage('That Google account is not on file. Use the email code for an existing account.');
+    else if (reason === 'second_step_required') setMessage('Use the email code to finish the second sign-in step.');
+    else if (reason) setMessage('Google sign-in could not be completed. Try again or use the email code.');
+  }, []);
+
   async function sendCode(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setBusy(true);
@@ -196,6 +203,17 @@ export function SignInForm() {
             />
             <Button type="submit" variant="primary" disabled={busy}>
               Send my code
+            </Button>
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                window.location.assign(
+                  `${window.location.pathname.replace(/\/sign-in\/?$/, '').replace(/\/+$/, '')}/api/auth/google`,
+                )
+              }
+            >
+              Sign in with Google
             </Button>
           </form>
         ) : (

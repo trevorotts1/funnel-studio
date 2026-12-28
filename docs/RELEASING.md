@@ -125,6 +125,10 @@ Three wrong codes lock that email for an hour. In Supabase, authenticator apps
 ("TOTP" under Authentication, Multi-Factor) must stay on; they are on unless
 somebody turns them off.
 
+A Google button on the sign-in page signs in an existing account whose email
+matches the Google account. A new Google account is refused by the Before User
+Created hook and gets no app session; the emailed code remains for everyone else.
+
 **Someone loses their phone.** The app has no way around the second step, on
 purpose. Another named person who can open the Supabase project, or its owner,
 first checks by voice or in person that it is really them. Then, in Supabase:
