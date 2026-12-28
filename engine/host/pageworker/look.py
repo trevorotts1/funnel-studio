@@ -186,10 +186,16 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
         scores, automatic, notes = said.get("scores"), said.get("automatic_failures"), said.get("automatic_notes")
         if not isinstance(automatic, list):
             raise ItemFailed("the model left out its list of automatic failures")
+        wanted = set(packet["lines_to_score"])
+        # A line left out is refused before any re-ask, so an unknown-name answer gets no second chance at it.
+        if not isinstance(scores, dict) or not wanted <= set(scores):
+            raise ItemFailed("the model did not score every line of the look")
         automatic, unknown = automatic_names(automatic, standard)
+        asked_again = False
         if unknown:
+            asked_again = True
             said_again = _json_answer(lambda: _ask(connection, model, [*content, {"type": "text", "text": (
-                f"Your answer named automatic failures not in standard.automatic_failures "
+                f"Your answer named automatic failures not in standard.automatic_fails "
                 f"({', '.join(one['id'] for one in standard['automatic_fails'])}): {', '.join(unknown)}. "
                 "Name only the ids you saw, or leave the list empty when you saw none. The page has not changed. "
                 "Answer once more with the whole JSON object.")}]), "look")
@@ -199,12 +205,13 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
             if again_unknown:
                 raise ItemFailed(f"the model named an automatic failure that is not in the standard: {', '.join(again_unknown)}")
             scores = said_again.get("scores")
+            if not isinstance(scores, dict) or not wanted <= set(scores):
+                raise ItemFailed("the model did not score every line of the look")
             automatic = list(dict.fromkeys([*automatic, *again_good]))
             notes = {**(notes if isinstance(notes, dict) else {}), **(said_again.get("automatic_notes") or {})}
             said = said_again
-        wanted = set(packet["lines_to_score"])
         try:
-            if wanted < set(scores):  # one more ask, whole: a line that is missing is never asked for again
+            if not asked_again and wanted < set(scores):  # one more ask, whole: a line that is missing is never asked for again
                 again = _json_answer(lambda: _ask(connection, model, [*content, {"type": "text", "text": (
                     f"You answered: {json.dumps(said, ensure_ascii=False)}\n\nThat answer is refused: it must score exactly the packet's lines; "
                     f"missing: none; not asked for: {', '.join(sorted(set(scores) - wanted))}.\n\nThe page has not changed. Answer once more with "
