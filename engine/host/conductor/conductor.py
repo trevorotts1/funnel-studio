@@ -721,6 +721,7 @@ class Conductor:
         while True:
             if model_calls >= req["max_model_calls"]:
                 line = "I stopped after too many model turns without finishing."
+                line = self._with_offer_refusal(state["steps"], line)
                 self._emit_text(req, origin, line, step_count=len(state["steps"]), round_number=model_calls)
                 return self._finish_waiting(req, state_key, state, "owner", line, terminal=True)
             model_calls += 1
@@ -753,6 +754,7 @@ class Conductor:
 
             if not calls:
                 final_text = text if isinstance(text, str) and text.strip() else self._summary_of_steps(state["steps"])
+                final_text = self._with_offer_refusal(state["steps"], final_text)
                 self._emit_text(req, origin, final_text, step_count=len(state["steps"]), round_number=model_calls)
                 return self._finish_done(req, state_key, state, final_text)
             if isinstance(text, str) and text.strip():
@@ -912,6 +914,23 @@ class Conductor:
         if not lines:
             return "Done."
         return " ".join(lines)
+
+    @staticmethod
+    def _with_offer_refusal(steps: Sequence[Mapping[str, Any]], text: str) -> str:
+        """A refused offer.answer is terminal when the model moves on; the chat still says nothing was saved and why."""
+        for step in reversed(steps):
+            if step.get("name") != "offer.answer":
+                continue
+            result = step.get("result")
+            if not isinstance(result, Mapping) or result.get("state") != "refused":
+                return text
+            details = result.get("details") if isinstance(result.get("details"), Mapping) else {}
+            if details.get("approval_id") and details.get("status") == "pending":
+                return text
+            why = one_line(result.get("message") or "the engine gave no reason.", 300)
+            note = f"Your offer answer was not saved: {why}"
+            return text if note in text else (f"{text}\n\n{note}" if text.strip() else note)
+        return text
 
     def _base_outcome(self, req: Mapping[str, Any], state: Mapping[str, Any], *, state_name: str) -> Dict[str, Any]:
         return {
