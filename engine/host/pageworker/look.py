@@ -8,7 +8,8 @@ read a picture, before any page is looked at.  As a command it is one reviewer s
 It takes the packet's own sight test, looks at the pictures twice (a third time when Skill 71 asks for it) and
 writes its scores only through Skill 71's write_review.py.  Skill 71 applies the pass rule.  With SKILL71_REVIEWER_TASK
 "reasons" it writes only the reasons again that Skill 71 refused, and every score stays as it was given.  A fresh reviewer
-that finds this packet's first look already written finishes only the missing second look, and the first marks stay.  The
+that finds this packet's first look already written finishes only the missing second look, and one that finds both looks
+written takes only the third look when Skill 71 asks for it; the two looks stand.  The
 session id comes in the environment, as Skill 71 sets it.  Exit 0: the looks are written; 1: they are not, and why.
 """
 from __future__ import annotations
@@ -226,7 +227,9 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
 
     if reasons_only:
         write_reasons_again()
-    elif looked_already(1) and not looked_already(2):  # a model that failed in the second look: a fresh reviewer finishes only that look
+    elif looked_already(1) and looked_already(2):  # both looks are in: verify asks for a third look or the look stands
+        pass
+    elif looked_already(1):  # a model that failed in the second look: a fresh reviewer finishes only that look
         look(2)
     else:
         look(1)

@@ -145,7 +145,7 @@ class Look(unittest.TestCase):
         shown, sizes, words, told, self.misread = [], [], [], [], ()
         self.extra = self.missing = self.garbled = ()
         self.said, self.slips, self.reasons_asked = "{}", 0, 0
-        self.cut_looks, self.no_list = (), ()
+        self.cut_looks, self.no_list, self.look_scores = (), (), {}
 
         def see(content):
             pictures = [part["image_url"]["url"].split(",", 1)[1] for part in content if part["type"] == "image_url"]
@@ -172,7 +172,7 @@ class Look(unittest.TestCase):
             roles = [part["text"][8:-1] for part in content if part["type"] == "text" and part["text"].startswith("Picture ")]
             sizes.append({role: Image.open(io.BytesIO(base64.b64decode(one))).size for role, one in zip(roles, pictures, strict=True)})
             brief = json.loads(content[0]["text"].split("\n\n", 1)[1])
-            scores = {line: {"score": self.score, "note": NOTE} for line in brief["lines_to_score"]}
+            scores = {line: {"score": self.look_scores.get(len(shown), self.score), "note": NOTE} for line in brief["lines_to_score"]}
             scores[brief["lines_to_score"][0]]["note"] = "The heading and the button line up and every word is easy to read."  # it names no place
             if len(shown) in self.extra:
                 scores["ad_match"] = {"score": 10, "note": NOTE}
@@ -319,6 +319,33 @@ class Look(unittest.TestCase):
         self.assertEqual((second["reviewer_session"], {one["score"] for one in second["criteria"].values()}), ("look-session-two", {9}))
         self.assertEqual((len(shown) - seen[0], len(words) - seen[1]), (1, 1), "only the missing look, by a fresh reviewer")
         self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["status"], "passed")
+
+        # A model that fails in the third look: a fresh reviewer takes only the third look; the two looks stand.
+        self.look_scores = {1: 6, 2: 10, 3: 9}
+        for old in reviews.glob("visual-check-*.review.json"):
+            old.unlink()
+        packet = host.run_child([sys.executable, script, "packet", str(self.look), "--look-only", "--builder-session", "the-builder", *named])
+        self.assertEqual(packet["exit_code"], 0, packet)
+        shown.clear()
+        self.cut_looks = (3,)
+        cut = take("look-session-one")
+        self.assertEqual(cut["exit_code"], 1, cut)
+        self.cut_looks = ()
+        two = {n: (reviews / f"visual-check-{n}.review.json").read_bytes() for n in (1, 2)}
+        self.assertFalse((reviews / "visual-check-3.review.json").exists(), "look 3 never came")
+        self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["status"], "third_look_needed")
+        fresh = take("look-session-two")
+        self.assertEqual(fresh["exit_code"], 0, fresh)
+        self.assertEqual({n: (reviews / f"visual-check-{n}.review.json").read_bytes() for n in (1, 2)}, two,
+                         "looks 1 and 2 stay as they were written")
+        third = json.loads((reviews / "visual-check-3.review.json").read_text(encoding="utf-8"))
+        self.assertEqual((third["reviewer_session"], {one["score"] for one in third["criteria"].values()}),
+                         ("look-session-two", {9}))
+        self.assertEqual(len(shown), 3, "the two looks and the third once: none is taken twice")
+        verified = host.run_child([sys.executable, script, "verify", str(self.look), "--look-only"])
+        ended = json.loads(result.read_text(encoding="utf-8"))
+        self.assertEqual((verified["exit_code"], ended["status"], ended["counted"]), (0, "passed", [3]), ended)
+        self.look_scores = {}
 
         # An answer without its list of automatic failures says so, after the first answer and after a second ask alike.
         self.slips, self.extra, self.missing = 0, (), ()
