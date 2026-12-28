@@ -107,6 +107,17 @@ class Look(unittest.TestCase):
             self.assertEqual(look._ask(connection, model, [{"type": "text", "text": "Look."}]), "I see words but no picture.")
         self.assertEqual(rooms, [(65536, 300), (32768, 300)])
 
+    def test_a_whole_page_picture_is_labelled_a_layout_overview_not_for_reading(self):
+        from engine.host.pageworker.look import ASK, OVERVIEW_NOTE, _picture_text
+
+        self.assertIn("layout overviews only", ASK)
+        for role in ("full-390", "full-1440"):
+            said = _picture_text(role)
+            self.assertEqual(said[0]["text"], f"Picture {role}:")
+            self.assertIn(OVERVIEW_NOTE, [part["text"] for part in said])
+        for role in ("first-390", "full-390-part-01", "form-390", "full-1440-part-02"):
+            self.assertEqual(len(_picture_text(role)), 1, role)
+
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
     def test_an_open_form_is_shown_at_its_own_size_and_a_whole_page_as_before(self):
         """The form stands over the first screen of a page many screens tall: scaled whole, it was 36 and 155 pixels wide."""
