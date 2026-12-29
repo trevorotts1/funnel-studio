@@ -40,7 +40,7 @@ import { makeChatsHandlers } from '../../src/app/api/chats/route-factory';
 import { makeMessageRoute } from '../../src/app/api/message/route';
 import EmbedPage from '../../src/app/embed/[[...path]]/page';
 import { EmbedFrame } from '../../src/app/embed/embed-frame';
-import { SignInForm, signInLandingPath } from '../../src/app/sign-in/sign-in-form';
+import { googleReasonLine, SignInForm, signInLandingPath } from '../../src/app/sign-in/sign-in-form';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -1720,11 +1720,39 @@ test('Google sign-in admits only an existing account and never creates one', asy
   assert.equal(h.issuer.verifyCalls, 0, 'Google sign-in never mints through email codes');
 });
 
-test('Google sign-in is unavailable when its Supabase settings are missing', async () => {
-  const h = makeHarness();
-  const response = await h.googleRoute.GET(new Request(`${APP}/api/auth/google`));
-  assert.equal(response.status, 503);
-  assert.equal((await readJson(response))?.refusal, 'google_unavailable');
+test('Google sign-in that cannot start or returns without a code sends the browser back to the sign-in page, which says so', async () => {
+  // What a browser sends when the owner clicks the button or Google returns to the callback.
+  const browser = { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+  const start = () => new Request(`${APP}/api/auth/google`, { headers: browser });
+  const back = (query = '') => new Request(`${APP}/api/auth/google/callback${query}`, { headers: browser });
+  const backAt = (response: Response, reason: string) => {
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), `/sign-in?google=${reason}`);
+    assertNoSetCookie(response, reason);
+  };
+
+  const h = makeHarness(); // no Google settings
+  backAt(await h.googleRoute.GET(start()), 'google_unavailable');
+  backAt(await h.googleCallback.GET(back('?code=one')), 'google_unavailable');
+  backAt(await makeGoogleRoute(() => null).GET(start()), 'google_unavailable');
+  backAt(await makeGoogleCallbackRoute(() => null).GET(back()), 'google_unavailable');
+  // A program call, which asks for no page, keeps its JSON answer.
+  const json = await makeGoogleRoute(() => null).GET(new Request(`${APP}/api/auth/google`, { headers: { accept: 'application/json' } }));
+  assert.equal(json.status, 503);
+  assert.equal((await readJson(json))?.refusal, 'google_unavailable');
+
+  h.deps.google = {
+    async start() {
+      return { ok: false, refusal: 'google_unavailable', message: 'Google sign-in is not available right now.', status: 503 };
+    },
+    async exchange() {
+      throw new Error('there is no code to exchange');
+    },
+  };
+  backAt(await h.googleRoute.GET(start()), 'google_unavailable');
+  backAt(await h.googleCallback.GET(back('?error=access_denied')), 'google_missing_code');
+  assert.match(googleReasonLine('google_unavailable'), /not available right now\. Use the email code/);
+  assert.match(googleReasonLine('google_missing_code'), /could not be completed\. Try again or use the email code/);
 });
 
 test('F96-FIX-4b a pass from an unpaired origin is refused wrong_origin and makes no session', async () => {

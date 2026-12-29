@@ -968,6 +968,59 @@ class TestResumeAfterCutOff(ConductorTestCase):
                 texts = [event["text"] for event in events if event.get("kind") == "message"]
                 self.assertTrue(any("not saved" in text and "cannot be cleared" in text for text in texts))
 
+    def _turn_with_offer_answers(self, turn_id, rounds, results, **limits):
+        """One turn whose model sends these (name, arguments) calls, one a round, then its last answer; gives the outcome and the chat's words."""
+        names = ["offer.answer", "page.build"]
+
+        def handle(name, arguments, origin, index):
+            if isinstance(results[index], Exception):
+                raise results[index]
+            return make_result(name, results[index].get("message", "Kept."), **{k: v for k, v in results[index].items() if k != "message"})
+
+        script = [one if isinstance(one, dict) else {"state": "done", "text": "", "tool_calls": [
+            {"id": f"c{number}", "name": one[0], "arguments": one[1]}]} for number, one in enumerate(rounds)]
+        events: List[Dict[str, Any]] = []
+        with contextlib.redirect_stderr(io.StringIO()):
+            outcome = Conductor(model=FakeModel(script), engine=FakeEngine([cmd(name, name) for name in names], handle), emit=events.append,
+                                state_store=MemoryTurnStateStore(), clock=FixedClock()).run_turn(self.request(turn_id=turn_id, **limits))
+        return outcome, [event["text"] for event in events if event["kind"] == "message"]
+
+    def test_a_refused_offer_answer_is_said_on_every_way_the_turn_can_end(self):
+        refused = {"state": "refused", "message": "The price needs a value."}
+        note = "Your offer answer was not saved: The price needs a value."
+        price, build, final = ("offer.answer", {"name": "price", "value": ""}), ("page.build", {"page_key": "solo"}), {
+            "state": "done", "text": "All set.", "tool_calls": []}
+        ends = {
+            "the last words": ([price, final], [refused], {}, ("done", None)),
+            "the owner's yes": ([price, build], [refused, {"details": {"approval_id": "apr_1", "status": "pending"}}], {}, ("waiting", "approval")),
+            "a long job": ([price, build], [refused, {"state": "running", "details": {"job_id": "job_1"}}], {}, ("done", None)),
+            "a question": ([price, build], [refused, {"state": "waiting_on_owner", "details": {"question": "Which page?"}}], {}, ("waiting", "owner")),
+            "the command limit": ([price, build], [refused], {"max_commands": 1}, ("waiting", "owner")),
+            "the model limit": ([price], [refused], {"max_model_calls": 1}, ("waiting", "owner")),
+            "the same answer twice": ([price, price], [refused, refused], {}, ("waiting", "owner")),
+            "no model": ([price, {"state": "waiting", "reason": "The model is away."}], [refused], {}, ("waiting", "model")),
+            "an unusable model answer": ([price, {"state": "lost"}], [refused], {}, ("failed", None)),
+            "a crash": ([price, build], [refused, ValueError("broken")], {}, ("failed", None)),
+        }
+        for number, (way, (rounds, results, limits, ended)) in enumerate(ends.items()):
+            with self.subTest(way):
+                outcome, said = self._turn_with_offer_answers(f"turn_end_{number}", rounds, results, **limits)
+                self.assertEqual((outcome["state"], outcome["waiting_on"]), ended)
+                self.assertEqual(said.count(note), 1, said)
+
+    def test_an_offer_answer_saved_later_hides_no_other_refusal(self):
+        refused = {"state": "refused", "message": "The price needs a value."}
+        note = "Your offer answer was not saved: The price needs a value."
+        one = lambda name: ("offer.answer", {"name": name, "value": "said"})  # noqa: E731
+        both = ("offer.answer", {"answers": {"price": "", "audience": "Solo owners"}})
+        for number, (first, later, told) in enumerate((
+                (one("price"), one("audience"), 1), (both, one("audience"), 1),
+                (one("price"), one("price"), 0), (both, ("offer.answer", {"answers": {"price": "$49", "audience": "Solo owners"}}), 0))):
+            with self.subTest(first=first, later=later):
+                outcome, said = self._turn_with_offer_answers(
+                    f"turn_later_{number}", [first, later, {"state": "done", "text": "Saved.", "tool_calls": []}], [refused, {}])
+                self.assertEqual((said.count(note), outcome["final_text"].count(note)), (told, told), said)
+
     def test_a6_after_the_yes_the_model_gets_its_own_answers_back_unchanged_with_its_thinking(self):
         """As the providers ask: every earlier message as it was, thinking included, and an answer to every call."""
         waiting = make_result("page.create", "I need your yes.", state="waiting_on_owner", details={"approval_id": "apr_1", "status": "pending"})

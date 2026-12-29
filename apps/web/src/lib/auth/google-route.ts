@@ -10,7 +10,8 @@ import type { MembershipRow } from './store';
 
 // GET /api/auth/google starts Supabase's Google OAuth flow.
 // GET /api/auth/google/callback verifies the Google identity, then admits
-// only an existing app account; no session cookie is set otherwise.
+// only an existing app account; no session cookie is set otherwise. A browser
+// opens both by a page visit, so its refusal goes back to the sign-in page, which says it.
 
 function redirect(location: string, cookies: string[] = []): Response {
   const headers = new Headers({ location, 'cache-control': 'no-store' });
@@ -24,19 +25,21 @@ function signInRedirect(appAddress: string, reason: string, cookies: string[] = 
   return redirect(`${location}?google=${encodeURIComponent(reason)}`, cookies);
 }
 
+function refused(request: Request, appAddress: string, refusal: string, message: string, status: number, cookies: string[] = []): Response {
+  const page = (request.headers.get('accept') ?? '').includes('text/html'); // the owner's browser, visiting the page
+  return page ? signInRedirect(appAddress, refusal, cookies) : jsonResponse({ ok: false, refusal, message }, status);
+}
+
 export function makeGoogleRoute(getDeps: () => AuthDeps | null) {
   async function GET(request: Request): Promise<Response> {
     const deps = getDeps();
-    if (!deps?.google) {
-      return jsonResponse({ ok: false, refusal: 'google_unavailable', message: 'Google sign-in is not available right now.' }, 503);
-    }
-    const callbackUrl = googleCallbackUrl(deps.appAddress);
-    if (!callbackUrl) {
-      return jsonResponse({ ok: false, refusal: 'google_unavailable', message: 'Google sign-in is not available right now.' }, 503);
+    const callbackUrl = googleCallbackUrl(deps?.appAddress ?? '');
+    if (!deps?.google || !callbackUrl) {
+      return refused(request, deps?.appAddress ?? '', 'google_unavailable', 'Google sign-in is not available right now.', 503);
     }
     const started = await deps.google.start({ callbackUrl, request });
     if (!started.ok) {
-      return jsonResponse({ ok: false, refusal: started.refusal, message: started.message }, started.status);
+      return refused(request, deps.appAddress, started.refusal, started.message, started.status, started.setCookies ?? []);
     }
     return redirect(started.url, started.setCookies);
   }
@@ -48,12 +51,12 @@ export function makeGoogleCallbackRoute(getDeps: () => AuthDeps | null) {
   async function GET(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const code = url.searchParams.get('code');
-    if (!code) {
-      return jsonResponse({ ok: false, refusal: 'google_missing_code', message: 'Google sign-in did not send a code.' }, 400);
-    }
     const deps = getDeps();
     if (!deps?.google) {
-      return jsonResponse({ ok: false, refusal: 'google_unavailable', message: 'Google sign-in is not available right now.' }, 503);
+      return refused(request, deps?.appAddress ?? '', 'google_unavailable', 'Google sign-in is not available right now.', 503);
+    }
+    if (!code) {
+      return refused(request, deps.appAddress, 'google_missing_code', 'Google sign-in did not send a code.', 400);
     }
     const exchanged = await deps.google.exchange({ code, request });
     if (!exchanged.ok) {

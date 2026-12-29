@@ -4,6 +4,7 @@ The model is a stand-in on this machine that reads what the picture shows.  The 
 pinned pack (UFA_PACK_ARCHIVE) and need Pillow, as the worker image has.
 """
 import base64
+import contextlib
 import importlib.util
 import io
 import json
@@ -117,6 +118,31 @@ class Look(unittest.TestCase):
             self.assertIn(OVERVIEW_NOTE, [part["text"] for part in said])
         for role in ("first-390", "full-390-part-01", "form-390", "full-1440-part-02"):
             self.assertEqual(len(_picture_text(role)), 1, role)
+
+    def test_an_unknown_automatic_fail_is_refused_in_words_when_a_standard_entry_has_no_id(self):
+        """Skill 71's scripts are stand-ins here: only the refusal of the model's answer is looked at."""
+        scripts, folder = self.root / "scripts", self.root / "run/private/visual-check/look-only"
+        scripts.mkdir()
+        folder.mkdir(parents=True)
+        for name in ("visual_check.py", "write_review.py"):
+            (scripts / name).write_text("", encoding="utf-8")
+        standard = {"lines": [], "places": ["hero"], "pass_rule": {"each": 7}, "automatic_fails": [{"id": "garbled_word"}, {"name": "no id here"}]}
+        (folder / "packet.json").write_text(json.dumps({
+            "standard": standard, "lines_to_score": ["one_action"], "open_form": "not pictured", "conversion_plan": None, "ad_match": None,
+            "pictures": [], "sight_test": {"path": "word.png"}, "builder_session": "the-builder"}), encoding="utf-8")
+        asked = []
+
+        def answer(_connection, _model, content):
+            asked.append(content[-1]["text"] if content[-1]["type"] == "text" else "")
+            return json.dumps({"scores": {"one_action": {"score": 9, "note": NOTE}}, "automatic_failures": ["none"], "automatic_notes": {}})
+
+        said = io.StringIO()
+        with mock.patch.object(look, "_ask", answer), mock.patch.object(look, "_picture", return_value={"type": "image"}), \
+                mock.patch.object(sys, "path", list(sys.path)), mock.patch.dict(sys.modules), contextlib.redirect_stderr(said):
+            sys.modules.pop("visual_check", None)
+            self.assertEqual(look.main([str(self.root / "run"), "look-only", str(scripts)]), 1)
+        self.assertEqual(said.getvalue().strip(), "the model named an automatic failure that is not in the standard: none")
+        self.assertIn("(garbled_word): none.", asked[-1])
 
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
     def test_an_open_form_is_shown_at_its_own_size_and_a_whole_page_as_before(self):

@@ -207,7 +207,8 @@ def review(run_dir: Path, stage: str, scripts: Path) -> None:
             asked_again = True
             said_again = _json_answer(lambda: _ask(connection, model, [*content, {"type": "text", "text": (
                 f"Your answer named automatic failures not in standard.automatic_fails "
-                f"({', '.join(one['id'] for one in standard['automatic_fails'])}): {', '.join(unknown)}. "
+                f"({', '.join(one['id'] for one in standard.get('automatic_fails') or [] if isinstance(one, dict) and isinstance(one.get('id'), str))}): "
+                f"{', '.join(unknown)}. "
                 "Name only the ids you saw, or leave the list empty when you saw none. The page has not changed. "
                 "Answer once more with the whole JSON object.")}]), "look")
             if not isinstance(said_again.get("automatic_failures"), list):

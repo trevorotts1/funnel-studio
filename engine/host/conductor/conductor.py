@@ -721,7 +721,6 @@ class Conductor:
         while True:
             if model_calls >= req["max_model_calls"]:
                 line = "I stopped after too many model turns without finishing."
-                line = self._with_offer_refusal(state["steps"], line)
                 self._emit_text(req, origin, line, step_count=len(state["steps"]), round_number=model_calls)
                 return self._finish_waiting(req, state_key, state, "owner", line, terminal=True)
             model_calls += 1
@@ -754,7 +753,6 @@ class Conductor:
 
             if not calls:
                 final_text = text if isinstance(text, str) and text.strip() else self._summary_of_steps(state["steps"])
-                final_text = self._with_offer_refusal(state["steps"], final_text)
                 self._emit_text(req, origin, final_text, step_count=len(state["steps"]), round_number=model_calls)
                 return self._finish_done(req, state_key, state, final_text)
             if isinstance(text, str) and text.strip():
@@ -916,21 +914,34 @@ class Conductor:
         return " ".join(lines)
 
     @staticmethod
-    def _with_offer_refusal(steps: Sequence[Mapping[str, Any]], text: str) -> str:
-        """A refused offer.answer is terminal when the model moves on; the chat still says nothing was saved and why."""
-        for step in reversed(steps):
-            if step.get("name") != "offer.answer":
-                continue
+    def _answers_not_saved(steps: Sequence[Mapping[str, Any]]) -> List[str]:
+        """One line for each refused offer.answer with a question that no later offer.answer of the turn saved."""
+        refused: List[Tuple[set, str]] = []
+        for step in steps:
             result = step.get("result")
-            if not isinstance(result, Mapping) or result.get("state") != "refused":
-                return text
+            if step.get("name") != "offer.answer" or not isinstance(result, Mapping):
+                continue
             details = result.get("details") if isinstance(result.get("details"), Mapping) else {}
             if details.get("approval_id") and details.get("status") == "pending":
-                return text
-            why = one_line(result.get("message") or "the engine gave no reason.", 300)
-            note = f"Your offer answer was not saved: {why}"
-            return text if note in text else (f"{text}\n\n{note}" if text.strip() else note)
-        return text
+                continue
+            # The engine takes one answer as name and value, or several as answers.
+            given = step.get("arguments") or {}
+            several = given.get("answers") if isinstance(given.get("answers"), Mapping) else {}
+            names = {str(name) for name in (*several, given.get("name")) if name} or {""}
+            if result.get("state") == "done":
+                refused = [(asked - names, line) for asked, line in refused if asked - names]
+            elif result.get("state") == "refused":
+                why = one_line(result.get("message") or "the engine gave no reason.", 300)
+                refused.append((names, f"Your offer answer was not saved: {why}"))
+        return list(dict.fromkeys(line for _, line in refused))
+
+    def _say_answers_not_saved(self, req: Mapping[str, Any], state: Mapping[str, Any], text: str = "") -> str:
+        """Every way a turn ends comes through here: the chat is told what was not saved, unless `text` said it already."""
+        lines = [line for line in self._answers_not_saved(state["steps"]) if line not in text]
+        # Round 0 is no model round: a turn that waits and is tried again sends the same event, which is kept once.
+        self._emit_text(req, {"door": ORIGIN_DOOR, "ref": req["origin_tag"]}, "\n\n".join(lines),
+                        step_count=len(state["steps"]), round_number=0)
+        return "\n\n".join([text, *lines])
 
     def _base_outcome(self, req: Mapping[str, Any], state: Mapping[str, Any], *, state_name: str) -> Dict[str, Any]:
         return {
@@ -958,7 +969,7 @@ class Conductor:
         long_job_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         outcome = self._base_outcome(req, state, state_name="done")
-        outcome["final_text"] = final_text
+        outcome["final_text"] = self._say_answers_not_saved(req, state, final_text)
         outcome["long_job_id"] = long_job_id
         state["done"] = True
         state["outcome"] = copy.deepcopy(outcome)
@@ -979,6 +990,7 @@ class Conductor:
         question_id: Optional[str] = None,
         choices: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
+        self._say_answers_not_saved(req, state)
         outcome = self._base_outcome(req, state, state_name="waiting")
         outcome["waiting_on"] = waiting_on
         outcome["reason"] = one_line(reason)
@@ -994,6 +1006,7 @@ class Conductor:
         return outcome
 
     def _finish_failed(self, req: Mapping[str, Any], key: str, state: Dict[str, Any], reason: str) -> Dict[str, Any]:
+        self._say_answers_not_saved(req, state)
         outcome = self._base_outcome(req, state, state_name="failed")
         outcome["reason"] = one_line(reason)
         return outcome
