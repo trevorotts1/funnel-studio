@@ -1021,6 +1021,41 @@ class TestResumeAfterCutOff(ConductorTestCase):
                     f"turn_later_{number}", [first, later, {"state": "done", "text": "Saved.", "tool_calls": []}], [refused, {}])
                 self.assertEqual((said.count(note), outcome["final_text"].count(note)), (told, told), said)
 
+    def test_an_answer_not_saved_is_not_said_twice_when_a_waiting_turn_is_tried_again(self):
+        registry = [
+            cmd("offer.answer", "Answer a question about the offer", ("name", "value")),
+            cmd("page.build", "Build one landing page", ("page_key",)),
+        ]
+        refused = make_result(
+            "offer.answer",
+            "The price answer is needed and cannot be cleared. Give it a value, or change it.",
+            state="refused",
+        )
+        engine = FakeEngine(registry, lambda name, args, origin, index: refused if name == "offer.answer" else make_result(name, "Built."))
+        store = MemoryTurnStateStore()
+        kept: Dict[str, Dict[str, Any]] = {}
+
+        def emit(event):
+            kept.setdefault(event["event_id"], event)  # as the engine's own emit keeps an event with the same id once
+
+        req = self.request(turn_id="turn_offer_wait", owner_message="The price is none.")
+        call = {"id": "c1", "name": "offer.answer", "arguments": {"name": "price", "value": "none"}}
+        first = Conductor(model=FakeModel([
+            {"state": "done", "text": "", "tool_calls": [call]},
+            {"state": "waiting", "reason": "The model connection is not available right now."},
+        ]), engine=engine, emit=emit, state_store=store, clock=FixedClock()).run_turn(req)
+        self.assertEqual((first["state"], first["waiting_on"]), ("waiting", "model"))
+
+        second = Conductor(model=FakeModel([
+            {"state": "done", "text": "", "tool_calls": [{"id": "c2", "name": "page.build", "arguments": {"page_key": "solo"}}]},
+            {"state": "done", "text": "Done.", "tool_calls": []},
+        ]), engine=engine, emit=emit, state_store=store, clock=FixedClock()).run_turn(req)
+        self.assertEqual(second["state"], "done")
+        self.assertEqual(len(store.load(f"{COMPANY}:turn:turn_offer_wait")["steps"]), 2, "the retry ran a second command")
+        self.assertEqual(second["final_text"].count("Your offer answer was not saved"), 1, second["final_text"])
+        messages = [event["text"] for event in kept.values() if event.get("kind") == "message"]
+        self.assertEqual(sum("Your offer answer was not saved" in text for text in messages), 1, messages)
+
     def test_a6_after_the_yes_the_model_gets_its_own_answers_back_unchanged_with_its_thinking(self):
         """As the providers ask: every earlier message as it was, thinking included, and an answer to every call."""
         waiting = make_result("page.create", "I need your yes.", state="waiting_on_owner", details={"approval_id": "apr_1", "status": "pending"})

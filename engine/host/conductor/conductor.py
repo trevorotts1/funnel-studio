@@ -938,9 +938,10 @@ class Conductor:
     def _say_answers_not_saved(self, req: Mapping[str, Any], state: Mapping[str, Any], text: str = "") -> str:
         """Every way a turn ends comes through here: the chat is told what was not saved, unless `text` said it already."""
         lines = [line for line in self._answers_not_saved(state["steps"]) if line not in text]
-        # Round 0 is no model round: a turn that waits and is tried again sends the same event, which is kept once.
+        # Round 0, step count 0: no model round or step count of a real message is 0, and a turn tried again after
+        # waiting (which may run the refused answer again) sends the same event, which the store keeps once.
         self._emit_text(req, {"door": ORIGIN_DOOR, "ref": req["origin_tag"]}, "\n\n".join(lines),
-                        step_count=len(state["steps"]), round_number=0)
+                        step_count=0, round_number=0)
         return "\n\n".join([text, *lines])
 
     def _base_outcome(self, req: Mapping[str, Any], state: Mapping[str, Any], *, state_name: str) -> Dict[str, Any]:
