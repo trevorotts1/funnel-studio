@@ -15,6 +15,14 @@ export function signInLandingPath(pathname: string): string {
   return `${pathname.replace(/\/sign-in\/?$/, '').replace(/\/+$/, '')}/`;
 }
 
+// What the page says when Google sign-in came back without signing anybody in.
+export function googleReasonLine(reason: string): string {
+  if (reason === 'not_member') return 'That Google account is not on file. Use the email code for an existing account.';
+  if (reason === 'second_step_required') return 'Use the email code to finish the second sign-in step.';
+  if (reason === 'google_unavailable') return 'Google sign-in is not available right now. Use the email code.';
+  return 'Google sign-in could not be completed. Try again or use the email code.';
+}
+
 const formStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
@@ -109,9 +117,7 @@ export function SignInForm() {
 
   React.useEffect(() => {
     const reason = new URLSearchParams(window.location.search).get('google');
-    if (reason === 'not_member') setMessage('That Google account is not on file. Use the email code for an existing account.');
-    else if (reason === 'second_step_required') setMessage('Use the email code to finish the second sign-in step.');
-    else if (reason) setMessage('Google sign-in could not be completed. Try again or use the email code.');
+    if (reason) setMessage(googleReasonLine(reason));
   }, []);
 
   async function sendCode(event: FormEvent<HTMLFormElement>): Promise<void> {
